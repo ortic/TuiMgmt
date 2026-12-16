@@ -9,9 +9,12 @@ import (
 	"time"
 
 	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"tuimgmt/internal/certs"
+	lg "tuimgmt/internal/logs"
+	"tuimgmt/internal/mariadb"
 	"tuimgmt/internal/postgres"
 	"tuimgmt/internal/redis"
 	"tuimgmt/internal/sites"
@@ -45,6 +48,7 @@ var (
 	kEdit    = key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "change"))
 	kLimits  = key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "limits"))
 	kAttach  = key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "add database/Redis"))
+	kAuth    = key.NewBinding(key.WithKeys("u"), key.WithHelp("u", "password"))
 	kSitePHP = key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "PHP version"))
 	kSiteLog = key.NewBinding(key.WithKeys("l", "L"), key.WithHelp("l/L", "access/error log"))
 	kMove    = key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑↓", "select"))
@@ -109,7 +113,7 @@ func (s *sitesScreen) Keys() []key.Binding {
 	if s.tk != nil {
 		return []key.Binding{kMove, kTaskNew, kTaskEdit, kTaskRun, kTaskLog, kTaskOnOff, kTaskDel, kBack}
 	}
-	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kEdit, kSiteLog, kSitePHP, kAttach, kLimits, kNginx, kBackups, kTasks, kListFilter, kDelete, kRefresh}
+	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kEdit, kSiteLog, kSitePHP, kAttach, kAuth, kLimits, kNginx, kBackups, kTasks, kListFilter, kDelete, kRefresh}
 }
 
 func (s *sitesScreen) load() tea.Cmd {
@@ -213,6 +217,9 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 					return err
 				})
 			}
+			if strings.HasPrefix(s.form.title, "Password protection of ") {
+				return s.submitAuth()
+			}
 			if strings.HasPrefix(s.form.title, "PHP version of ") {
 				site, v := s.target, s.form.val("version")
 				return s.start("PHP "+v+" for "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
@@ -297,6 +304,14 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 		f.intro = "Makes it for the site and appends its URL to " + site.EnvFile() + "; a running app restarts to read it."
 		f.choice("what", "Add", opts, 0, "")
 		s.form, s.target, s.mode = f, site, modeForm
+	case "u":
+		if site, ok := s.selected(); ok {
+			if !site.Managed {
+				s.msg, s.msgErr, s.logs = "tuimgmt didn't make "+site.Domain, true, nil
+				return nil
+			}
+			s.openAuth(site)
+		}
 	case "c":
 		if site, ok := s.selected(); ok {
 			if !site.Managed {
@@ -665,8 +680,61 @@ func (s *sitesScreen) detailView(width int) string {
 	if site.Redis != "" {
 		b.WriteString(row("Redis", "user "+site.Redis+", keys "+site.Redis+":* (REDIS_URL, REDIS_PREFIX in .env)"))
 	}
+	if site.Auth {
+		b.WriteString(row("Password", "on, HTTP basic auth"+styleDim.Render(" (u to change)")))
+	}
 	b.WriteString(row("Logs", "/var/log/nginx/"+site.Domain+".{access,error}.log"))
 	return b.String()
+}
+
+// openAuth: add a user or change its password, take one off, or turn the
+// protection off.
+func (s *sitesScreen) openAuth(site sites.Site) {
+	us, _ := (&sites.Manager{F: s.deps.Files}).AuthUsers(site)
+	f := newForm("Password protection of "+site.Domain, "Apply")
+	f.intro = "Browsers ask for a user and password before anything of the site is shown (HTTP basic auth; use it with HTTPS). Certificate checks still get through."
+	if len(us) > 0 {
+		f.intro += " Users: " + lg.Clean(strings.Join(us, ", ")) + "."
+	}
+	acts := []string{"set a password"}
+	if len(us) > 0 {
+		acts = append(acts, "remove a user", "turn off")
+	}
+	act := f.choice("action", "Action", acts, 0, "set: adds the user or gives it a new password")
+	f.text("user", "User", "", "letters, digits, . _ @ -").show = func() bool { return act.options[act.sel] != "turn off" }
+	f.text("password", "Password", "", "empty: generate one (shown once)").show = func() bool { return act.options[act.sel] == "set a password" }
+	f.get("password").input.EchoMode = textinput.EchoPassword
+	s.form, s.target, s.mode = f, site, modeForm
+}
+
+func (s *sitesScreen) submitAuth() tea.Cmd {
+	site, f := s.target, s.form
+	act, user := f.val("action"), f.val("user")
+	if act == "turn off" {
+		return s.start("password protection of "+site.Domain+" off", func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
+			return sm.AuthOff(ctx, site)
+		})
+	}
+	if err := sites.ValidAuthUser(user); err != nil {
+		f.err = err.Error()
+		return nil
+	}
+	if act == "remove a user" {
+		return s.start("remove "+user+" from "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
+			return sm.RemoveAuthUser(ctx, site, user)
+		})
+	}
+	pw, shown := f.get("password").input.Value(), false
+	if pw == "" {
+		pw, shown = mariadb.Password(), true
+	}
+	return s.start("password of "+user+" for "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
+		err := sm.SetAuthUser(ctx, site, user, pw)
+		if err == nil && shown && sm.Log != nil {
+			sm.Log(notePrefix + "Password of " + user + ": " + pw + "  (shown only now)")
+		}
+		return err
+	})
 }
 
 func countLines(s string) int {

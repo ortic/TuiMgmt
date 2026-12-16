@@ -176,6 +176,25 @@ func TestSitesScreenEdit(t *testing.T) {
 	if v := s.View(90, 24); !strings.Contains(v, "other names → www.shop.ch") {
 		t.Fatalf("detail:\n%s", v)
 	}
+
+	// password protection with a generated password, shown once
+	f.On("openssl passwd -6 -stdin", sys.Result{Stdout: "$6$s$h\n"})
+	s, _ = s.Update(press("u"))
+	ss = s.(*sitesScreen)
+	if v := s.View(90, 24); !strings.Contains(v, "Password protection of shop.ch") || strings.Contains(v, "turn off") {
+		t.Fatalf("auth form:\n%s", v)
+	}
+	ss.form.get("user").input.SetValue("anna")
+	ss.form.cursor = len(ss.form.fields)
+	s, cmd = s.Update(press("enter"))
+	s = runCmds(t, s, cmd)
+	v := s.View(90, 24)
+	if !strings.Contains(v, "Password of anna: ") || !strings.Contains(v, "HTTP basic auth") {
+		t.Fatalf("after auth:\n%s", v)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "etc/nginx/tuimgmt/auth/shop.ch.htpasswd")); string(b) != "anna:$6$s$h\n" {
+		t.Fatalf("htpasswd %q", b)
+	}
 }
 
 func TestAppsQueuePresetAndEdit(t *testing.T) {

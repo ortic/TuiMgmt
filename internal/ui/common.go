@@ -191,6 +191,10 @@ func cleanLines(s string) string {
 }
 
 // resultView shows the outcome of the last change.
+// notePrefix marks a log line that is shown after a successful operation
+// too (e.g. a generated password).
+const notePrefix = "note: "
+
 func resultView(msg string, isErr bool, logs []string, width int) string {
 	if msg == "" {
 		return ""
@@ -213,6 +217,8 @@ func resultView(msg string, isErr bool, logs []string, width int) string {
 		for _, l := range logs {
 			if strings.HasPrefix(l, "would run: ") {
 				b.WriteString(styleDim.Render(l) + "\n")
+			} else if n, ok := strings.CutPrefix(l, notePrefix); ok {
+				b.WriteString(wrap(n, width) + "\n")
 			}
 		}
 	}

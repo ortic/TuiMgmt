@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -85,7 +87,7 @@ func signalCtx() (context.Context, context.CancelFunc) {
 // runSite is `tuimgmt site list|add|rm|enable|disable`.
 func runSite(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: tuimgmt site list|add|rm|enable|disable|https|nohttps [flags]\n       tuimgmt site php <domain> <version> | limits <domain> [--upload MB] [--memory MB]\n       tuimgmt site edit <domain> [--aliases a,b] [--redirect-to name|none] [--port N] [--static-path P]\n       tuimgmt site nginx <domain> [--set file|-]   the site's own nginx directives\n       tuimgmt site attach <domain> mariadb|postgres|redis   a database or Redis user for an existing site")
+		return fmt.Errorf("usage: tuimgmt site list|add|rm|enable|disable|https|nohttps [flags]\n       tuimgmt site php <domain> <version> | limits <domain> [--upload MB] [--memory MB]\n       tuimgmt site edit <domain> [--aliases a,b] [--redirect-to name|none] [--port N] [--static-path P]\n       tuimgmt site nginx <domain> [--set file|-]   the site's own nginx directives\n       tuimgmt site attach <domain> mariadb|postgres|redis   a database or Redis user for an existing site\n       tuimgmt site auth <domain> [list | add <user> [--password p|-] | rm <user> | off]   password protection")
 	}
 	ctx, cancel := signalCtx()
 	defer cancel()
@@ -250,6 +252,55 @@ func runSite(args []string) error {
 		err := sm.SetPHPVersion(ctx, s, pos[1])
 		audit(*dryRun, "site php "+s.Domain+" "+pos[1], err)
 		printPlanned(d)
+		return err
+	case "auth":
+		usage := errors.New("usage: tuimgmt site auth <domain> [list | add <user> [--password p|-] | rm <user> | off]\n  password protection (HTTP basic auth); add without --password generates one")
+		pass := fs.String("password", "", "add: the password; - reads it from stdin (default: generated)")
+		pos := parseInterspersed(fs, args[1:])
+		if len(pos) < 1 {
+			return usage
+		}
+		sm, _, _ := managers(false)
+		st, ok := sm.Get(pos[0])
+		if !ok {
+			return fmt.Errorf("no site %s", pos[0])
+		}
+		op := "list"
+		if len(pos) > 1 {
+			op = pos[1]
+		}
+		var err error
+		switch {
+		case op == "list" && len(pos) <= 2:
+			us, err := sm.AuthUsers(st)
+			if err == nil && len(us) == 0 {
+				fmt.Println(st.Domain, "isn't password protected")
+			}
+			for _, u := range us {
+				fmt.Println(u)
+			}
+			return err
+		case op == "add" && len(pos) == 3:
+			pw := *pass
+			if pw == "-" {
+				l, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+				pw = strings.TrimRight(l, "\r\n")
+			}
+			gen := pw == ""
+			if gen {
+				pw = mariadb.Password()
+			}
+			if err = sm.SetAuthUser(ctx, st, pos[2], pw); err == nil && gen {
+				fmt.Printf("password of %s: %s\n", pos[2], pw)
+			}
+		case op == "rm" && len(pos) == 3:
+			err = sm.RemoveAuthUser(ctx, st, pos[2])
+		case op == "off" && len(pos) == 2:
+			err = sm.AuthOff(ctx, st)
+		default:
+			return usage
+		}
+		audit(false, "site auth "+strings.Join(pos[:min(len(pos), 3)], " "), err)
 		return err
 	case "nginx":
 		set := fs.String("set", "", "a file (or - for stdin) with the site's own nginx directives; an empty file removes them")
