@@ -1,0 +1,292 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"tuimgmt/internal/bootstrap"
+	"tuimgmt/internal/certs"
+	"tuimgmt/internal/mariadb"
+	"tuimgmt/internal/sites"
+	"tuimgmt/internal/supervisor"
+	"tuimgmt/internal/sys"
+)
+
+// managers builds the site and app managers for the CLI.
+func managers(dryRun bool) (*sites.Manager, *supervisor.Manager, *sys.DryRunner) {
+	paths := sys.DefaultPaths()
+	var r sys.Runner = sys.ExecRunner{}
+	var f sys.Files = sys.NewRealFiles("", paths.BackupDir)
+	var d *sys.DryRunner
+	if dryRun {
+		d = &sys.DryRunner{Inner: r}
+		r, f = d, sys.DryFiles{Rec: d}
+	}
+	logf := func(l string) { fmt.Println("  " + l) }
+	sup := supervisor.NewManager(r, f, dryRun)
+	sup.Log = logf
+	sm := sites.NewManager(r, f, sup)
+	sm.Log = logf
+	email := ""
+	if st, err := bootstrap.LoadState(f, paths.StateFile); err == nil {
+		email = st.Email
+	}
+	sm.Certs = certs.NewManager(r, f, email)
+	sm.Certs.Log = logf
+	sm.DB = mariadb.NewManager(r, f)
+	sm.DB.Log = logf
+	return sm, sup, d
+}
+
+func audit(dryRun bool, action string, err error) {
+	if dryRun {
+		return
+	}
+	res := "ok"
+	if err != nil {
+		res = "failed: " + err.Error()
+	}
+	_ = sys.Audit(sys.DefaultPaths().AuditLog, action, res)
+}
+
+func printPlanned(d *sys.DryRunner) {
+	if d == nil {
+		return
+	}
+	fmt.Println("Dry run, these changes would be made:")
+	for _, p := range d.Planned() {
+		fmt.Println("  " + p)
+	}
+}
+
+func signalCtx() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
+// runSite is `tuimgmt site list|add|rm|enable|disable`.
+func runSite(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: tuimgmt site list|add|rm|enable|disable|https|nohttps [flags]")
+	}
+	ctx, cancel := signalCtx()
+	defer cancel()
+	fs := flag.NewFlagSet("site "+args[0], flag.ExitOnError)
+	dryRun := fs.Bool("dry-run", false, "show what would change, change nothing")
+	switch args[0] {
+	case "list":
+		_ = fs.Parse(args[1:])
+		sm, _, _ := managers(false)
+		ss, err := sm.List()
+		if err != nil {
+			return err
+		}
+		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, "DOMAIN\tTYPE\tUSER\tPORT\tENABLED\tHTTPS\tMANAGED")
+		for _, s := range ss {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%t\t%t\t%t\n", s.Domain, s.Type, s.User, s.Port, s.Enabled, s.HTTPS, s.Managed)
+		}
+		return w.Flush()
+	case "add":
+		var (
+			domain  = fs.String("domain", "", "primary domain (required)")
+			aliases = fs.String("aliases", "", "more domains, comma-separated")
+			user    = fs.String("user", "", "Linux user (default: from the domain)")
+			typ     = fs.String("type", "proxy", "proxy, static or php")
+			port    = fs.Int("port", 0, "proxy: port of the app (default: next free)")
+			static  = fs.String("static-path", "", "proxy: URL path served from public/, e.g. /static/")
+			php     = fs.String("php", "", "php: PHP version (default: the newest installed)")
+			noApp   = fs.Bool("no-app", false, "proxy: don't create the Supervisor program")
+			db      = fs.Bool("db", false, "create a MariaDB database + user and put DATABASE_URL into .env")
+			https   = fs.Bool("https", false, "get a Let's Encrypt certificate right away")
+			hsts    = fs.Bool("hsts", false, "with --https: send HSTS")
+			skipDNS = fs.Bool("skip-dns-check", false, "with --https: don't check the DNS records first")
+			binary  = fs.String("binary", "", "proxy: file name of the app in app/ (default: the user name)")
+			health  = fs.String("health", "", "proxy: health check path for deploys, e.g. /health")
+		)
+		_ = fs.Parse(args[1:])
+		sm, _, d := managers(*dryRun)
+		s := sites.Site{Domain: strings.ToLower(*domain), User: *user, Type: sites.Type(*typ), StaticPath: *static, PHPVersion: *php}
+		if *aliases != "" {
+			for _, a := range strings.Split(*aliases, ",") {
+				s.Aliases = append(s.Aliases, strings.ToLower(strings.TrimSpace(a)))
+			}
+		}
+		if s.User == "" {
+			s.User = userFromDomain(s.Domain)
+		}
+		if s.Type == sites.Proxy {
+			s.Port = *port
+			if s.Port == 0 {
+				p, err := sm.FreePort(ctx)
+				if err != nil {
+					return err
+				}
+				s.Port = p
+			}
+		}
+		if s.Type == sites.PHP && s.PHPVersion == "" {
+			if vs := sm.PHPVersions(); len(vs) > 0 {
+				s.PHPVersion = vs[len(vs)-1]
+			}
+		}
+		err := sm.Create(ctx, s, sites.CreateOptions{App: !*noApp, Binary: *binary, Health: *health, DB: *db,
+			HTTPS: *https, TLS: sites.HTTPSOptions{HSTS: *hsts, SkipDNS: *skipDNS}})
+		audit(*dryRun, "site add "+s.Domain, err)
+		if err != nil {
+			return err
+		}
+		printPlanned(d)
+		fmt.Printf("Site %s (%s) is set up in %s\n", s.Domain, s.Type, s.Dir())
+		if s.Type == sites.Proxy {
+			fmt.Printf("The app gets PORT=%d. Deploy it with: tuimgmt app deploy %s <binary>\n", s.Port, s.ProgramName())
+		}
+		return nil
+	case "rm", "enable", "disable", "https", "nohttps":
+		files := fs.Bool("files", false, "rm: delete the site's folder too")
+		user := fs.Bool("user", false, "rm: delete the Linux user and its home too")
+		dropDB := fs.Bool("db", false, "rm: drop the site's database and its user too")
+		hsts := fs.Bool("hsts", false, "https: send HSTS (browsers keep to HTTPS for a year)")
+		skipDNS := fs.Bool("skip-dns-check", false, "https: don't check that the domains point to this server")
+		delCert := fs.Bool("delete-cert", false, "nohttps: delete the certificate too")
+		_ = fs.Parse(args[1:])
+		if fs.NArg() != 1 {
+			return fmt.Errorf("usage: tuimgmt site %s [flags] <domain>", args[0])
+		}
+		sm, _, d := managers(*dryRun)
+		s, ok := sm.Get(fs.Arg(0))
+		if !ok {
+			return fmt.Errorf("no site %s", fs.Arg(0))
+		}
+		var err error
+		switch args[0] {
+		case "rm":
+			err = sm.Delete(ctx, s, sites.DeleteOptions{Files: *files, User: *user, DB: *dropDB})
+		case "enable":
+			err = sm.SetEnabled(ctx, s, true)
+		case "https":
+			err = sm.EnableHTTPS(ctx, s, sites.HTTPSOptions{HSTS: *hsts, SkipDNS: *skipDNS})
+		case "nohttps":
+			err = sm.DisableHTTPS(ctx, s, *delCert)
+		default:
+			err = sm.SetEnabled(ctx, s, false)
+		}
+		audit(*dryRun, "site "+args[0]+" "+s.Domain, err)
+		printPlanned(d)
+		return err
+	}
+	return fmt.Errorf("unknown command site %s", args[0])
+}
+
+// runApp is `tuimgmt app list|start|stop|restart|deploy`.
+func runApp(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: tuimgmt app list|start|stop|restart|deploy [flags]")
+	}
+	ctx, cancel := signalCtx()
+	defer cancel()
+	fs := flag.NewFlagSet("app "+args[0], flag.ExitOnError)
+	dryRun := fs.Bool("dry-run", false, "show what would change, change nothing")
+	_ = fs.Parse(args[1:])
+	_, sup, d := managers(*dryRun)
+	switch args[0] {
+	case "list":
+		ps, err := sup.List()
+		if err != nil {
+			return err
+		}
+		st, stErr := sup.Status(ctx)
+		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, "NAME\tSTATE\tSITE\tPORT\tCOMMAND")
+		for _, p := range ps {
+			state := "?"
+			if ss := st[p.Name]; len(ss) > 0 {
+				state = ss[0].State
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\n", p.Name, state, p.Site, p.Port, p.Command)
+		}
+		_ = w.Flush()
+		if stErr != nil {
+			fmt.Fprintln(os.Stderr, "supervisorctl:", stErr)
+		}
+		return nil
+	case "start", "stop", "restart":
+		if fs.NArg() != 1 {
+			return fmt.Errorf("usage: tuimgmt app %s <name>", args[0])
+		}
+		err := sup.Control(ctx, args[0], fs.Arg(0))
+		audit(*dryRun, "app "+args[0]+" "+fs.Arg(0), err)
+		return err
+	case "deploy":
+		if fs.NArg() < 1 || fs.NArg() > 2 {
+			return fmt.Errorf("usage: tuimgmt app deploy <name> [new binary, default <binary>.new]")
+		}
+		p, ok := sup.Get(fs.Arg(0))
+		if !ok {
+			return fmt.Errorf("no app %s", fs.Arg(0))
+		}
+		err := sup.Deploy(ctx, p, fs.Arg(1))
+		audit(*dryRun, "app deploy "+p.Name, err)
+		printPlanned(d)
+		if err == nil {
+			fmt.Println("Deployed", p.Name)
+		}
+		return err
+	}
+	return fmt.Errorf("unknown command app %s", args[0])
+}
+
+// runCert is `tuimgmt cert list|renew|test|rm`.
+func runCert(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: tuimgmt cert list | renew <name> | test <name> | rm <name>")
+	}
+	ctx, cancel := signalCtx()
+	defer cancel()
+	fs := flag.NewFlagSet("cert "+args[0], flag.ExitOnError)
+	_ = fs.Parse(args[1:])
+	sm, _, _ := managers(false)
+	cm := sm.Certs
+	switch args[0] {
+	case "list":
+		cs, err := cm.List(ctx)
+		if err != nil {
+			return err
+		}
+		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, "NAME\tEXPIRES\tLEFT\tDOMAINS")
+		for _, c := range cs {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", c.Name, c.Expiry.Format("2006-01-02"), certs.Short(c.DaysLeft(time.Now())), strings.Join(c.Domains, " "))
+		}
+		_ = w.Flush()
+		t := cm.TimerState(ctx)
+		fmt.Printf("renewal timer: %s, next %s\n", t.Active, t.Next)
+		return nil
+	case "renew", "test", "rm":
+		if fs.NArg() != 1 {
+			return fmt.Errorf("usage: tuimgmt cert %s <name>", args[0])
+		}
+		name := fs.Arg(0)
+		var err error
+		switch args[0] {
+		case "renew":
+			err = cm.Renew(ctx, name, false)
+		case "test":
+			err = cm.Renew(ctx, name, true)
+		default:
+			if s, ok := sm.Get(name); ok && s.HTTPS {
+				return fmt.Errorf("the site %s uses it; run tuimgmt site nohttps --delete-cert %s", name, name)
+			}
+			err = cm.Delete(ctx, name)
+		}
+		audit(false, "cert "+args[0]+" "+name, err)
+		return err
+	}
+	return fmt.Errorf("unknown command cert %s", args[0])
+}

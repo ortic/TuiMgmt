@@ -1,0 +1,366 @@
+// Package mariadb manages databases, users and grants. It runs the mariadb
+// client as root over the unix socket (no stored root password); SQL that
+// carries a password goes in through stdin.
+package mariadb
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"math/big"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"tuimgmt/internal/sys"
+)
+
+// DB is a database with its size.
+type DB struct {
+	Name   string
+	Size   int64
+	Tables int
+}
+
+// User is an account.
+type User struct{ Name, Host string }
+
+func (u User) String() string { return u.Name + "@" + u.Host }
+
+// Grant is the access of an account to one database.
+type Grant struct {
+	User, Host, DB string
+	Access         string // all, read
+}
+
+// Queries the screens read with (exported for tests).
+const (
+	QueryDatabases = "SELECT s.schema_name, COALESCE(SUM(t.data_length + t.index_length), 0), COUNT(t.table_name) " +
+		"FROM information_schema.schemata s LEFT JOIN information_schema.tables t ON t.table_schema = s.schema_name " +
+		"WHERE s.schema_name NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') " +
+		"GROUP BY s.schema_name ORDER BY s.schema_name"
+	QueryUsers = "SELECT User, Host FROM mysql.user WHERE is_role = 'N' AND User NOT IN " +
+		"('', 'root', 'mysql', 'mariadb.sys', 'debian-sys-maint', 'healthcheck', 'PUBLIC') ORDER BY User, Host"
+	QueryGrants = "SELECT User, Host, Db, IF(Insert_priv = 'Y', 'all', 'read') FROM mysql.db WHERE Select_priv = 'Y' ORDER BY Db, User"
+)
+
+var (
+	nameRe   = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+	hostRe   = regexp.MustCompile(`^[A-Za-z0-9.%_:-]{1,60}$`)
+	secretRe = regexp.MustCompile(`IDENTIFIED BY '(?:[^'\\]|\\.)*'`)
+	system   = []string{"mysql", "information_schema", "performance_schema", "sys", "root", "mariadb.sys", "debian-sys-maint"}
+)
+
+// ValidName checks a database or user name.
+func ValidName(kind, s string) error {
+	if !nameRe.MatchString(s) {
+		return fmt.Errorf("%s name: letters, digits and _, at most 64", kind)
+	}
+	if slices.Contains(system, s) {
+		return fmt.Errorf("%q is a system name", s)
+	}
+	return nil
+}
+
+// ValidHost checks the host part of an account: localhost, %, an IP, 10.0.0.%.
+func ValidHost(s string) error {
+	if !hostRe.MatchString(s) {
+		return errors.New("host: e.g. localhost, % or 10.0.0.%")
+	}
+	return nil
+}
+
+func str(s string) string {
+	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'"
+}
+
+func account(u User) string { return str(u.Name) + "@" + str(u.Host) }
+
+func (u User) validate() error {
+	if err := ValidName("user", u.Name); err != nil {
+		return err
+	}
+	return ValidHost(u.Host)
+}
+
+// Password makes a random password of 24 letters and digits.
+func Password() string {
+	const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+	b := make([]byte, 24)
+	for i := range b {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(chars))))
+		if err != nil {
+			panic(err)
+		}
+		b[i] = chars[n.Int64()]
+	}
+	return string(b)
+}
+
+// NameFromDomain suggests a database name: shop.example.com → shop_example_com.
+func NameFromDomain(d string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimPrefix(strings.ToLower(d), "www.") {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			b.WriteRune('_')
+		}
+	}
+	n := b.String()
+	if n == "" || n[0] >= '0' && n[0] <= '9' {
+		n = "db_" + n
+	}
+	if len(n) > 32 {
+		n = n[:32]
+	}
+	return strings.TrimRight(n, "_")
+}
+
+// DatabaseURL is the URL apps get in .env.
+func DatabaseURL(user, password, db string) string {
+	return (&url.URL{Scheme: "mysql", User: url.UserPassword(user, password), Host: "localhost:3306", Path: "/" + db}).String()
+}
+
+// Manager runs the SQL.
+type Manager struct {
+	R       sys.Runner
+	F       sys.Files
+	Log     func(string)
+	DumpDir string
+}
+
+// NewManager keeps dumps in /var/backups/tuimgmt/db.
+func NewManager(r sys.Runner, f sys.Files) *Manager {
+	return &Manager{R: r, F: f, DumpDir: "/var/backups/tuimgmt/db"}
+}
+
+func (m *Manager) log(s string) {
+	if m.Log != nil {
+		m.Log(s)
+	}
+}
+
+func (m *Manager) query(ctx context.Context, sql string) ([][]string, error) {
+	res, err := m.R.Query(ctx, "mariadb", "--batch", "--skip-column-names", "-e", sql)
+	if err != nil {
+		return nil, err
+	}
+	var rows [][]string
+	for line := range strings.SplitSeq(strings.TrimRight(res.Stdout, "\n"), "\n") {
+		if line != "" {
+			rows = append(rows, strings.Split(line, "\t"))
+		}
+	}
+	return rows, nil
+}
+
+// exec runs statements; passwords are masked in the log.
+func (m *Manager) exec(ctx context.Context, stmts ...string) error {
+	sql := strings.Join(stmts, ";\n") + ";\n"
+	m.log("$ mariadb <<< " + secretRe.ReplaceAllString(strings.ReplaceAll(strings.TrimSpace(sql), "\n", " "), "IDENTIFIED BY '***'"))
+	_, err := m.R.ExecStdin(ctx, sql, "mariadb", "--batch")
+	return err
+}
+
+func (m *Manager) run(ctx context.Context, name string, args ...string) error {
+	m.log("$ " + sys.CommandLine(name, args...))
+	_, err := m.R.Exec(ctx, name, args...)
+	return err
+}
+
+// Databases lists the databases that aren't MariaDB's own.
+func (m *Manager) Databases(ctx context.Context) ([]DB, error) {
+	rows, err := m.query(ctx, QueryDatabases)
+	var out []DB
+	for _, r := range rows {
+		if len(r) < 3 {
+			continue
+		}
+		size, _ := strconv.ParseInt(r[1], 10, 64)
+		n, _ := strconv.Atoi(r[2])
+		out = append(out, DB{Name: r[0], Size: size, Tables: n})
+	}
+	return out, err
+}
+
+// Users lists the accounts that aren't MariaDB's own.
+func (m *Manager) Users(ctx context.Context) ([]User, error) {
+	rows, err := m.query(ctx, QueryUsers)
+	var out []User
+	for _, r := range rows {
+		if len(r) >= 2 {
+			out = append(out, User{Name: r[0], Host: r[1]})
+		}
+	}
+	return out, err
+}
+
+// Grants lists the database-level grants.
+func (m *Manager) Grants(ctx context.Context) ([]Grant, error) {
+	rows, err := m.query(ctx, QueryGrants)
+	var out []Grant
+	for _, r := range rows {
+		if len(r) >= 4 {
+			out = append(out, Grant{User: r[0], Host: r[1], DB: strings.ReplaceAll(r[2], `\_`, "_"), Access: r[3]})
+		}
+	}
+	return out, err
+}
+
+// CreateDB makes a utf8mb4 database.
+func (m *Manager) CreateDB(ctx context.Context, name string) error {
+	if err := ValidName("database", name); err != nil {
+		return err
+	}
+	return m.exec(ctx, "CREATE DATABASE `"+name+"` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
+}
+
+// DropDB deletes a database with all its tables.
+func (m *Manager) DropDB(ctx context.Context, name string) error {
+	if err := ValidName("database", name); err != nil {
+		return err
+	}
+	return m.exec(ctx, "DROP DATABASE IF EXISTS `"+name+"`")
+}
+
+// CreateUser makes an account with a password.
+func (m *Manager) CreateUser(ctx context.Context, u User, password string) error {
+	if err := u.validate(); err != nil {
+		return err
+	}
+	if len(password) < 8 {
+		return errors.New("password: at least 8 characters")
+	}
+	return m.exec(ctx, "CREATE USER "+account(u)+" IDENTIFIED BY "+str(password))
+}
+
+// SetPassword gives an account a new password.
+func (m *Manager) SetPassword(ctx context.Context, u User, password string) error {
+	if err := u.validate(); err != nil {
+		return err
+	}
+	if len(password) < 8 {
+		return errors.New("password: at least 8 characters")
+	}
+	return m.exec(ctx, "ALTER USER "+account(u)+" IDENTIFIED BY "+str(password))
+}
+
+// DropUser deletes an account.
+func (m *Manager) DropUser(ctx context.Context, u User) error {
+	if err := u.validate(); err != nil {
+		return err
+	}
+	return m.exec(ctx, "DROP USER IF EXISTS "+account(u))
+}
+
+// Grant gives u all rights or read-only access on db (replacing what it had).
+func (m *Manager) Grant(ctx context.Context, u User, db, access string) error {
+	if err := u.validate(); err != nil {
+		return err
+	}
+	if err := ValidName("database", db); err != nil {
+		return err
+	}
+	privs := map[string]string{"all": "ALL PRIVILEGES", "read": "SELECT, SHOW VIEW"}[access]
+	if privs == "" {
+		return errors.New("access: all or read")
+	}
+	var stmts []string
+	if gs, err := m.Grants(ctx); err == nil && slices.ContainsFunc(gs, func(g Grant) bool {
+		return g.User == u.Name && g.Host == u.Host && g.DB == db
+	}) {
+		stmts = append(stmts, "REVOKE ALL PRIVILEGES ON `"+db+"`.* FROM "+account(u))
+	}
+	stmts = append(stmts, "GRANT "+privs+" ON `"+db+"`.* TO "+account(u))
+	return m.exec(ctx, stmts...)
+}
+
+// Revoke takes all rights on db away from u.
+func (m *Manager) Revoke(ctx context.Context, u User, db string) error {
+	if err := u.validate(); err != nil {
+		return err
+	}
+	if err := ValidName("database", db); err != nil {
+		return err
+	}
+	return m.exec(ctx, "REVOKE ALL PRIVILEGES ON `"+db+"`.* FROM "+account(u))
+}
+
+// SetupForSite makes a database and a user of the same name with all
+// rights on it, and returns the user's password.
+func (m *Manager) SetupForSite(ctx context.Context, name string) (string, error) {
+	dbs, err := m.Databases(ctx)
+	if err != nil {
+		return "", err
+	}
+	if slices.ContainsFunc(dbs, func(d DB) bool { return d.Name == name }) {
+		return "", fmt.Errorf("a database %s exists already", name)
+	}
+	pw := Password()
+	u := User{Name: name, Host: "localhost"}
+	if err := m.CreateDB(ctx, name); err != nil {
+		return "", err
+	}
+	if err := m.CreateUser(ctx, u, pw); err != nil {
+		return "", err
+	}
+	return pw, m.Grant(ctx, u, name, "all")
+}
+
+// Dump writes db to DumpDir/<db>-<time>.sql.gz and returns the file.
+func (m *Manager) Dump(ctx context.Context, db string) (string, error) {
+	if err := ValidName("database", db); err != nil {
+		return "", err
+	}
+	if err := m.run(ctx, "install", "-d", "-m", "700", m.DumpDir); err != nil {
+		return "", err
+	}
+	file := path.Join(m.DumpDir, db+"-"+time.Now().Format("20060102-150405")+".sql")
+	if err := m.run(ctx, "mariadb-dump", "--single-transaction", "--routines", "--triggers", "--events",
+		"--result-file="+file, "--", db); err != nil {
+		return "", err
+	}
+	if err := m.run(ctx, "gzip", "-f", file); err != nil {
+		return "", err
+	}
+	m.log("dump written to " + file + ".gz")
+	return file + ".gz", nil
+}
+
+// Dumps lists the dumps of db, oldest first.
+func (m *Manager) Dumps(db string) []string {
+	names, _ := m.F.ReadDir(m.DumpDir)
+	var out []string
+	for _, n := range names {
+		if strings.HasPrefix(n, db+"-") && (strings.HasSuffix(n, ".sql.gz") || strings.HasSuffix(n, ".sql")) {
+			out = append(out, path.Join(m.DumpDir, n))
+		}
+	}
+	return out
+}
+
+// Import runs a .sql or .sql.gz file in db.
+func (m *Manager) Import(ctx context.Context, db, file string) error {
+	if err := ValidName("database", db); err != nil {
+		return err
+	}
+	if !path.IsAbs(file) || strings.ContainsAny(file, "\n\x00") {
+		return errors.New("file: an absolute path on this server")
+	}
+	if !m.F.Exists(file) {
+		return fmt.Errorf("%s doesn't exist", file)
+	}
+	switch {
+	case strings.HasSuffix(file, ".sql.gz"):
+		return m.run(ctx, "bash", "-c", `set -o pipefail; gunzip -c -- "$1" | mariadb "$2"`, "import", file, db)
+	case strings.HasSuffix(file, ".sql"):
+		return m.run(ctx, "bash", "-c", `mariadb "$2" < "$1"`, "import", file, db)
+	}
+	return errors.New("file: .sql or .sql.gz")
+}

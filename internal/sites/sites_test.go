@@ -1,0 +1,219 @@
+package sites
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"tuimgmt/internal/certs"
+	"tuimgmt/internal/supervisor"
+	"tuimgmt/internal/sys"
+	"tuimgmt/internal/validate"
+)
+
+func testManager(t *testing.T) (*Manager, *sys.FakeRunner, string) {
+	t.Helper()
+	root := t.TempDir()
+	for _, d := range []string{"etc/nginx/sites-available", "etc/nginx/sites-enabled", "etc/supervisor/conf.d", "etc/php/8.6/fpm/pool.d"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := &sys.FakeRunner{}
+	f.Default(sys.Result{})
+	f.On("id -u shop", sys.Result{ExitCode: 1, Stderr: "no such user"})
+	f.On("getent group shop", sys.Result{ExitCode: 2})
+	files := sys.NewRealFiles(root, "")
+	sup := &supervisor.Manager{R: f, F: files, Dir: "/etc/supervisor/conf.d"}
+	return &Manager{R: f, F: files, Sup: sup, NginxDir: "/etc/nginx", PHPDir: "/etc/php", IPv6: true}, f, root
+}
+
+func TestValidate(t *testing.T) {
+	ok := Site{Domain: "shop.example.com", Aliases: []string{"www.shop.example.com"}, User: "shop", Type: Proxy, Port: 8001, StaticPath: "/static/"}
+	if err := ok.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	bad := []Site{
+		{Domain: "shop.example.com;", User: "shop", Type: Static},
+		{Domain: "a.ch", User: "root", Type: Static},
+		{Domain: "a.ch", User: "shop", Type: Proxy, Port: 80},
+		{Domain: "a.ch", User: "shop", Type: Proxy, Port: 8000, StaticPath: "/"},
+		{Domain: "a.ch", User: "shop", Type: PHP},
+		{Domain: "a.ch", User: "shop", Type: "cgi"},
+	}
+	for _, s := range bad {
+		if s.Validate() == nil {
+			t.Errorf("should fail: %+v", s)
+		}
+	}
+	if u := validate.UserFromDomain("www.my-shop.co.uk"); u != "my-shop" {
+		t.Errorf("user %q", u)
+	}
+	if u := validate.UserFromDomain("123.ch"); u != "site123" {
+		t.Errorf("user %q", u)
+	}
+}
+
+func TestRenderVhost(t *testing.T) {
+	s := Site{Domain: "shop.ch", Aliases: []string{"www.shop.ch"}, User: "shop", Type: Proxy, Port: 8001, StaticPath: "/static/"}
+	b, err := RenderVhost(s, VhostEnv{IPv6: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := string(b)
+	for _, want := range []string{"server_name shop.ch www.shop.ch;", "listen [::]:80;", "proxy_pass http://127.0.0.1:8001;",
+		"alias /home/shop/htdocs/shop.ch/public/;", "Connection $connection_upgrade", "root /home/shop/htdocs/shop.ch/public;"} {
+		if !strings.Contains(c, want) {
+			t.Errorf("proxy vhost lacks %q:\n%s", want, c)
+		}
+	}
+	got, ok := parseVhost(c)
+	if !ok || got.Port != 8001 || got.Aliases[0] != "www.shop.ch" {
+		t.Fatalf("parse back: %+v %v", got, ok)
+	}
+	b, _ = RenderVhost(Site{Domain: "p.ch", User: "p", Type: PHP, PHPVersion: "8.6"}, VhostEnv{})
+	if c := string(b); !strings.Contains(c, "fastcgi_pass unix:/run/php/p-ch.sock;") || strings.Contains(c, "[::]") {
+		t.Errorf("php vhost:\n%s", c)
+	}
+}
+
+func TestCreateListDelete(t *testing.T) {
+	m, f, root := testManager(t)
+	ctx := context.Background()
+	f.On("ss -Hltnp", sys.Result{Stdout: "LISTEN 0 4096 127.0.0.1:8000 0.0.0.0:*\n"})
+	port, err := m.FreePort(ctx)
+	if err != nil || port != 8001 {
+		t.Fatalf("free port %d %v", port, err)
+	}
+	s := Site{Domain: "Shop.CH", User: "shop", Type: Proxy, Port: port}
+	if err := m.Create(ctx, s, CreateOptions{App: true, Binary: "server", Health: "/health"}); err != nil {
+		t.Fatal(err)
+	}
+	calls := strings.Join(f.Calls(), "\n")
+	for _, want := range []string{"useradd --create-home --home-dir /home/shop --shell /usr/sbin/nologin --user-group shop",
+		"usermod -aG shop www-data", "install -d -o shop -g shop -m 750 /home/shop/htdocs/shop.ch/app",
+		"nginx -t", "systemctl reload nginx", "supervisorctl update shop-ch"} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("missing %q in\n%s", want, calls)
+		}
+	}
+	if target, _ := os.Readlink(filepath.Join(root, "etc/nginx/sites-enabled/shop.ch.conf")); target != "/etc/nginx/sites-available/shop.ch.conf" {
+		t.Errorf("link %q", target)
+	}
+	conf, _ := os.ReadFile(filepath.Join(root, "etc/supervisor/conf.d/shop-ch.conf"))
+	if !strings.Contains(string(conf), "autostart=false") || !strings.Contains(string(conf), `PORT="8001"`) {
+		t.Errorf("supervisor conf without binary:\n%s", conf)
+	}
+
+	ss, err := m.List()
+	if err != nil || len(ss) != 1 || !ss[0].Managed || !ss[0].Enabled || ss[0].Domain != "shop.ch" {
+		t.Fatalf("list %+v %v", ss, err)
+	}
+	if err := m.Create(ctx, Site{Domain: "x.ch", Aliases: []string{"shop.ch"}, User: "x", Type: Static}, CreateOptions{}); err == nil {
+		t.Fatal("a name used by another site must be refused")
+	}
+
+	if err := m.SetEnabled(ctx, ss[0], false); err != nil {
+		t.Fatal(err)
+	}
+	if ss, _ = m.List(); ss[0].Enabled {
+		t.Fatal("should be disabled")
+	}
+
+	if err := m.Delete(ctx, ss[0], DeleteOptions{Files: true}); err != nil {
+		t.Fatal(err)
+	}
+	if ss, _ = m.List(); len(ss) != 0 {
+		t.Fatalf("site still listed: %+v", ss)
+	}
+	calls = strings.Join(f.Calls(), "\n")
+	if !strings.Contains(calls, "rm -rf -- /home/shop/htdocs/shop.ch") || strings.Contains(calls, "userdel") {
+		t.Errorf("delete calls:\n%s", calls)
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc/supervisor/conf.d/shop-ch.conf")); !os.IsNotExist(err) {
+		t.Error("supervisor conf should be gone")
+	}
+}
+
+func TestCreateRollsBackOnNginxError(t *testing.T) {
+	m, f, root := testManager(t)
+	f.On("nginx -t", sys.Result{ExitCode: 1, Stderr: "bad"})
+	err := m.Create(context.Background(), Site{Domain: "shop.ch", User: "shop", Type: Static}, CreateOptions{})
+	if err == nil {
+		t.Fatal("want error")
+	}
+	if _, err := os.Lstat(filepath.Join(root, "etc/nginx/sites-enabled/shop.ch.conf")); !os.IsNotExist(err) {
+		t.Error("link should be rolled back")
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc/nginx/sites-available/shop.ch.conf")); !os.IsNotExist(err) {
+		t.Error("conf should be rolled back")
+	}
+}
+
+func TestUnmanagedAndPHP(t *testing.T) {
+	m, _, root := testManager(t)
+	os.WriteFile(filepath.Join(root, "etc/nginx/sites-available/legacy"), []byte("server {\n  server_name old.ch www.old.ch;\n}\n"), 0o644)
+	os.WriteFile(filepath.Join(root, "etc/nginx/sites-available/default"), []byte("server {}\n"), 0o644)
+	ss, _ := m.List()
+	if len(ss) != 1 || ss[0].Managed || ss[0].Domain != "old.ch" || ss[0].Enabled {
+		t.Fatalf("%+v", ss)
+	}
+	if err := m.Delete(context.Background(), ss[0], DeleteOptions{}); err == nil {
+		t.Fatal("unmanaged sites must not be deleted")
+	}
+	if v := m.PHPVersions(); len(v) != 1 || v[0] != "8.6" {
+		t.Fatalf("php versions %v", v)
+	}
+	if p := string(RenderPool(Site{Domain: "p.ch", User: "p", Type: PHP, PHPVersion: "8.6"})); !strings.Contains(p, "[p-ch]") || !strings.Contains(p, "open_basedir] = /home/p/htdocs/p.ch/:/tmp/") {
+		t.Fatalf("pool:\n%s", p)
+	}
+}
+
+func TestHTTPS(t *testing.T) {
+	if !NginxHasHTTP2On("nginx version: nginx/1.26.3") || NginxHasHTTP2On("nginx version: nginx/1.22.1") || !NginxHasHTTP2On("nginx/1.25.1") {
+		t.Fatal("nginx version check")
+	}
+	s := Site{Domain: "shop.ch", User: "shop", Type: Proxy, Port: 8001, HTTPS: true, HSTS: true}
+	b, _ := RenderVhost(s, VhostEnv{IPv6: true})
+	c := string(b)
+	for _, want := range []string{"return 301 https://$host$request_uri;", "listen [::]:443 ssl http2;",
+		"ssl_certificate     /etc/letsencrypt/live/shop.ch/fullchain.pem;", "Strict-Transport-Security", "proxy_pass http://127.0.0.1:8001;"} {
+		if !strings.Contains(c, want) {
+			t.Errorf("lacks %q:\n%s", want, c)
+		}
+	}
+	b, _ = RenderVhost(s, VhostEnv{HTTP2On: true})
+	if c := string(b); !strings.Contains(c, "listen 443 ssl;") || !strings.Contains(c, "http2 on;") {
+		t.Errorf("new nginx:\n%s", c)
+	}
+
+	m, f, root := testManager(t)
+	m.Certs = certs.NewManager(f, m.F, "a@b.ch")
+	ctx := context.Background()
+	if err := m.Create(ctx, Site{Domain: "shop.ch", User: "shop", Type: Static}, CreateOptions{HTTPS: true, TLS: HTTPSOptions{SkipDNS: true}}); err != nil {
+		t.Fatal(err)
+	}
+	conf, _ := os.ReadFile(filepath.Join(root, "etc/nginx/sites-available/shop.ch.conf"))
+	if !strings.Contains(string(conf), "listen 443 ssl") || !strings.Contains(string(conf), `"https":true`) {
+		t.Fatalf("not https:\n%s", conf)
+	}
+	calls := strings.Join(f.Calls(), "\n")
+	if !strings.Contains(calls, "certbot certonly --webroot -w /home/shop/htdocs/shop.ch/public --cert-name shop.ch") || !strings.Contains(calls, "--email a@b.ch") {
+		t.Fatalf("certbot not called:\n%s", calls)
+	}
+	ss, _ := m.List()
+	if err := m.DisableHTTPS(ctx, ss[0], true); err != nil {
+		t.Fatal(err)
+	}
+	conf, _ = os.ReadFile(filepath.Join(root, "etc/nginx/sites-available/shop.ch.conf"))
+	if strings.Contains(string(conf), "443") || !strings.Contains(strings.Join(f.Calls(), "\n"), "certbot delete --cert-name shop.ch") {
+		t.Fatalf("still https:\n%s", conf)
+	}
+	ss, _ = m.List()
+	ss[0].Enabled = false
+	if err := m.EnableHTTPS(ctx, ss[0], HTTPSOptions{SkipDNS: true}); err == nil {
+		t.Fatal("a disabled site can't get a certificate")
+	}
+}

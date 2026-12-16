@@ -1,0 +1,40 @@
+#!/bin/sh
+# Integration test: runs `tuimgmt setup` twice in a Debian container with
+# systemd and checks the result.
+#   make build-all && test/itest.sh 13 [setup flags, e.g. --php]
+# The images come from test/Dockerfile:
+#   docker build --build-arg DEBIAN=13 -t tuimgmt-debian13 test/
+set -eu
+V=${1:-13}; [ $# -gt 0 ] && shift
+NAME=tuimgmt-itest-$V
+docker rm -f "$NAME" >/dev/null 2>&1 || true
+docker run -d --name "$NAME" --privileged --cgroupns=host \
+  -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
+  "tuimgmt-debian$V" >/dev/null
+docker cp bin/tuimgmt-linux-amd64 "$NAME":/usr/local/bin/tuimgmt
+sleep 3
+x() { docker exec "$NAME" "$@"; }
+
+# `docker exec` runs unconfined, and then the host's own AppArmor profile for
+# /usr/sbin/mariadbd (when the host runs MariaDB) blocks the container's.
+# So the setup runs under Docker's profile, like a container's own processes.
+setup() {
+  x sh -c 'echo "exec docker-default" > /proc/self/attr/apparmor/exec 2>/dev/null ||
+           echo "exec docker-default" > /proc/self/attr/exec 2>/dev/null || true
+           exec tuimgmt setup --yes "$@"' sh "$@"
+}
+echo "=== first run"; setup "$@"
+echo "=== second run"; setup "$@" > "/tmp/$NAME.second"; cat "/tmp/$NAME.second"
+if grep -- '-> changed' "/tmp/$NAME.second"; then echo "FAIL: second run changed something"; exit 1; fi
+
+echo "=== checks"
+x systemctl is-active nginx supervisor mariadb fail2ban certbot.timer
+x nginx -t
+code=$(x curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/ || true)
+[ "$code" = "000" ] || { echo "FAIL: catch-all should close the connection, got $code"; exit 1; }
+if x mariadb --batch -N -e "SHOW DATABASES" | grep -qx test; then echo "FAIL: test db exists"; exit 1; fi
+x ufw status verbose
+x fail2ban-client status
+x cat /etc/tuimgmt/state.json
+x tail -3 /var/log/tuimgmt.log
+echo "PASS debian $V"

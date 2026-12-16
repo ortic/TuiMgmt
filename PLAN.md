@@ -1,0 +1,258 @@
+# TuiMgmt – Plan
+
+A terminal UI (TUI) for managing **one** Debian server over SSH. When it starts for the first time it installs the web stack: nginx, Supervisor, MariaDB, certbot, ufw and fail2ban, plus PHP-FPM if you want it. After that it opens a simple keyboard-driven interface for **sites, apps (Supervisor), logs, users, MariaDB, firewall, fail2ban and certificates**.
+
+Most web apps will be **Rust binaries** behind nginx as a **reverse proxy**. PHP is optional.
+
+---
+
+## 0. Decisions
+
+| Topic | Decision |
+|---|---|
+| Language | **Go** with [Bubble Tea](https://github.com/charmbracelet/bubbletea), Bubbles and Lip Gloss. One static binary, nothing else to install on the server |
+| How it is started | `ssh -t server sudo tuimgmt`. No daemon and no open port; it uses SSH authentication |
+| Scope | **One server**, the one it runs on. No managing of several servers from one place |
+| Privileges | Runs as root (via sudo) and refuses to start otherwise |
+| Target OS | Debian 12 (bookworm) and Debian 13 (trixie), amd64 + arm64 |
+| Database | **MariaDB** from Debian |
+| PHP | **Optional** (off by default). If chosen: the **latest** PHP version from the [sury.org](https://packages.sury.org/php/) repo (8.5 at the moment). It can also be installed later from the TUI |
+| Main site type | **Reverse proxy** to an app (usually Rust) that Supervisor runs on `127.0.0.1:<port>` |
+| Security tools | **certbot, ufw and fail2ban** are installed in the first version, and each has its own screen in the TUI |
+| Where sites live | **In the home folder**: `/home/<user>/htdocs/<domain>/` |
+| State | `/etc/tuimgmt/` (config + `state.json`), audit log `/var/log/tuimgmt.log` |
+| Source of truth | **The files on the server** (nginx confs, Supervisor confs, pools). The tool reads them back and marks its own files with a header comment, so changes made by hand are not overwritten without a warning |
+
+---
+
+## 1. Project setup
+
+- [x] `go mod init`, folder layout (packages are added with their milestone):
+  ```
+  cmd/tuimgmt/          main.go (flags: --version, --dry-run, --bootstrap, --no-bootstrap)
+  internal/sys/         command runner (real, dry-run, fake for tests), safe file writer with backup, OS/root checks
+  internal/bootstrap/   first-start installer
+  internal/sites/       site model: domain, user, type, app, PHP; folder layout under /home
+  internal/nginx/       vhost templates, enable/disable, nginx -t
+  internal/supervisor/  programs (conf.d + XML-RPC socket / supervisorctl)
+  internal/phpfpm/      optional: PHP install, pool per site
+  internal/mariadb/     databases, users, grants, dump/import
+  internal/users/       Linux users, SSH keys
+  internal/logs/        log sources, tail/follow, search
+  internal/certs/       certbot
+  internal/firewall/    ufw
+  internal/fail2ban/    fail2ban-client
+  internal/ui/          Bubble Tea app, screens, shared components
+  templates/            embedded text/template files (go:embed)
+  ```
+- [x] Makefile: static builds (`CGO_ENABLED=0`) for linux/amd64 and linux/arm64, `make test`, `make lint`
+- [ ] Linting (`go vet`, `golangci-lint`), `go test ./...`
+- [ ] README: install, usage, screenshots
+
+## 2. Core / system layer
+
+- [x] `Runner` interface with three implementations: real, dry-run (only logs) and fake (for tests)
+- [x] Never build shell strings. Commands always get an argv list, so domain or user names can't inject anything
+- [x] Input validation: domain names, Linux user names, DB names, ports, paths (must stay inside the allowed folders)
+- [x] Safe file writes: temp file + `rename`. The previous version is kept in `/var/backups/tuimgmt/<timestamp>/…`
+- [x] Config changes are transactions: write → check (`nginx -t`, `php-fpm -t`, `supervisorctl reread`) → reload. **If the check fails, the backup is restored**
+- [x] Audit log: time, SSH user (`SUDO_USER`, `SSH_CLIENT`), action, result
+- [x] OS detection (`/etc/os-release`), root check
+- [x] Lock file (`/run/tuimgmt.lock`) so two sessions can't change things at the same time
+- [x] Port allocation for apps: next free port in a range (default 8000–8999), checked against the ports in use (`ss -ltn`) and the ones already given to apps
+
+## 3. First start: bootstrap
+
+Runs when `/etc/tuimgmt/state.json` is missing (or with `--bootstrap`). A wizard in the TUI with progress and the apt output live.
+
+- [x] Pre-checks: root, supported Debian version, apt reachable, free disk space, ports 80/443 free (e.g. no Apache)
+- [x] Wizard:
+  - [x] Always installed: nginx, Supervisor, MariaDB, certbot (+ python3-certbot-nginx), ufw, fail2ban
+  - [x] Checkbox **PHP** (off by default): adds the sury repo and installs the latest `phpX.Y-fpm` with the usual extensions (`cli mysql curl gd intl mbstring xml zip bcmath opcache`) + composer
+  - [x] Checkboxes: unattended-upgrades (on), email address for Let's Encrypt
+  - [x] Shows the current SSH port and warns before ufw is turned on, so you can't lock yourself out
+- [x] Also without the TUI: `tuimgmt setup --yes [--php] [--no-firewall] [--no-auto-updates] [--email …]`
+- [x] `apt-get update` + `DEBIAN_FRONTEND=noninteractive apt-get install -y …`, streamed into the UI
+- [x] nginx: remove the `default` site; add `conf.d/tuimgmt.conf` (only directives nginx.conf doesn't set already; Debian 13 sets server_tokens) (server_tokens off, gzip, proxy defaults, websocket `map`), plus a catch-all default server that returns 444
+- [x] MariaDB: like `mysql_secure_installation` (no anonymous users, no test DB, root only via unix_socket), bind to 127.0.0.1
+- [x] Supervisor: enabled, `conf.d` included
+- [x] ufw: allow the SSH port (detected from `sshd -T`), 80 and 443; deny everything else incoming; enable
+- [x] fail2ban: `jail.d/tuimgmt.conf` with `sshd` and `nginx-http-auth`, `nginx-botsearch`; backend systemd
+- [x] certbot: check that the renewal timer is active
+- [x] PHP (if chosen): keeps the default `www` pool (PHP-FPM won't start without a pool); sites get their own pools in M3
+- [x] `systemctl enable --now` for all services
+- [x] Write `state.json` (versions, choices, date)
+- [x] Idempotent: a second run on a half-installed server finishes the job and doesn't touch what is already correct
+- [x] Summary screen at the end (versions, open ports, next steps)
+
+## 4. TUI shell (navigation and shared components)
+
+- [x] Layout: sidebar menu, main panel, status bar with key hints
+  - Menu: **Dashboard, Sites, Apps, Logs, Users, MariaDB, Firewall, Fail2ban, Certificates, Settings**
+- [ ] Keys: `↑↓/jk` move, `enter` open, `esc` back, `/` filter, `n` new, `e` edit, `d` delete, `r` refresh, `?` help, `q` quit
+- [ ] Shared components: table with filter, form (text, select, checkbox, password) with validation, confirm dialog (for destructive actions you type the name), messages, spinner, scrollable viewport
+- [x] Works in 80×24 and adapts when the window is resized; works in a plain SSH terminal (16-color fallback, `NO_COLOR`)
+- [x] Long jobs run in a goroutine and report back via `tea.Msg`; the UI never freezes
+- [x] **Dashboard** (read-only): hostname, OS, kernel, uptime, load, RAM, swap, disk; status of the services (nginx, supervisor, mariadb, php-fpm if installed, ufw, fail2ban, certbot timer); pending apt updates, reboot required; refreshes every 5 s; scrolls on small terminals
+- [ ] Dashboard: restart/reload of services; numbers of sites, apps, DBs, banned IPs; certificates that expire within 14 days
+
+## 5. Sites (nginx)
+
+Folder layout per site:
+```
+/home/<user>/htdocs/<domain>/
+├── app/        Rust binary (or other app), e.g. app/<name>
+├── public/     static files (served by nginx directly, optional) / PHP docroot
+└── .env        environment of the app (mode 600)
+```
+
+- [x] List all sites: domain, enabled, type, user, upstream port + app state / PHP version, details of the selected one. Sites the tool didn't create are shown as "unmanaged" (only enable/disable)
+- [x] List: HTTPS days left
+- [x] Create site form:
+  - [x] Primary domain + aliases
+  - [ ] Option to redirect www ↔ non-www
+  - [x] Type:
+    - [x] **Reverse proxy / app** (default): proxies to `127.0.0.1:<port>` (next free port of 8000–8999); creates the Supervisor program (see 6)
+    - [x] **Static**: serves `public/`
+    - [x] **PHP** (only if PHP is installed): own PHP-FPM pool per site (`/run/php/<site>.sock`, ondemand, open_basedir), Laravel-style `try_files`
+  - [x] System user (new or existing, user name suggested from the domain); new users get no login shell; home 750, www-data joins the user's group to read `public/`
+  - [x] Optional: create a MariaDB database + user at the same time and write `DATABASE_URL` into `.env` (M6); deleting the site can drop both
+  - [x] Optional: get a certificate right away
+- [x] Reverse proxy template: `proxy_pass`, `Host`, `X-Real-IP`, `X-Forwarded-For/Proto`, websocket upgrade, timeout; optional static path served from `public/`; `/.well-known/acme-challenge/` from `public/` for certbot; dot files (`.env`, `.git`) denied
+- [x] Other templates: static, PHP; separate access/error logs per site
+- [x] HTTP→HTTPS redirect
+- [ ] Edit site (domains, upstream port, type); edit the raw nginx config in `$EDITOR`, checked with `nginx -t`
+- [x] Enable / disable (symlink in `sites-enabled`)
+- [x] Delete site (nginx config, Supervisor program, pool); asks separately whether to delete the files and the user (refused while the user has other sites); the domain must be typed to confirm
+- [x] Delete: also the certificate
+- [x] Every change: write → `nginx -t` / `php-fpmX.Y -t` → reload, or roll back on error
+- [x] Also without the TUI: `tuimgmt site list|add|rm|enable|disable`
+
+## 6. Apps (Supervisor)
+
+An app is a Supervisor program, usually the Rust binary of a site.
+
+- [x] List programs: name, state (RUNNING, STOPPED, FATAL, …), port, site, pid, uptime; refreshes every 5 s (`supervisorctl status`; XML-RPC not needed so far)
+- [x] Start / stop / restart a program (all of its processes)
+- [ ] Start / stop / restart all programs at once
+- [x] Create program: **Rust app** preset with the site (binary `app/<name>`, `PORT`, `HOME`, `USER`, `.env` in the environment); generic program (name, user, command, directory, processes) on the Apps screen
+- [ ] Edit program; presets Node app, Laravel queue worker
+- [x] Write `/etc/supervisor/conf.d/<name>.conf` (mode 600, it holds the environment) → `supervisorctl reread && update`; rolled back if reread fails
+- [x] A program whose binary isn't there yet gets `autostart=false`; the first deploy turns it on
+- [x] **Deploy helper**: copies the uploaded binary (any path, default `app/<bin>.new`) into place, keeps `<bin>.prev`, restarts, waits for RUNNING and checks the health path (< 500); **rolls back** to `.prev` otherwise. Also `tuimgmt app deploy <name> <file>`
+- [x] Edit `.env` of an app in `$EDITOR` (or editor/nano/vim/vi), then the config is rewritten and the app restarted
+- [x] Delete program (stops it first; type the name to confirm)
+- [x] View stdout/stderr (last 200 lines); FATAL/BACKOFF state shown with a hint to the error log
+
+## 7. Logs
+
+- [ ] Sources: nginx global + per site (access/error), app stdout/stderr per program, Supervisor, MariaDB, PHP-FPM (if installed), fail2ban, ufw (`/var/log/ufw.log`), auth/sshd (`journalctl _COMM=sshd`), `journalctl -u <unit>`, syslog
+- [ ] Viewer: last N lines, **follow** (like `tail -f`, survives log rotation), pause, scroll, search with highlighting, filter, wrap on/off
+- [ ] Reads big files from the end instead of loading them into memory; can open rotated `.gz` files
+- [ ] Highlighting: HTTP 4xx/5xx, `error`/`warn`, banned IPs
+- [ ] Optional: access log statistics (top IPs, URLs, status codes in the last hour)
+
+## 8. Users
+
+- [ ] List users with UID ≥ 1000: shell, home, groups, number of SSH keys, sites they own, locked or not
+- [ ] Create user (`useradd -m`, shell bash/nologin, optional `sudo` group)
+- [ ] SSH keys (`~/.ssh/authorized_keys`): list with fingerprint/comment, add (checked with `ssh-keygen -lf`), remove; permissions 700/600
+- [ ] Set/reset password, lock/unlock, change shell, groups
+- [ ] Delete user (refused while they own sites, or offers to delete those too). Root and the user who is logged in can never be deleted
+- [ ] Optional: SFTP-only user (chroot) for one site
+
+## 9. MariaDB
+
+- [x] Connects as root over the unix socket (no stored root password)
+- [x] Databases: list (size, number of tables), create (`utf8mb4`, `utf8mb4_unicode_ci`), drop (type the name to confirm); optionally with a user of the same name
+- [x] Users: list (`user@host`), create with a generated password (shown once), change password, drop
+- [x] Grants: all rights on one DB or read-only (`SELECT, SHOW VIEW`); list; revoke. Custom grants: not planned
+- [x] Dump (`mariadb-dump --single-transaction --routines --triggers --events`) to `/var/backups/tuimgmt/db/<db>-<date>.sql.gz`
+- [x] Import `.sql` / `.sql.gz` into a DB (defaults to the newest dump). Progress: not shown (spinner only)
+- [ ] Optional: small query console (read-only by default)
+- [x] Names are checked against `^[A-Za-z0-9_]{1,64}$` and quoted, strings escaped; SQL with passwords goes in over stdin (never in `ps`), passwords are masked in logs and the audit log
+- [x] Also without the TUI: `tuimgmt db list|users|create|drop|dump|import|user-add|passwd|user-rm|grant|revoke`
+
+## 10. Firewall (ufw)
+
+- [x] Status (active/off, default policies) and the rules as `ufw status numbered` shows them (v4/v6, action colored, comment)
+- [x] Add a rule: allow/deny/limit/reject, port or range, tcp/udp/any, from (IP/CIDR or anywhere), comment
+- [x] Delete a rule (checked against a fresh `ufw status`, so a shifted number can't delete the wrong rule); turn ufw on / off
+- [x] **Lockout protection**: deleting the last rule that lets SSH in (for this session's address, or IPv4 from anywhere when unknown) is refused; deny/reject rules hitting the SSH port for you are refused; turning ufw on always allows the SSH ports first
+- [x] Listening ports (`ss -ltnp`): open / restricted / blocked / local
+- [x] Also without the TUI: `tuimgmt fw list|allow|deny|limit|reject|rm|enable|disable`
+
+## 11. Certificates (certbot)
+
+- [x] List certificates (`certbot certificates`): name, days left (yellow under 14, red under 7), expiry date, domains, which site uses it, status
+- [x] Request a certificate for a site (`certbot certonly --webroot`, cert name = domain, all names of the site); before that, check that each domain resolves to an address of this server (can be skipped for NAT/proxies)
+- [x] Renew one (`certbot renew --cert-name`, only if due) and test the renewal (`--dry-run`)
+- [ ] Renew all at once; force a renewal
+- [x] Delete a certificate (type the name; a site using it goes back to HTTP first). Revoking: not planned
+- [x] Status of the renewal timer (`certbot.timer`) and its next run
+- [ ] Result of the last renewal (from the certbot log)
+- [x] After a certificate is issued: the site is served over HTTPS (HTTP/2), HTTP redirects with 301 except `/.well-known/acme-challenge/`; HSTS optional
+- [x] Deploy hook `/etc/letsencrypt/renewal-hooks/deploy/tuimgmt-reload-nginx` reloads nginx after renewals (written by the setup and on every request)
+- [x] Sites screen: HTTPS column with days left, `h` to get a certificate, renew it or turn HTTPS off; "HTTPS" checkbox when creating a site; deleting a site deletes its certificate
+- [x] Also without the TUI: `tuimgmt site https|nohttps <domain>`, `site add --https`, `tuimgmt cert list|renew|test|rm`
+- [x] nginx < 1.25.1 (Debian 12) gets `listen 443 ssl http2`, newer `http2 on;`
+- [ ] Dashboard: certificates that expire within 14 days
+
+## 12. Fail2ban
+
+- [x] Jails with their numbers: banned now, banned in total, failures now, what the jail does
+- [x] Banned IPs per jail (enter); **unban** one, or an IP in all jails; ban an IP by hand (never your own or loopback)
+- [x] Settings: bantime, findtime, maxretry, ignoreip, written to `jail.d/tuimgmt.conf` → `fail2ban-client --test` → reload, rolled back on failure; running the setup again keeps them
+- [x] Turn jails on/off (sshd, nginx-http-auth, nginx-botsearch, nginx-limit-req, recidive)
+- [x] Warns if the IP of the current SSH session is banned (u unbans it) or not in ignoreip
+- [x] Also without the TUI: `tuimgmt ban list|ban|unban|settings`
+- [ ] Dashboard: number of banned IPs
+
+## 13. Settings
+
+- [ ] Install / remove PHP later (sury repo, latest version)
+- [ ] Email for Let's Encrypt, port range for apps, default limits
+- [ ] unattended-upgrades on/off; run `apt upgrade` with output in the UI; show whether a reboot is needed
+
+## 14. Security
+
+- [ ] All input validated (see 2). Nothing outside `/home`, `/etc/nginx`, `/etc/supervisor`, `/etc/php`, `/etc/fail2ban`, `/etc/letsencrypt` is changed
+- [ ] Destructive actions need an explicit confirmation; `--dry-run` shows what would be done
+- [ ] Generated passwords use `crypto/rand` and never go into the audit log
+- [ ] Files with secrets (`.env`) get mode 600
+- [ ] Sites are isolated: own user, home 750, apps run as the site user, never as root; apps only listen on 127.0.0.1
+
+## 15. Tests
+
+- [ ] Unit tests: validation, templates (golden files), parsers (`supervisorctl status`, `ufw status numbered`, `fail2ban-client status`, `certbot certificates`, `/etc/passwd`, os-release)
+- [x] Tests with the fake `Runner`: each action produces the expected commands and files
+- [x] UI tests for the main flows (own harness: keys in, view checked against the terminal size)
+- [ ] Integration tests in **Debian 12 and 13 containers with systemd** (Incus or a systemd Docker image): bootstrap from scratch, create a site with a small test app (a tiny Rust/Go HTTP server) and request it with curl, DB + user, ufw rule, fail2ban unban, user with SSH key, delete everything
+- [x] Sites + apps: `test/itest-sites.sh 12|13` (proxy site, deploy v1/v2, broken build rolls back, static files, `.env` denied, static site, disable, PHP site, delete with user)
+- [x] MariaDB: `test/itest-db.sh 12|13` (grants, read-only can't write, revoke, passwd, dump/import round trip, site with `--db`, password not in `ps` or audit log)
+- [x] Firewall + fail2ban: `test/itest-fw.sh 12|13` (rules, lockout refusals with a faked SSH_CONNECTION, off/on, ban/unban, settings incl. recidive, setup keeps them)
+- [x] Certificates: `test/itest-certs.sh 12|13` against Pebble (Let's Encrypt's test CA) on a Docker network (`$TUIMGMT_ACME_SERVER`)
+- [x] Bootstrap twice (idempotent) — `test/itest.sh 12|13 [--php]`, Debian 12 and 13 pass; an interrupted run: not tested yet and after an interruption
+
+## 16. Release and distribution
+
+- [ ] Release with binaries + checksums
+- [ ] `install.sh` (downloads the right binary into `/usr/local/bin`)
+- [ ] Optional `.deb` package (nfpm)
+- [ ] Optional self-update (`tuimgmt --update`)
+- [ ] Docs: SSH setup (`ssh -t host sudo tuimgmt`, or a host entry in `~/.ssh/config` with `RequestTTY yes` and `RemoteCommand sudo tuimgmt`)
+
+---
+
+## Milestones
+
+- [x] **M1 – Skeleton**: project setup, Runner, root/OS check, TUI shell with menu and dashboard (read-only)
+- [x] **M2 – Bootstrap**: wizard + installation on a clean Debian 12/13 (incl. ufw, fail2ban, certbot, optional PHP), idempotent
+- [x] **M3 – Sites + Apps**: reverse proxy sites with their own user, Supervisor programs, Rust deploy helper, enable/disable/delete, rollback
+- [x] **M4 – Certificates**: certbot screen, HTTPS for sites
+- [x] **M5 – Firewall + Fail2ban**: both screens with lockout protection
+- [x] **M6 – MariaDB**: databases, users, grants, dump/import
+- [ ] **M7 – Logs**: viewer with follow/search
+- [ ] **M8 – Users**: Linux users + SSH keys
+- [ ] **M9 – PHP (optional) + Settings**
+- [ ] **M10 – Hardening & release**: security review, integration tests, release builds, docs

@@ -1,0 +1,442 @@
+package ui
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/key"
+	tea "github.com/charmbracelet/bubbletea"
+
+	"tuimgmt/internal/certs"
+	"tuimgmt/internal/sites"
+	"tuimgmt/internal/supervisor"
+	"tuimgmt/internal/validate"
+)
+
+type screenMode int
+
+const (
+	modeList screenMode = iota
+	modeForm
+	modeConfirm
+	modeBusy
+	modeText // apps: log view
+)
+
+type sitesLoadedMsg struct {
+	list   []sites.Site
+	status map[string][]supervisor.Status
+	php    []string
+	certs  []certs.Cert
+	err    error
+}
+
+var (
+	kNew     = key.NewBinding(key.WithKeys("n"), key.WithHelp("n", "new"))
+	kToggle  = key.NewBinding(key.WithKeys("e"), key.WithHelp("e", "enable/disable"))
+	kDelete  = key.NewBinding(key.WithKeys("d"), key.WithHelp("d", "delete"))
+	kRefresh = key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "refresh"))
+	kHTTPS   = key.NewBinding(key.WithKeys("h"), key.WithHelp("h", "HTTPS"))
+	kMove    = key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑↓", "select"))
+)
+
+type sitesScreen struct {
+	deps           Deps
+	list           []sites.Site
+	status         map[string][]supervisor.Status
+	php            []string
+	certs          []certs.Cert
+	loadErr        error
+	loaded         bool
+	cursor, offset int
+
+	mode   screenMode
+	form   *form
+	target sites.Site
+	busy   string
+	msg    string
+	msgErr bool
+	logs   []string
+}
+
+func newSitesScreen(deps Deps) *sitesScreen { return &sitesScreen{deps: deps} }
+
+func (s *sitesScreen) Title() string       { return "Sites" }
+func (s *sitesScreen) Init() tea.Cmd       { return s.load() }
+func (s *sitesScreen) CapturesInput() bool { return s.mode == modeForm || s.mode == modeConfirm }
+
+func (s *sitesScreen) Keys() []key.Binding {
+	switch s.mode {
+	case modeForm, modeConfirm:
+		return formKeys
+	case modeBusy:
+		return nil
+	}
+	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kDelete, kRefresh}
+}
+
+func (s *sitesScreen) load() tea.Cmd {
+	d := s.deps
+	return func() tea.Msg {
+		sm, sup := d.managers(nil)
+		list, err := sm.List()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		st, _ := sup.Status(ctx)
+		cs, _ := sm.Certs.List(ctx)
+		return sitesLoadedMsg{list: list, status: st, php: sm.PHPVersions(), certs: cs, err: err}
+	}
+}
+
+func (s *sitesScreen) selected() (sites.Site, bool) {
+	if s.cursor < 0 || s.cursor >= len(s.list) {
+		return sites.Site{}, false
+	}
+	return s.list[s.cursor], true
+}
+
+func (s *sitesScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
+	switch msg := msg.(type) {
+	case sitesLoadedMsg:
+		s.list, s.status, s.php, s.certs, s.loadErr, s.loaded = msg.list, msg.status, msg.php, msg.certs, msg.err, true
+		s.cursor = max(0, min(s.cursor, len(s.list)-1))
+	case dataChangedMsg:
+		return s, s.load()
+	case opMsg:
+		if msg.owner != "sites" {
+			return s, nil
+		}
+		s.mode, s.logs, s.msgErr = modeList, msg.logs, msg.err != nil
+		if msg.err != nil {
+			s.msg = msg.title + ": " + msg.err.Error()
+		} else {
+			s.msg = msg.title + ": done"
+		}
+		return s, func() tea.Msg { return dataChangedMsg{} }
+	case tea.KeyMsg:
+		return s, s.key(msg)
+	}
+	return s, nil
+}
+
+func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
+	switch s.mode {
+	case modeForm:
+		act, cmd := s.form.Update(msg)
+		switch act {
+		case formCancel:
+			s.mode = modeList
+		case formSubmit:
+			if s.form.title == "New site" {
+				return s.submitNew()
+			}
+			return s.submitHTTPS()
+		}
+		return cmd
+	case modeConfirm:
+		act, cmd := s.form.Update(msg)
+		switch act {
+		case formCancel:
+			s.mode = modeList
+		case formSubmit:
+			return s.submitDelete()
+		}
+		return cmd
+	case modeBusy:
+		return nil
+	}
+	switch msg.String() {
+	case "up", "k":
+		s.cursor = max(0, s.cursor-1)
+	case "down", "j":
+		s.cursor = min(len(s.list)-1, s.cursor+1)
+	case "r":
+		return s.load()
+	case "n":
+		s.openNew()
+	case "e":
+		if site, ok := s.selected(); ok {
+			verb := "enable"
+			if site.Enabled {
+				verb = "disable"
+			}
+			return s.start(verb+" "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
+				return sm.SetEnabled(ctx, site, !site.Enabled)
+			})
+		}
+	case "h":
+		if site, ok := s.selected(); ok {
+			if !site.Managed {
+				s.msg, s.msgErr, s.logs = "tuimgmt didn't make "+site.Domain+"; use certbot by hand", true, nil
+				return nil
+			}
+			s.openHTTPS(site)
+		}
+	case "d":
+		if site, ok := s.selected(); ok {
+			if !site.Managed {
+				s.msg, s.msgErr, s.logs = "tuimgmt didn't make "+site.Domain+"; remove it by hand ("+site.Conf+")", true, nil
+				return nil
+			}
+			s.openDelete(site)
+		}
+	}
+	return nil
+}
+
+func (s *sitesScreen) start(title string, fn func(context.Context, *sites.Manager, *supervisor.Manager) error) tea.Cmd {
+	s.mode, s.busy, s.msg = modeBusy, title, ""
+	return runOp(s.deps, "sites", title, fn)
+}
+
+func (s *sitesScreen) openNew() {
+	sm, _ := s.deps.managers(nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	port, _ := sm.FreePort(ctx)
+	cancel()
+	types := []string{string(sites.Proxy), string(sites.Static)}
+	if len(s.php) > 0 {
+		types = append(types, string(sites.PHP))
+	}
+	f := newForm("New site", "Create")
+	f.intro = "The site goes to /home/<user>/htdocs/<domain>/. A reverse proxy passes the requests to your app on 127.0.0.1:<port>; Supervisor runs the app."
+	f.text("domain", "Domain", "", "e.g. shop.example.com")
+	f.text("aliases", "More domains", "", "comma-separated, e.g. www.shop.example.com")
+	typ := f.choice("type", "Type", types, 0, "proxy: your app · static: files in public/ · php: PHP-FPM")
+	isProxy := func() bool { return typ.options[typ.sel] == string(sites.Proxy) }
+	f.text("user", "Linux user", "", "empty: made from the domain; a new user gets no login shell")
+	f.text("port", "App port", strconv.Itoa(port), "the app gets it as PORT and must listen on 127.0.0.1").show = isProxy
+	f.text("static", "Static path", "", "optional: URL path served from public/ without the app, e.g. /static/").show = isProxy
+	app := f.check("app", "Create the app", true, "a Supervisor program for the binary in app/")
+	app.show = isProxy
+	withApp := func() bool { return isProxy() && app.on }
+	f.text("binary", "Binary name", "", "file name in app/; empty: the user name").show = withApp
+	f.text("health", "Health check", "/", "path that must answer below 500 after a deploy").show = withApp
+	f.check("db", "Database", false, "MariaDB database + user named after the domain; DATABASE_URL goes into .env").show = func() bool {
+		return typ.options[typ.sel] != string(sites.Static)
+	}
+	https := f.check("https", "HTTPS", false, "get a Let's Encrypt certificate right away (the DNS must point here)")
+	f.check("skipdns", "Skip DNS check", false, "if the server is behind NAT or a proxy like Cloudflare").show = func() bool { return https.on }
+	if len(s.php) > 0 {
+		f.choice("php", "PHP version", s.php, len(s.php)-1, "").show = func() bool { return typ.options[typ.sel] == string(sites.PHP) }
+	}
+	s.form, s.mode = f, modeForm
+}
+
+// splitNames splits "a.ch, b.ch c.ch" into lower-case names.
+func splitNames(v string) []string {
+	var out []string
+	for _, n := range strings.FieldsFunc(strings.ToLower(v), func(r rune) bool { return r == ',' || r == ' ' }) {
+		out = append(out, n)
+	}
+	return out
+}
+
+func (s *sitesScreen) submitNew() tea.Cmd {
+	f := s.form
+	site := sites.Site{
+		Domain:  strings.ToLower(f.val("domain")),
+		Aliases: splitNames(f.val("aliases")),
+		User:    f.val("user"),
+		Type:    sites.Type(f.val("type")),
+	}
+	if site.User == "" && site.Domain != "" {
+		site.User = validate.UserFromDomain(site.Domain)
+	}
+	opts := sites.CreateOptions{DB: f.on("db") && site.Type != sites.Static, HTTPS: f.on("https"), TLS: sites.HTTPSOptions{SkipDNS: f.on("skipdns")}}
+	switch site.Type {
+	case sites.Proxy:
+		p, err := strconv.Atoi(f.val("port"))
+		if err != nil {
+			f.err = "port must be a number"
+			return nil
+		}
+		site.Port, site.StaticPath = p, f.val("static")
+		opts.App, opts.Binary, opts.Health = f.on("app"), f.val("binary"), f.val("health")
+	case sites.PHP:
+		site.PHPVersion = f.val("php")
+	}
+	if err := site.Validate(); err != nil {
+		f.err = err.Error()
+		return nil
+	}
+	for _, e := range s.list {
+		for _, n := range site.Names() {
+			for _, en := range e.Names() {
+				if n == en {
+					f.err = n + " is already used by the site " + e.Domain
+					return nil
+				}
+			}
+		}
+	}
+	return s.start("create "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
+		return sm.Create(ctx, site, opts)
+	})
+}
+
+func (s *sitesScreen) openHTTPS(site sites.Site) {
+	if site.HTTPS {
+		f := newForm("HTTPS of "+site.Domain, "Apply")
+		f.intro = "Get the certificate again (e.g. after the domains changed), or go back to HTTP only."
+		f.choice("action", "Action", []string{"renew certificate", "turn HTTPS off"}, 0, "")
+		f.check("hsts", "HSTS", site.HSTS, "browsers then use only HTTPS for a year")
+		f.check("skipdns", "Skip DNS check", false, "if the server is behind NAT or a proxy like Cloudflare")
+		f.check("delcert", "Delete certificate", true, "when turning HTTPS off")
+		s.form, s.target, s.mode = f, site, modeForm
+		return
+	}
+	f := newForm("HTTPS for "+site.Domain, "Request")
+	f.intro = "Let's Encrypt checks over HTTP that these domains point to this server: " + strings.Join(site.Names(), ", ") + ". Then HTTP redirects to HTTPS; certbot renews the certificate by itself."
+	httpsFields(f)
+	s.form, s.target, s.mode = f, site, modeForm
+}
+
+func (s *sitesScreen) submitHTTPS() tea.Cmd {
+	site, f := s.target, s.form
+	o := sites.HTTPSOptions{HSTS: f.on("hsts"), SkipDNS: f.on("skipdns")}
+	if site.HTTPS && f.val("action") == "turn HTTPS off" {
+		del := f.on("delcert")
+		return s.start("HTTPS off for "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
+			return sm.DisableHTTPS(ctx, site, del)
+		})
+	}
+	return s.start("HTTPS for "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
+		return sm.EnableHTTPS(ctx, site, o)
+	})
+}
+
+func (s *sitesScreen) openDelete(site sites.Site) {
+	f := newForm("Delete "+site.Domain, "Delete")
+	f.intro = "Removes the nginx config, the app (Supervisor program), the PHP pool and the certificate of the site."
+	f.check("files", "Delete the files", false, site.Dir())
+	f.check("user", "Delete the user", false, "the Linux user "+site.User+" with its whole home, if no other site uses it")
+	if site.DB != "" {
+		f.check("db", "Drop the database", false, "the database "+site.DB+" with all its tables, and its user")
+	}
+	f.text("confirm", "Type the domain", "", "to confirm: "+site.Domain)
+	s.form, s.target, s.mode = f, site, modeConfirm
+}
+
+func (s *sitesScreen) submitDelete() tea.Cmd {
+	site, f := s.target, s.form
+	if f.val("confirm") != site.Domain {
+		f.err = "type " + site.Domain + " to confirm"
+		return nil
+	}
+	o := sites.DeleteOptions{Files: f.on("files"), User: f.on("user"), DB: site.DB != "" && f.on("db")}
+	return s.start("delete "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
+		return sm.Delete(ctx, site, o)
+	})
+}
+
+func (s *sitesScreen) appState(site sites.Site) string {
+	if site.Type != sites.Proxy {
+		return ""
+	}
+	if st := s.status[site.ProgramName()]; len(st) > 0 {
+		return st[0].State
+	}
+	return ""
+}
+
+func (s *sitesScreen) View(width, height int) string {
+	switch s.mode {
+	case modeForm, modeConfirm:
+		return s.form.View(width)
+	case modeBusy:
+		return styleSection.Render("Sites") + "\n\n" + styleWarn.Render(s.busy+" …")
+	}
+	var b strings.Builder
+	b.WriteString(styleSection.Render("Sites") + "\n")
+	if !s.loaded {
+		return b.String() + styleDim.Render("Loading…")
+	}
+	if s.loadErr != nil {
+		b.WriteString(styleErr.Render(wrap("Can't read the nginx sites: "+s.loadErr.Error(), width)) + "\n")
+	}
+	if len(s.list) == 0 {
+		b.WriteString("\nNo sites yet. Press " + styleBold.Render("n") + " to create one.\n")
+		b.WriteString(resultView(s.msg, s.msgErr, s.logs, width))
+		return b.String()
+	}
+	rows := make([][]string, len(s.list))
+	for i, site := range s.list {
+		on := styleOK.Render("on")
+		if !site.Enabled {
+			on = styleDim.Render("off")
+		}
+		typ, target := string(site.Type), ""
+		switch site.Type {
+		case sites.Proxy:
+			target = fmt.Sprintf(":%d ", site.Port) + stateStyle(s.appState(site))
+		case sites.PHP:
+			target = "PHP " + site.PHPVersion
+		}
+		if !site.Managed {
+			typ = styleDim.Render("unmanaged")
+		}
+		tls := styleDim.Render("–")
+		if site.HTTPS {
+			tls = styleWarn.Render("?")
+			if c, ok := certs.Lookup(s.certs, site.Domain); ok {
+				tls = daysStyle(c.DaysLeft(time.Now()))
+			}
+		}
+		rows[i] = []string{site.Domain, on, tls, typ, site.User, target}
+	}
+	result := resultView(s.msg, s.msgErr, s.logs, width)
+	detail := s.detailView(width)
+	tableH := max(3, height-1-countLines(detail)-countLines(result)-1)
+	b.WriteString(table([]column{{"DOMAIN", 0}, {"ON", 3}, {"HTTPS", 7}, {"TYPE", 9}, {"USER", 10}, {"APP / PHP", 15}}, rows, s.cursor, &s.offset, width, min(tableH, len(rows)+1)))
+	b.WriteString("\n" + detail + result)
+	return b.String()
+}
+
+func (s *sitesScreen) detailView(width int) string {
+	site, ok := s.selected()
+	if !ok {
+		return ""
+	}
+	row := func(k, v string) string { return styleDim.Render(fmt.Sprintf("%-9s", k)) + " " + v + "\n" }
+	var b strings.Builder
+	if len(site.Aliases) > 0 {
+		b.WriteString(row("Domains", strings.Join(site.Names(), " ")))
+	}
+	if !site.Managed {
+		b.WriteString(row("Config", site.Conf))
+		b.WriteString(styleDim.Render(wrap("Not made by tuimgmt: it can be switched on and off, but not changed or deleted here.", width)) + "\n")
+		return b.String()
+	}
+	b.WriteString(row("Folder", site.Dir()))
+	if site.HTTPS {
+		hsts := ""
+		if site.HSTS {
+			hsts = ", HSTS"
+		}
+		b.WriteString(row("HTTPS", "certificate "+site.Domain+hsts+styleDim.Render(" (h to renew or turn off)")))
+	} else {
+		b.WriteString(row("HTTPS", styleDim.Render("off (h to get a certificate)")))
+	}
+	if site.Type == sites.Proxy {
+		b.WriteString(row("App", fmt.Sprintf("127.0.0.1:%d, program %s (see Apps)", site.Port, site.ProgramName())))
+		if site.StaticPath != "" {
+			b.WriteString(row("Static", site.StaticPath+" → public/"))
+		}
+	}
+	if site.DB != "" {
+		b.WriteString(row("Database", site.DB+" (user "+site.DB+"@localhost, DATABASE_URL in .env)"))
+	}
+	b.WriteString(row("Logs", "/var/log/nginx/"+site.Domain+".{access,error}.log"))
+	return b.String()
+}
+
+func countLines(s string) int {
+	if s == "" {
+		return 0
+	}
+	return strings.Count(strings.TrimRight(s, "\n"), "\n") + 1
+}

@@ -1,0 +1,17 @@
+# TuiMgmt – notes
+
+- Goal: a TUI to manage one Debian 12/13 server, started over SSH (`ssh -t host sudo tuimgmt`). Plan with checkboxes and milestones: `PLAN.md`.
+- User's decisions (2026-12-16): Go + Bubble Tea v1; MariaDB; PHP optional (latest from sury, off by default); most apps are **Rust binaries behind nginx as a reverse proxy**, run by Supervisor; certbot, ufw and fail2ban are in v1, each with its own TUI screen; sites live in `/home/<user>/htdocs/<domain>`; only one server.
+- Go 1.27 was installed to /usr/local/go (symlinked into /usr/local/bin). `make test`, `make lint`, `make build`; `./bin/tuimgmt --dev` runs without root as a dry run. The dev env is Ubuntu, not Debian, so `--dev` is needed to start it.
+- To look at the UI headless: `tmux new-session -d -s t -x 100 -y 30 './bin/tuimgmt --dev'; tmux capture-pane -p -t t`.
+- Conventions: commands only via `sys.Runner` (Query = reads, Exec/Stream = changes; DryRunner/FakeRunner); file changes only via `sys.Files` (backup, atomic, DryFiles), `sys.Txn` to roll back when `nginx -t` etc. fail; screens implement `ui.Screen`; background results come back as tea.Msg to all screens; `fit()` cuts lines (never wraps), screens wrap their own text; UI tests check that the view fits the terminal size.
+- Integration tests: `test/itest.sh 12|13 [--php]` in Docker images built from `test/Dockerfile` (systemd inside). Pitfall on this host: it runs MariaDB with an AppArmor profile for /usr/sbin/mariadbd, which also hits unconfined container processes (`docker exec`) → MariaDB in the container fails with "Cannot change uid/gid". The script runs the setup under the `docker-default` profile via /proc/self/attr/apparmor/exec. Same trick for running the TUI in a container by hand.
+- sury had PHP 8.6 as the latest on 2026-12-16.
+- Site metadata is a JSON comment line in the nginx conf (`# tuimgmt-site: {...}`), app metadata likewise in the supervisor conf (`# tuimgmt-app:`); no separate database. Program name = domain with dots → dashes.
+- Integration tests: `test/itest.sh V [--php]` then `test/itest-sites.sh V` (uses the container itest.sh left running, builds test/testapp as the fake Rust app). Pitfalls: Debian 13 mounts tmpfs on /tmp (docker cp below it is invisible → copy to /root); nginx reload is async (curl right after may hit old config); a tuimgmt left running in a container (after killing tmux) keeps the lock → `pkill -x tuimgmt`; the container has no editor unless nano is installed.
+- HTTPS tests: `test/itest-certs.sh V` uses Pebble (ghcr.io/letsencrypt/pebble, PEBBLE_VA_ALWAYS_VALID=1) on docker network tuimgmt-net; `TUIMGMT_ACME_SERVER` env makes certbot use it (+ --no-verify-ssl; also needed for `renew --dry-run`, which otherwise goes to LE staging). Pebble certs last ~6 days.
+- Global keys: Back is esc/← only (h was dropped: it's the Sites HTTPS key). Screens' single-letter keys must not clash with q, ?, tab, digits.
+- Run long docker test chains with `background: true` and poll: run_command aborts after 300 s without output.
+- Firewall/fail2ban tests: `test/itest-fw.sh V`; lockout logic is tested by passing a fake `SSH_CONNECTION` via `docker exec -e`. Screens with an inner view implement `SubViewer` (esc closes it instead of going to the menu).
+- MariaDB: SQL with passwords goes via `Runner.ExecStdin` (never argv); tests: `test/itest-db.sh V` after itest.sh. CLI subcommands with positional args + flags use `parseInterspersed` (Go's flag stops at the first positional).
+- Status: M1–M6 done (2026-12-16). Next: M7 Logs.

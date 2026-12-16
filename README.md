@@ -1,0 +1,140 @@
+# TuiMgmt
+
+A terminal UI for managing a Debian 12/13 web server over SSH: nginx as a reverse proxy for your (Rust) apps, Supervisor, MariaDB, certbot, ufw, fail2ban and optionally PHP.
+
+```
+ssh -t server sudo tuimgmt
+```
+
+Status: **milestone M6** (setup, dashboard, sites, apps, certificates, firewall, fail2ban, MariaDB). The plan with all milestones is in [PLAN.md](PLAN.md).
+
+## Build
+
+Needs Go 1.26 or later.
+
+```
+make build       # bin/tuimgmt (static, linux/amd64 of the build machine)
+make build-all   # bin/tuimgmt-linux-amd64, bin/tuimgmt-linux-arm64
+make test
+make lint
+make run         # development: --dev (no root/OS checks, dry run)
+```
+
+## Install on the server
+
+```
+scp bin/tuimgmt-linux-amd64 server:/tmp/tuimgmt
+ssh server sudo install -m 755 /tmp/tuimgmt /usr/local/bin/tuimgmt
+ssh -t server sudo tuimgmt
+```
+
+Or put this in `~/.ssh/config` and just run `ssh myserver-admin`:
+
+```
+Host myserver-admin
+    HostName myserver.example.com
+    RequestTTY yes
+    RemoteCommand sudo tuimgmt
+```
+
+## First start
+
+On a server that isn't set up yet, tuimgmt opens a setup wizard. It checks the server first (root, Debian 12/13, disk space, internet, ports 80/443 free, SSH port). Then it installs nginx, Supervisor, MariaDB, certbot, ufw and fail2ban, plus PHP if you choose it (the latest version from packages.sury.org). Running it again only fixes what is missing.
+
+Without the TUI, e.g. from a script:
+
+```
+sudo tuimgmt setup --yes [--php] [--no-firewall] [--no-auto-updates] [--email you@example.com]
+sudo tuimgmt setup --dry-run      # list the changes only
+```
+
+Files it replaces are copied to `/var/backups/tuimgmt/<time>/` first. Changes are logged in `/var/log/tuimgmt.log`. The state is in `/etc/tuimgmt/state.json`.
+
+## Sites and apps
+
+A site lives in `/home/<user>/htdocs/<domain>/` (`app/`, `public/`, `.env`) and belongs to its own Linux user. The usual kind is a reverse proxy: nginx passes the requests to your app on `127.0.0.1:<port>`, Supervisor runs it as the site user with `PORT` and the `.env` values in its environment.
+
+Deploying a new build of a Rust app:
+
+```
+cargo build --release
+scp target/release/myapp server:/tmp/myapp
+ssh -t server sudo tuimgmt          # Apps → D, enter /tmp/myapp
+# or: ssh server sudo tuimgmt app deploy <program> /tmp/myapp
+```
+
+tuimgmt copies the binary into place, keeps the previous one as `.prev`, restarts the app and checks it reaches RUNNING and that its health path answers below 500. If not, the previous binary goes back.
+
+Without the TUI:
+
+```
+tuimgmt site add --domain shop.example.com --aliases www.shop.example.com [--type proxy|static|php] [--user shop] [--port 8001] [--health /health] [--static-path /static/]
+tuimgmt site list | enable | disable | rm [--files] [--user] <domain>
+tuimgmt app list | start | stop | restart <name> | deploy <name> [<binary>]
+```
+
+All of them take `--dry-run`.
+
+## HTTPS
+
+On the Sites screen, `h` gets a Let's Encrypt certificate for all domains of the selected site, or a site gets one when it is created. tuimgmt first checks that the domains point to this server; behind NAT or Cloudflare, tick "Skip DNS check". Then HTTP redirects to HTTPS. certbot's timer renews the certificates, and a hook reloads nginx afterwards. The Certificates screen lists them with the days left, and can test a renewal or delete a certificate.
+
+```
+tuimgmt site https [--hsts] [--skip-dns-check] <domain>
+tuimgmt site nohttps [--delete-cert] <domain>
+tuimgmt cert list | renew <name> | test <name> | rm <name>
+```
+
+## Firewall and fail2ban
+
+The Firewall screen lists the ufw rules and which listening ports the internet reaches. tuimgmt refuses changes that would lock you out: deleting the last rule that lets your SSH session in, or a deny rule on the SSH port that hits your address. Turning ufw on allows SSH first.
+
+The Fail2ban screen lists the jails and banned IPs (enter), unbans (u), bans (b), and changes the ban settings and jails (s). It warns when your own address is banned or not on the never-ban list.
+
+```
+tuimgmt fw list | allow|deny|limit|reject --port 8080 [--proto tcp] [--from 10.0.0.0/8] [--comment x] | rm <num> | enable | disable
+tuimgmt ban list | ban <jail> <ip> | unban [--jail j] <ip> | settings [--bantime 1h] [--maxretry 5] [--ignoreip "…"] [--jails recidive=on]
+```
+
+## MariaDB
+
+tuimgmt talks to MariaDB as root over the unix socket; no root password is stored. The **MariaDB** screen (6) has two views (`v` switches): databases (`n` new, `d` drop, `p` dump, `i` import) and users (`n` new, `g` grant, `x` revoke, `w` new password, `d` drop). Generated passwords are shown once. Dumps go to `/var/backups/tuimgmt/db/<db>-<date>.sql.gz`.
+
+```sh
+tuimgmt db create shop --user            # database + user "shop", prints the password
+tuimgmt db user-add report --db shop --read
+tuimgmt db dump shop
+tuimgmt db import shop /var/backups/tuimgmt/db/shop-….sql.gz
+tuimgmt site add --domain shop.example.ch --type proxy --db   # writes DATABASE_URL into the app's .env
+```
+
+## Integration tests
+
+They run in Debian containers with systemd (needs Docker):
+
+```
+docker build --build-arg DEBIAN=13 -t tuimgmt-debian13 test/
+docker build --build-arg DEBIAN=12 -t tuimgmt-debian12 test/
+make build-all && test/itest.sh 13 --php && test/itest-sites.sh 13 && test/itest-certs.sh 13 && test/itest-fw.sh 13 && test/itest-db.sh 13
+test/itest.sh 12 && test/itest-sites.sh 12 && test/itest-certs.sh 12 && test/itest-fw.sh 12 && test/itest-db.sh 12
+```
+
+`itest-certs.sh` starts Pebble (Let's Encrypt's test CA) in a container `tuimgmt-pebble` on the network `tuimgmt-net`; `TUIMGMT_ACME_SERVER` points certbot at it. Remove both afterwards with `docker rm -f tuimgmt-pebble; docker network rm tuimgmt-net`.
+
+```
+```
+
+## Flags
+
+| Flag | |
+|---|---|
+| `--dry-run` | show what would change, change nothing |
+| `--dev` | no root/OS checks, implies `--dry-run`, state in a temp folder |
+| `--force` | start on an OS that isn't Debian 12/13 |
+| `--bootstrap` | open the setup wizard even if the server is set up |
+| `--no-bootstrap` | don't open the wizard on a server that isn't set up |
+| `--version` | print the version |
+
+## Keys
+
+`↑↓`/`jk` move · `enter` open · `esc` back to the menu · `tab` switch panel · `1`…`9`, `0` jump to a screen · `r` refresh · `?` help · `q` quit
