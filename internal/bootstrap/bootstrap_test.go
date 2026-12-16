@@ -184,3 +184,23 @@ func TestNginxRollback(t *testing.T) {
 		t.Error("must not reload after a failed test")
 	}
 }
+
+// dpkg --configure -a may skip a package that must be reinstalled and still
+// exit 0.
+func TestAptUpdateReinstallsCutOffPackages(t *testing.T) {
+	for _, code := range []int{0, 1} {
+		f := &sys.FakeRunner{}
+		e := testEnv(t, t.TempDir(), f)
+		f.On("dpkg --audit", sys.Result{Stdout: "in a mess: galera-4\n"})
+		f.On("dpkg --configure -a --force-confdef --force-confold", sys.Result{ExitCode: code})
+		f.On(sys.CommandLine("dpkg-query", "-W", "-f=${db:Status-Eflag} ${binary:Package}\n"),
+			sys.Result{Stdout: "ok bash\nreinstreq galera-4\n"})
+		if _, err := stepAptUpdate(context.Background(), e, Options{}); err != nil {
+			t.Fatal(err)
+		}
+		calls := strings.Join(f.Calls(), "\n")
+		if !strings.Contains(calls, "--reinstall") || !strings.Contains(calls, " galera-4") {
+			t.Errorf("dpkg exit %d: not installed again:\n%s", code, calls)
+		}
+	}
+}
