@@ -6,7 +6,7 @@ A terminal UI for managing a Debian 12/13 web server over SSH: nginx as a revers
 ssh -t server sudo tuimgmt
 ```
 
-Status: **milestone M8** (setup, dashboard, sites, apps, certificates, firewall, fail2ban, MariaDB, logs, users). The plan with all milestones is in [PLAN.md](PLAN.md).
+Status: **milestone M9** (setup, dashboard, sites, apps, certificates, firewall, fail2ban, MariaDB, logs, users, PHP, settings). The plan with all milestones is in [PLAN.md](PLAN.md).
 
 ## Build
 
@@ -125,6 +125,20 @@ tuimgmt user keys anna
 tuimgmt user lock anna
 ```
 
+## PHP and settings
+
+PHP is optional. The **Settings** screen (0) installs it later (`i`: the latest or a chosen version; several can be installed side by side) and removes versions no site uses (`x`). A PHP site moves to another version with `p` in Sites. Settings also has the Let's Encrypt email (`e`), the port range for new apps (`p`), automatic security updates (`a`), installing all updates with live output (`u`) and a reboot when one is needed (`R`).
+
+```sh
+tuimgmt php install            # the latest; or: tuimgmt php install 8.4
+tuimgmt site php shop.example.ch 8.4
+tuimgmt php remove 8.5
+tuimgmt settings email ops@example.ch
+tuimgmt settings ports 9000 9099
+tuimgmt settings auto-updates off
+tuimgmt settings upgrade
+```
+
 ## Integration tests
 
 They run in Debian containers with systemd (needs Docker):
@@ -132,8 +146,8 @@ They run in Debian containers with systemd (needs Docker):
 ```
 docker build --build-arg DEBIAN=13 -t tuimgmt-debian13 test/
 docker build --build-arg DEBIAN=12 -t tuimgmt-debian12 test/
-make build-all && test/itest.sh 13 --php && test/itest-sites.sh 13 && test/itest-certs.sh 13 && test/itest-fw.sh 13 && test/itest-db.sh 13 && test/itest-users.sh 13
-test/itest.sh 12 && test/itest-sites.sh 12 && test/itest-certs.sh 12 && test/itest-fw.sh 12 && test/itest-db.sh 12 && test/itest-users.sh 12
+make build-all && test/itest.sh 13 --php && test/itest-sites.sh 13 && test/itest-certs.sh 13 && test/itest-fw.sh 13 && test/itest-db.sh 13 && test/itest-users.sh 13 && test/itest-settings.sh 13
+test/itest.sh 12 && test/itest-sites.sh 12 && test/itest-certs.sh 12 && test/itest-fw.sh 12 && test/itest-db.sh 12 && test/itest-users.sh 12 && test/itest-settings.sh 12
 ```
 
 `itest-certs.sh` starts Pebble (Let's Encrypt's test CA) in a container `tuimgmt-pebble` on the network `tuimgmt-net`; `TUIMGMT_ACME_SERVER` points certbot at it. Remove both afterwards with `docker rm -f tuimgmt-pebble; docker network rm tuimgmt-net`.

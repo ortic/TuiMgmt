@@ -39,6 +39,7 @@ var (
 	kDelete  = key.NewBinding(key.WithKeys("d"), key.WithHelp("d", "delete"))
 	kRefresh = key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "refresh"))
 	kHTTPS   = key.NewBinding(key.WithKeys("h"), key.WithHelp("h", "HTTPS"))
+	kSitePHP = key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "PHP version"))
 	kSiteLog = key.NewBinding(key.WithKeys("l", "L"), key.WithHelp("l/L", "access/error log"))
 	kMove    = key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑↓", "select"))
 )
@@ -75,7 +76,7 @@ func (s *sitesScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kSiteLog, kDelete, kRefresh}
+	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kSiteLog, kSitePHP, kDelete, kRefresh}
 }
 
 func (s *sitesScreen) load() tea.Cmd {
@@ -133,6 +134,12 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 			if s.form.title == "New site" {
 				return s.submitNew()
 			}
+			if strings.HasPrefix(s.form.title, "PHP version of ") {
+				site, v := s.target, s.form.val("version")
+				return s.start("PHP "+v+" for "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
+					return sm.SetPHPVersion(ctx, site, v)
+				})
+			}
 			return s.submitHTTPS()
 		}
 		return cmd
@@ -157,6 +164,27 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 		return s.load()
 	case "n":
 		s.openNew()
+	case "p":
+		if site, ok := s.selected(); ok {
+			if !site.Managed || site.Type != sites.PHP {
+				s.msg, s.msgErr, s.logs = site.Domain+" isn't a PHP site", true, nil
+				return nil
+			}
+			var others []string
+			for _, v := range s.php {
+				if v != site.PHPVersion {
+					others = append(others, v)
+				}
+			}
+			if len(others) == 0 {
+				s.msg, s.msgErr, s.logs = "no other PHP version is installed (Settings, i)", true, nil
+				return nil
+			}
+			f := newForm("PHP version of "+site.Domain, "Switch")
+			f.intro = "Now PHP " + site.PHPVersion + ". The site's pool moves to the other PHP-FPM; it is down for a moment."
+			f.choice("version", "Version", others, 0, "")
+			s.form, s.target, s.mode = f, site, modeForm
+		}
 	case "l", "L":
 		if site, ok := s.selected(); ok {
 			kind := "access"

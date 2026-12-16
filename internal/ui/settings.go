@@ -1,0 +1,444 @@
+package ui
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/key"
+	tea "github.com/charmbracelet/bubbletea"
+
+	"tuimgmt/internal/bootstrap"
+	"tuimgmt/internal/sites"
+	"tuimgmt/internal/sys"
+)
+
+type (
+	settingsLoadedMsg struct {
+		state    bootstrap.State
+		stateErr error
+		php      []phpInfo
+		auto     bool
+		reboot   bool
+	}
+	settingsPendingMsg struct {
+		n   int
+		err error
+	}
+	phpInfo struct {
+		version string
+		sites   []string
+		active  string
+	}
+	// liveLineMsg is one line of a running task's output.
+	liveLineMsg struct {
+		owner string
+		ch    chan string
+		line  string
+	}
+)
+
+var (
+	kInstallPHP = key.NewBinding(key.WithKeys("i"), key.WithHelp("i", "install PHP"))
+	kRemovePHP  = key.NewBinding(key.WithKeys("x"), key.WithHelp("x", "remove PHP"))
+	kEmail      = key.NewBinding(key.WithKeys("e"), key.WithHelp("e", "email"))
+	kPorts      = key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "app ports"))
+	kAuto       = key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "auto updates"))
+	kUpgrade    = key.NewBinding(key.WithKeys("u"), key.WithHelp("u", "upgrade now"))
+	kReboot     = key.NewBinding(key.WithKeys("R"), key.WithHelp("R", "reboot"))
+)
+
+// runLive is runTask whose output also comes as liveLineMsg while it runs.
+func runLive(d Deps, owner, title string, fn func(ctx context.Context, log func(string)) error) tea.Cmd {
+	ch := make(chan string, 512)
+	task := runTask(d, owner, title, func(ctx context.Context, log func(string)) error {
+		defer close(ch)
+		return fn(ctx, func(l string) {
+			log(l)
+			select {
+			case ch <- l:
+			default: // the view is behind; the full log comes with opMsg
+			}
+		})
+	})
+	return tea.Batch(task, waitLine(owner, ch))
+}
+
+func waitLine(owner string, ch chan string) tea.Cmd {
+	return func() tea.Msg {
+		l, ok := <-ch
+		if !ok {
+			return nil
+		}
+		return liveLineMsg{owner: owner, ch: ch, line: l}
+	}
+}
+
+type settingsScreen struct {
+	deps    Deps
+	data    *settingsLoadedMsg
+	pending *settingsPendingMsg
+	cursor  int
+
+	mode     screenMode
+	form     *form
+	formKind string
+	busy     string
+	live     []string
+	note     *string
+	msg      string
+	msgErr   bool
+	logs     []string
+}
+
+func newSettingsScreen(deps Deps) *settingsScreen { return &settingsScreen{deps: deps} }
+
+func (s *settingsScreen) Title() string       { return "Settings" }
+func (s *settingsScreen) Init() tea.Cmd       { return tea.Batch(s.load(), s.checkPending()) }
+func (s *settingsScreen) CapturesInput() bool { return s.mode == modeForm }
+
+func (s *settingsScreen) Keys() []key.Binding {
+	switch s.mode {
+	case modeForm:
+		return formKeys
+	case modeBusy:
+		return nil
+	}
+	return []key.Binding{kMove, kInstallPHP, kRemovePHP, kEmail, kPorts, kAuto, kUpgrade, kReboot, kRefresh}
+}
+
+func (s *settingsScreen) env(log func(string)) *bootstrap.Env {
+	d := s.deps
+	return &bootstrap.Env{Runner: d.Runner, Files: d.Files, Paths: d.Paths, OS: d.OS, DryRun: d.DryRun, Version: d.Version, Log: log}
+}
+
+func (s *settingsScreen) load() tea.Cmd {
+	d := s.deps
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		m := settingsLoadedMsg{}
+		m.state, m.stateErr = bootstrap.LoadState(d.Files, d.Paths.StateFile)
+		sm, _ := d.managers(nil)
+		ss, _ := sm.List()
+		for _, v := range sortPHP(sm.PHPVersions()) {
+			p := phpInfo{version: v}
+			for _, x := range ss {
+				if x.Type == sites.PHP && x.PHPVersion == v {
+					p.sites = append(p.sites, x.Domain)
+				}
+			}
+			res, _ := d.Runner.Query(ctx, "systemctl", "is-active", "php"+v+"-fpm")
+			p.active = strings.TrimSpace(res.Stdout)
+			m.php = append(m.php, p)
+		}
+		m.auto = bootstrap.AutoUpdatesOn(ctx, d.Runner)
+		_, err := os.Stat("/var/run/reboot-required")
+		m.reboot = err == nil
+		return m
+	}
+}
+
+func sortPHP(vs []string) []string {
+	vs = slices.Clone(vs)
+	slices.SortFunc(vs, func(a, b string) int { return bootstrap.ComparePHP(b, a) })
+	return vs
+}
+
+func (s *settingsScreen) checkPending() tea.Cmd {
+	r := s.deps.Runner
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		n, err := sys.PendingUpgrades(ctx, r)
+		return settingsPendingMsg{n: n, err: err}
+	}
+}
+
+func (s *settingsScreen) start(title string, live bool, fn func(ctx context.Context, e *bootstrap.Env, note *string) error) tea.Cmd {
+	s.mode, s.busy, s.msg, s.live = modeBusy, title, "", nil
+	note := new(string)
+	s.note = note
+	run := runTask
+	if live {
+		run = runLive
+	}
+	return run(s.deps, "settings", title, func(ctx context.Context, log func(string)) error {
+		return fn(ctx, s.env(log), note)
+	})
+}
+
+func (s *settingsScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
+	switch msg := msg.(type) {
+	case settingsLoadedMsg:
+		s.data = &msg
+		s.cursor = max(0, min(s.cursor, len(msg.php)-1))
+	case settingsPendingMsg:
+		s.pending = &msg
+	case liveLineMsg:
+		if msg.owner != "settings" {
+			return s, nil
+		}
+		s.live = append(s.live, msg.line)
+		if len(s.live) > 300 {
+			s.live = s.live[len(s.live)-300:]
+		}
+		return s, waitLine(msg.owner, msg.ch)
+	case dataChangedMsg, BootstrapDoneMsg:
+		return s, s.load()
+	case opMsg:
+		if msg.owner != "settings" {
+			return s, nil
+		}
+		s.mode, s.logs = modeList, msg.logs
+		s.msg, s.msgErr = opResult(msg)
+		if msg.err == nil && s.note != nil && *s.note != "" {
+			s.msg += "\n" + *s.note
+		}
+		s.note = nil
+		return s, tea.Batch(s.checkPending(), func() tea.Msg { return dataChangedMsg{} })
+	case tea.KeyMsg:
+		return s, s.key(msg)
+	}
+	return s, nil
+}
+
+func (s *settingsScreen) key(msg tea.KeyMsg) tea.Cmd {
+	switch s.mode {
+	case modeForm:
+		act, cmd := s.form.Update(msg)
+		switch act {
+		case formCancel:
+			s.mode = modeList
+		case formSubmit:
+			return s.submit()
+		}
+		return cmd
+	case modeBusy:
+		return nil
+	}
+	if s.data == nil {
+		return nil
+	}
+	st := s.data.state
+	switch msg.String() {
+	case "up", "k":
+		s.cursor = max(0, s.cursor-1)
+	case "down", "j":
+		s.cursor = min(len(s.data.php)-1, s.cursor+1)
+	case "r":
+		return tea.Batch(s.load(), s.checkPending())
+	case "i":
+		f := newForm("Install PHP", "Install")
+		f.intro = "Adds the sury.org repository (once) and installs PHP-FPM with the usual extensions and composer. Several versions can be installed side by side; each site picks one (Sites, p)."
+		f.text("version", "Version", "", "empty: the latest; or e.g. 8.4")
+		s.form, s.formKind, s.mode = f, "php", modeForm
+	case "x":
+		if len(s.data.php) == 0 {
+			return nil
+		}
+		p := s.data.php[s.cursor]
+		if len(p.sites) > 0 {
+			s.msg, s.msgErr, s.logs = "PHP "+p.version+" is used by "+strings.Join(p.sites, ", ")+": move them to another version first (Sites, p)", true, nil
+			return nil
+		}
+		f := newForm("Remove PHP "+p.version, "Remove")
+		f.intro = "Purges php" + p.version + "-* and /etc/php/" + p.version + "."
+		f.text("confirm", "Type the version", "", "to confirm: "+p.version)
+		s.form, s.formKind, s.mode = f, "rmphp", modeForm
+	case "e":
+		f := newForm("Let's Encrypt email", "Save")
+		f.intro = "Let's Encrypt writes here when a certificate is about to expire and wasn't renewed."
+		f.text("email", "Email", st.Email, "empty: none")
+		s.form, s.formKind, s.mode = f, "email", modeForm
+	case "p":
+		lo, hi := st.Ports()
+		f := newForm("App ports", "Save")
+		f.intro = "New apps get the first free port of this range (on 127.0.0.1). Existing apps keep theirs."
+		f.text("min", "From", strconv.Itoa(lo), "")
+		f.text("max", "To", strconv.Itoa(hi), "")
+		s.form, s.formKind, s.mode = f, "ports", modeForm
+	case "a":
+		on := !s.data.auto
+		verb := map[bool]string{true: "turn automatic updates on", false: "turn automatic updates off"}[on]
+		return s.start(verb, false, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
+			return bootstrap.SetAutoUpdates(ctx, e, on)
+		})
+	case "u":
+		return s.start("install updates", true, func(ctx context.Context, e *bootstrap.Env, note *string) error {
+			err := bootstrap.Upgrade(ctx, e)
+			if _, e := os.Stat("/var/run/reboot-required"); e == nil {
+				*note = "A reboot is needed to finish (R)."
+			}
+			return err
+		})
+	case "R":
+		f := newForm("Reboot the server", "Reboot")
+		f.intro = "Sites and apps are down until it's back (usually a minute). This SSH session ends."
+		f.text("confirm", "Type reboot", "", "to confirm")
+		s.form, s.formKind, s.mode = f, "reboot", modeForm
+	}
+	return nil
+}
+
+func (s *settingsScreen) submit() tea.Cmd {
+	f := s.form
+	switch s.formKind {
+	case "php":
+		v := f.val("version")
+		if v != "" {
+			if err := bootstrap.ValidPHPVersion(v); err != nil {
+				f.err = err.Error()
+				return nil
+			}
+		}
+		title := "install PHP " + v
+		if v == "" {
+			title = "install the latest PHP"
+		}
+		return s.start(title, true, func(ctx context.Context, e *bootstrap.Env, note *string) error {
+			got, err := bootstrap.InstallPHP(ctx, e, v)
+			if err == nil {
+				*note = "PHP " + got + " is installed."
+			}
+			return err
+		})
+	case "rmphp":
+		p := s.data.php[s.cursor]
+		if f.val("confirm") != p.version {
+			f.err = "type " + p.version + " to confirm"
+			return nil
+		}
+		var rest []string
+		for _, x := range s.data.php {
+			rest = append(rest, x.version)
+		}
+		return s.start("remove PHP "+p.version, true, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
+			return bootstrap.RemovePHP(ctx, e, p.version, rest)
+		})
+	case "email":
+		email := f.val("email")
+		if err := bootstrap.ValidEmail(email); err != nil {
+			f.err = err.Error()
+			return nil
+		}
+		return s.start("set the Let's Encrypt email", false, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
+			return bootstrap.SetEmail(ctx, e, email)
+		})
+	case "ports":
+		lo, err1 := strconv.Atoi(f.val("min"))
+		hi, err2 := strconv.Atoi(f.val("max"))
+		if err1 != nil || err2 != nil {
+			f.err = "ports: numbers"
+			return nil
+		}
+		return s.start(fmt.Sprintf("app ports %d–%d", lo, hi), false, func(_ context.Context, e *bootstrap.Env, _ *string) error {
+			return bootstrap.SetPorts(e, lo, hi)
+		})
+	case "reboot":
+		if f.val("confirm") != "reboot" {
+			f.err = "type reboot to confirm"
+			return nil
+		}
+		return s.start("reboot", false, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
+			e.Log("$ systemctl reboot")
+			_, err := e.Runner.Exec(ctx, "systemctl", "reboot")
+			return err
+		})
+	}
+	return nil
+}
+
+func (s *settingsScreen) View(width, height int) string {
+	switch s.mode {
+	case modeForm:
+		return s.form.View(width)
+	case modeBusy:
+		out := styleSection.Render("Settings") + "\n\n" + styleWarn.Render(s.busy+" …") + "\n\n"
+		room := max(1, height-4)
+		lines := s.live
+		if len(lines) > room {
+			lines = lines[len(lines)-room:]
+		}
+		for _, l := range lines {
+			out += styleDim.Render(l) + "\n"
+		}
+		return out
+	}
+	var b strings.Builder
+	b.WriteString(styleSection.Render("Settings") + "\n")
+	if s.data == nil {
+		return b.String() + styleDim.Render("Loading…")
+	}
+	d := s.data
+	if d.stateErr != nil {
+		b.WriteString(styleWarn.Render(wrap("No state file ("+d.Paths()+"): run the setup first.", width)) + "\n")
+	}
+	row := func(label, val string) { b.WriteString(fmt.Sprintf("  %-20s %s\n", label, val)) }
+
+	b.WriteString("\n" + styleBold.Render("PHP") + styleDim.Render("  i install · x remove") + "\n")
+	if len(d.php) == 0 {
+		b.WriteString("  " + styleDim.Render("not installed — most apps here are Rust binaries; press i if a site needs PHP") + "\n")
+	}
+	for i, p := range d.php {
+		state := styleOK.Render(p.active)
+		if p.active != "active" {
+			state = styleErr.Render(p.active)
+		}
+		def := ""
+		if p.version == d.state.PHPVersion {
+			def = styleDim.Render(" default")
+		}
+		used := styleDim.Render("no sites")
+		if len(p.sites) > 0 {
+			used = "sites: " + strings.Join(p.sites, " ")
+		}
+		line := fmt.Sprintf("%-6s %s%s · %s", p.version, state, def, used)
+		if i == s.cursor {
+			b.WriteString(styleMenuActive.UnsetPadding().Render("›") + " " + fit(line, width-2, 1) + "\n")
+		} else {
+			b.WriteString("  " + fit(line, width-2, 1) + "\n")
+		}
+	}
+
+	b.WriteString("\n" + styleBold.Render("Server") + "\n")
+	email := d.state.Email
+	if email == "" {
+		email = styleWarn.Render("not set") + styleDim.Render(" (no expiry warnings)")
+	}
+	row("Let's Encrypt email", email+styleDim.Render("  e"))
+	lo, hi := d.state.Ports()
+	row("App ports", fmt.Sprintf("%d–%d", lo, hi)+styleDim.Render("  p"))
+	auto := styleWarn.Render("off")
+	if d.auto {
+		auto = styleOK.Render("on") + styleDim.Render(" (security updates, unattended-upgrades)")
+	}
+	row("Automatic updates", auto+styleDim.Render("  a"))
+	upd := styleDim.Render("checking…")
+	if p := s.pending; p != nil {
+		switch {
+		case p.err != nil:
+			upd = styleErr.Render(firstLine(p.err.Error()))
+		case p.n == 0:
+			upd = styleOK.Render("up to date")
+		default:
+			upd = styleWarn.Render(fmt.Sprintf("%d packages can be upgraded", p.n))
+		}
+	}
+	row("Updates", upd+styleDim.Render("  u"))
+	if d.reboot {
+		row("Reboot", styleWarn.Render("required")+styleDim.Render("  R"))
+	}
+	if !d.state.SetupAt.IsZero() {
+		row("Set up", d.state.SetupAt.Local().Format("2006-01-02 15:04")+styleDim.Render(" with tuimgmt "+d.state.ToolVersion))
+	}
+	b.WriteString("\n" + resultView(s.msg, s.msgErr, s.logs, width))
+	return b.String()
+}
+
+// Paths names the state file for messages.
+func (m settingsLoadedMsg) Paths() string { return "/etc/tuimgmt/state.json" }

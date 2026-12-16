@@ -1,0 +1,164 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+
+	"tuimgmt/internal/bootstrap"
+	"tuimgmt/internal/sites"
+	"tuimgmt/internal/sys"
+)
+
+func settingsEnv(dryRun bool) (*bootstrap.Env, *sys.DryRunner, error) {
+	osr, err := sys.ReadOSRelease()
+	if err != nil {
+		return nil, nil, err
+	}
+	e := newEnv(sys.DefaultPaths(), osr, dryRun)
+	e.Log = func(l string) { fmt.Println(l) }
+	d, _ := e.Runner.(*sys.DryRunner)
+	return e, d, nil
+}
+
+// runPHP is `tuimgmt php list|install [version]|remove <version>`.
+func runPHP(args []string) error {
+	usage := fmt.Errorf("usage: tuimgmt php list | install [version] | remove <version> [--dry-run]\n(sites switch versions with: tuimgmt site php <domain> <version>)")
+	if len(args) == 0 {
+		return usage
+	}
+	ctx, cancel := signalCtx()
+	defer cancel()
+	fs := flag.NewFlagSet("php "+args[0], flag.ExitOnError)
+	dryRun := fs.Bool("dry-run", false, "show what would change, change nothing")
+	pos := parseInterspersed(fs, args[1:])
+	sm, _, _ := managers(false)
+	used := map[string][]string{}
+	if ss, err := sm.List(); err == nil {
+		for _, s := range ss {
+			if s.Type == sites.PHP {
+				used[s.PHPVersion] = append(used[s.PHPVersion], s.Domain)
+			}
+		}
+	}
+	installed := sm.PHPVersions()
+	switch args[0] {
+	case "list":
+		st, _ := bootstrap.LoadState(sys.NewRealFiles("", ""), sys.DefaultPaths().StateFile)
+		for _, v := range installed {
+			def := ""
+			if v == st.PHPVersion {
+				def = " (default)"
+			}
+			fmt.Printf("%s%s  sites: %s\n", v, def, strings.Join(used[v], " "))
+		}
+		if len(installed) == 0 {
+			fmt.Println("PHP isn't installed")
+		}
+		if av := bootstrap.AvailablePHP(ctx, sys.ExecRunner{}); len(av) > 0 {
+			fmt.Println("available:", strings.Join(av, " "))
+		}
+		return nil
+	case "install":
+		e, d, err := settingsEnv(*dryRun)
+		if err != nil {
+			return err
+		}
+		v := ""
+		if len(pos) > 0 {
+			v = pos[0]
+		}
+		got, err := bootstrap.InstallPHP(ctx, e, v)
+		if err == nil {
+			fmt.Println("PHP", got, "is installed")
+		}
+		audit(*dryRun, "php install "+got, err)
+		printPlanned(d)
+		return err
+	case "remove":
+		if len(pos) != 1 {
+			return usage
+		}
+		v := pos[0]
+		if len(used[v]) > 0 {
+			return fmt.Errorf("PHP %s is used by %s: move them first (tuimgmt site php <domain> <version>)", v, strings.Join(used[v], ", "))
+		}
+		e, d, err := settingsEnv(*dryRun)
+		if err != nil {
+			return err
+		}
+		err = bootstrap.RemovePHP(ctx, e, v, installed)
+		audit(*dryRun, "php remove "+v, err)
+		printPlanned(d)
+		return err
+	}
+	return usage
+}
+
+// runSettings is `tuimgmt settings …`.
+func runSettings(args []string) error {
+	usage := fmt.Errorf(`usage: tuimgmt settings list
+  email <address|"">          Let's Encrypt email
+  ports <from> <to>           range for new apps' ports
+  auto-updates on|off         unattended security updates
+  upgrade                     install all pending updates now`)
+	if len(args) == 0 {
+		return usage
+	}
+	ctx, cancel := signalCtx()
+	defer cancel()
+	fs := flag.NewFlagSet("settings "+args[0], flag.ExitOnError)
+	dryRun := fs.Bool("dry-run", false, "show what would change, change nothing")
+	pos := parseInterspersed(fs, args[1:])
+	arg := func(i int) string {
+		if i < len(pos) {
+			return pos[i]
+		}
+		return ""
+	}
+	if args[0] == "list" {
+		st, err := bootstrap.LoadState(sys.NewRealFiles("", ""), sys.DefaultPaths().StateFile)
+		if err != nil {
+			return fmt.Errorf("state: %w (was the setup run?)", err)
+		}
+		lo, hi := st.Ports()
+		fmt.Printf("email         %s\nports         %d-%d\nauto-updates  %v\nphp           %s\n", st.Email, lo, hi,
+			bootstrap.AutoUpdatesOn(ctx, sys.ExecRunner{}), st.PHPVersion)
+		if _, err := os.Stat("/var/run/reboot-required"); err == nil {
+			fmt.Println("reboot        required")
+		}
+		return nil
+	}
+	e, d, err := settingsEnv(*dryRun)
+	if err != nil {
+		return err
+	}
+	switch args[0] {
+	case "email":
+		err = bootstrap.SetEmail(ctx, e, arg(0))
+	case "ports":
+		lo, e1 := strconv.Atoi(arg(0))
+		hi, e2 := strconv.Atoi(arg(1))
+		if e1 != nil || e2 != nil {
+			return usage
+		}
+		err = bootstrap.SetPorts(e, lo, hi)
+	case "auto-updates":
+		if arg(0) != "on" && arg(0) != "off" {
+			return usage
+		}
+		err = bootstrap.SetAutoUpdates(ctx, e, arg(0) == "on")
+	case "upgrade":
+		err = bootstrap.Upgrade(ctx, e)
+		if _, e := os.Stat("/var/run/reboot-required"); e == nil && err == nil {
+			fmt.Println("A reboot is needed to finish.")
+		}
+	default:
+		return usage
+	}
+	audit(*dryRun, "settings "+strings.Join(args, " "), err)
+	printPlanned(d)
+	return err
+}
