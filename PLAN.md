@@ -305,6 +305,13 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Allowed IPs per site (`site edit --allow`, Sites `c`): `allow …; deny all;`, with a password `satisfy any` (listed addresses skip it); validated with net/netip so nothing can be injected
 - [x] Tests: unit tests, `test/itest-auth.sh`
 
+## 22. Redirect sites (after v1 plan)
+
+- [x] Site type `redirect`: `return 301|302 <target>[$request_uri]`; no user, folder, app, database, backups or tasks; HTTPS and allowed IPs work as for other sites
+- [x] Target checked and normalized (`NormTarget`: http(s), host, path; no query, user, `$`, `;`, quotes), no redirect to the site's own names
+- [x] Sites `n`/`c`, `site add --type redirect --target … [--drop-path] [--temporary]`, `site edit --target --drop-path yes|no --temporary yes|no`
+- [x] Tests: unit tests, `test/itest-redirect.sh`
+
 ---
 
 ## Milestones

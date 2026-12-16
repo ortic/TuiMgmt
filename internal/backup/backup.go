@@ -139,6 +139,9 @@ func (m *Manager) Run(ctx context.Context, s sites.Site, keep int) (Backup, erro
 	if !s.Managed {
 		return Backup{}, fmt.Errorf("%s wasn't made by tuimgmt", s.Domain)
 	}
+	if !s.HasFiles() {
+		return Backup{}, fmt.Errorf("%s is a redirect: nothing to back up", s.Domain)
+	}
 	stamp := m.Now().Format(stampFormat)
 	// one backup per second: never write into an existing one
 	for i := 0; m.F.Exists(path.Join(m.Root, s.Domain, stamp)); i++ {
