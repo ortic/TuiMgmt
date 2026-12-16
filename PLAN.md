@@ -95,7 +95,7 @@ Runs when `/etc/tuimgmt/state.json` is missing (or with `--bootstrap`). A wizard
 - [x] Long jobs run in a goroutine and report back via `tea.Msg`; the UI never freezes
 - [x] **Dashboard** (read-only): hostname, OS, kernel, uptime, load, RAM, swap, disk; status of the services (nginx, supervisor, mariadb, php-fpm if installed, ufw, fail2ban, certbot timer); pending apt updates, reboot required; refreshes every 5 s; scrolls on small terminals
 - [x] Dashboard: numbers of sites, apps (running), DBs, banned IPs; certificates that expire within 14 days
-- [ ] Dashboard: restart/reload of services
+- [x] Dashboard: restart/reload/start/stop of services (`s`: choose an installed unit and an action; `nginx -t` / `php-fpmX.Y -t` run first, reload is `systemctl reload-or-restart`)
 
 ## 5. Sites (nginx)
 

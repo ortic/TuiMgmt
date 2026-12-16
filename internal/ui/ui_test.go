@@ -139,3 +139,35 @@ func TestDashboardOverview(t *testing.T) {
 		}
 	}
 }
+
+func TestDashboardServiceAction(t *testing.T) {
+	f := &sys.FakeRunner{}
+	f.Default(sys.Result{})
+	f.On("nginx -t", sys.Result{ExitCode: 1, Stderr: "nginx: [emerg] unexpected }"})
+	d := newDashboard(Deps{Runner: f, Bootstrapped: true})
+	d.Update(dashDataMsg{data: dashData{at: time.Now(), services: []sys.ServiceState{
+		{Unit: "nginx.service", Label: "nginx", Installed: true, Active: "active"},
+		{Unit: "php8.6-fpm.service", Label: "php8.6-fpm", Installed: true, Active: "active"},
+		{Unit: "certbot.timer", Label: "certbot", Installed: true}}}})
+	d.Update(press("s"))
+	if !d.CapturesInput() || !strings.Contains(d.View(80, 30), "Service") {
+		t.Fatal("no service form")
+	}
+	if got := strings.Join(d.form.get("unit").options, ","); got != "nginx.service,php8.6-fpm.service" {
+		t.Fatalf("units: %s", got)
+	}
+	d.form.cursor = len(d.form.fields)
+	_, cmd := d.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	var s Screen = d
+	s = runCmds(t, s, cmd)
+	calls := strings.Join(f.Calls(), "\n")
+	if !strings.Contains(calls, "nginx -t") || strings.Contains(calls, "systemctl reload-or-restart nginx.service") {
+		t.Fatalf("a failed nginx -t must stop the reload:\n%s", calls)
+	}
+	if v := s.View(80, 30); !strings.Contains(v, "unexpected }") {
+		t.Fatalf("error not shown:\n%s", v)
+	}
+	if strings.Join(serviceTest("php8.6-fpm.service"), " ") != "php-fpm8.6 -t" {
+		t.Fatal("php test")
+	}
+}

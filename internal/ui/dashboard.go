@@ -43,6 +43,7 @@ type (
 var (
 	dashRefresh = key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "refresh"))
 	dashScroll  = key.NewBinding(key.WithKeys("up", "k", "down", "j"), key.WithHelp("↑↓", "scroll"))
+	dashService = key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "restart/reload a service"))
 )
 
 // overview counts what tuimgmt manages; slower to collect than dashData.
@@ -60,12 +61,76 @@ type dashboard struct {
 	updates  *dashUpdatesMsg
 	checking bool
 	offset   int // first line shown when the content is taller than the panel
+
+	form      *form // service action
+	busy, msg string
+	msgErr    bool
+	logs      []string
 }
+
+func (d *dashboard) CapturesInput() bool { return d.form != nil }
 
 func newDashboard(deps Deps) *dashboard { return &dashboard{deps: deps} }
 
-func (d *dashboard) Title() string       { return "Dashboard" }
-func (d *dashboard) Keys() []key.Binding { return []key.Binding{dashRefresh, dashScroll} }
+func (d *dashboard) Title() string { return "Dashboard" }
+func (d *dashboard) Keys() []key.Binding {
+	if d.form != nil {
+		return formKeys
+	}
+	return []key.Binding{dashRefresh, dashScroll, dashService}
+}
+
+// serviceTest is the config check run before a reload or restart.
+func serviceTest(unit string) []string {
+	name := strings.TrimSuffix(unit, ".service")
+	switch {
+	case name == "nginx":
+		return []string{"nginx", "-t"}
+	case strings.HasPrefix(name, "php") && strings.HasSuffix(name, "-fpm"):
+		return []string{"php-fpm" + strings.TrimSuffix(strings.TrimPrefix(name, "php"), "-fpm"), "-t"}
+	}
+	return nil
+}
+
+func (d *dashboard) openService() {
+	if d.data == nil {
+		return
+	}
+	var units []string
+	for _, s := range d.data.services {
+		if s.Installed && strings.HasSuffix(s.Unit, ".service") {
+			units = append(units, s.Unit)
+		}
+	}
+	if len(units) == 0 {
+		return
+	}
+	f := newForm("Service", "Run")
+	f.intro = "nginx and PHP-FPM are checked (nginx -t, php-fpm -t) before a reload or restart. Stopping nginx takes all sites down."
+	f.choice("unit", "Service", units, 0, "")
+	f.choice("action", "Action", []string{"reload", "restart", "start", "stop"}, 0, "reload: re-read the config without dropping connections (where the service can)")
+	d.form, d.msg = f, ""
+}
+
+func (d *dashboard) runService() tea.Cmd {
+	unit, action := d.form.val("unit"), d.form.val("action")
+	d.form, d.busy = nil, action+" "+unit
+	return runTask(d.deps, "dashboard", action+" "+unit, func(ctx context.Context, log func(string)) error {
+		if t := serviceTest(unit); t != nil && action != "stop" {
+			log("$ " + sys.CommandLine(t[0], t[1:]...))
+			if _, err := d.deps.Runner.Exec(ctx, t[0], t[1:]...); err != nil {
+				return err
+			}
+		}
+		verb := action
+		if action == "reload" {
+			verb = "reload-or-restart"
+		}
+		log("$ systemctl " + verb + " " + unit)
+		_, err := d.deps.Runner.Exec(ctx, "systemctl", verb, unit)
+		return err
+	})
+}
 
 func (d *dashboard) Init() tea.Cmd {
 	d.loading, d.checking = true, true
@@ -155,8 +220,31 @@ func (d *dashboard) Update(msg tea.Msg) (Screen, tea.Cmd) {
 		return d, d.overview()
 	case dashUpdatesMsg:
 		d.updates, d.checking = &msg, false
+	case opMsg:
+		if msg.owner != "dashboard" {
+			return d, nil
+		}
+		d.busy, d.logs = "", msg.logs
+		d.msg, d.msgErr = opResult(msg)
+		d.gen++
+		return d, d.collect()
 	case tea.KeyMsg:
+		if d.form != nil {
+			act, cmd := d.form.Update(msg)
+			switch act {
+			case formCancel:
+				d.form = nil
+			case formSubmit:
+				return d, d.runService()
+			}
+			return d, cmd
+		}
 		switch msg.String() {
+		case "s":
+			if d.busy == "" {
+				d.openService()
+			}
+			return d, nil
 		case "up", "k":
 			d.offset = max(0, d.offset-1)
 			return d, nil
@@ -179,6 +267,9 @@ func (d *dashboard) Update(msg tea.Msg) (Screen, tea.Cmd) {
 }
 
 func (d *dashboard) View(width, height int) string {
+	if d.form != nil {
+		return d.form.View(width)
+	}
 	lines := strings.Split(strings.TrimRight(d.content(width), "\n"), "\n")
 	if len(lines) <= height {
 		d.offset = 0
@@ -210,6 +301,11 @@ func (d *dashboard) content(width int) string {
 		b.WriteString(system + "\n" + services)
 	}
 	b.WriteString("\n" + d.overviewView(width) + d.footerView())
+	if d.busy != "" {
+		b.WriteString("\n\n" + styleWarn.Render(d.busy+" …"))
+	} else if d.msg != "" {
+		b.WriteString("\n\n" + strings.TrimRight(resultView(d.msg, d.msgErr, d.logs, width), "\n"))
+	}
 	return b.String()
 }
 

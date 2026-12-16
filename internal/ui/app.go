@@ -305,6 +305,10 @@ func (m Model) statusView() string {
 	}
 	if m.focusMain {
 		bs = append(bs, m.screens[m.active].Keys()...)
+		if c, ok := m.screens[m.active].(InputCapturer); ok && c.CapturesInput() {
+			// esc, tab and q belong to the form now
+			return fit(" "+m.help.ShortHelpView(bs), m.width, 1)
+		}
 		bs = append(bs, keys.Back)
 	} else {
 		bs = append(bs, keys.Up, keys.Down, keys.Focus)

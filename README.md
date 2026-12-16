@@ -75,6 +75,8 @@ sudo tuimgmt setup --dry-run      # list the changes only
 
 Files it replaces are copied to `/var/backups/tuimgmt/<time>/` first. Changes are logged in `/var/log/tuimgmt.log`. The state is in `/etc/tuimgmt/state.json`.
 
+After the setup the **Dashboard** (1) shows the server, its services and what needs attention. `s` reloads, restarts, starts or stops a service; for nginx and PHP-FPM the configuration is tested first (`nginx -t`, `php-fpmX.Y -t`) and nothing happens if the test fails.
+
 ## Sites and apps
 
 A site lives in `/home/<user>/htdocs/<domain>/` (`app/`, `public/`, `.env`) and belongs to its own Linux user. The usual kind is a reverse proxy: nginx passes the requests to your app on `127.0.0.1:<port>`, Supervisor runs it as the site user with `PORT` and the `.env` values in its environment.
