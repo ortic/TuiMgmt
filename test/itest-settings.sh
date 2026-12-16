@@ -1,6 +1,6 @@
 #!/bin/sh
 # Integration test of PHP versions and settings, in the container test/itest.sh
-# left running (set up WITHOUT --php):
+# left running (with or without --php):
 #   make build-all && test/itest.sh 13 && test/itest-settings.sh 13
 set -eu
 V=${1:-13}
@@ -12,7 +12,7 @@ fail() { echo "FAIL: $*"; exit 1; }
 get() { for i in 1 2 3 4 5; do out=$(x curl -s -H "Host: $1" http://127.0.0.1/) && [ -n "$out" ] && echo "$out" | grep -q "$2" && { echo "$out"; return 0; }; sleep 1; done; echo "$out"; return 1; }
 
 echo "=== PHP later"
-t php list | grep -q "isn't installed" || fail "PHP already installed"
+t php list
 t php install
 latest=$(t php list | sed -n 's/^\([0-9.]*\) (default).*/\1/p')
 [ -n "$latest" ] || fail "no default PHP"
