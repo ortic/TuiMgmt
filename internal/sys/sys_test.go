@@ -128,3 +128,42 @@ func TestLock(t *testing.T) {
 	}
 	l2.Release()
 }
+
+func TestLockChanges(t *testing.T) {
+	old := ChangeWait
+	defer func() { ChangeWait = old }()
+	ChangeWait = 250 * time.Millisecond
+	p := filepath.Join(t.TempDir(), "lock")
+	l, err := LockChanges(context.Background(), p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waits := 0
+	if _, err := LockChanges(context.Background(), p, func(string) { waits++ }); !errors.Is(err, ErrLocked) || waits != 1 {
+		t.Errorf("%v, waited %d times", err, waits)
+	}
+	ChangeWait = 5 * time.Second
+	time.AfterFunc(100*time.Millisecond, l.Release)
+	l2, err := LockChanges(context.Background(), p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l2.Release()
+	if l, err := LockChanges(context.Background(), "", nil); err != nil {
+		t.Error(err)
+	} else {
+		l.Release()
+	}
+}
+
+func TestCancelEndsTheWholeGroup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := (ExecRunner{}).Exec(ctx, "sh", "-c", "sleep 20 | cat"); err == nil {
+		t.Error("want an error")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %s", d)
+	}
+}

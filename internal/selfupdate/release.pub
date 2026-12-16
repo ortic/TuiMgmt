@@ -1,0 +1,3 @@
+# Public key (Ed25519, base64) that SHA256SUMS of a release is signed with.
+# While there is no key here, `tuimgmt update` only checks SHA256SUMS.
+# To turn signatures on: go run ./cmd/relsign keygen <file for the private key>

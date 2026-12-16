@@ -20,6 +20,10 @@ jobs:
           check-latest: true
       - run: make lint test
       - run: make release VERSION=${GITHUB_REF_NAME}
+      # signs once internal/selfupdate/release.pub has a key (see cmd/relsign)
+      - run: go run ./cmd/relsign sign dist/SHA256SUMS
+        env:
+          TUIMGMT_SIGN_KEY: ${{ secrets.TUIMGMT_SIGN_KEY }}
       - run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

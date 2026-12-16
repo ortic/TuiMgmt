@@ -20,7 +20,7 @@ func runUpdate(args []string) error {
 	}
 	ctx, cancel := signalCtx()
 	defer cancel()
-	u := &selfupdate.Updater{Base: base, Exe: sys.Executable(), Log: func(l string) { fmt.Println("  " + l) }}
+	u := &selfupdate.Updater{Base: base, Exe: sys.Executable(), Key: selfupdate.ReleaseKey(), Log: func(l string) { fmt.Println("  " + l) }}
 	r, err := u.Update(ctx, *check)
 	if !*check {
 		audit(false, "update to "+*ver, err)
@@ -30,6 +30,7 @@ func runUpdate(args []string) error {
 		return err
 	case r.Updated:
 		fmt.Printf("updated %s → %s; a running tuimgmt keeps the old version until it is started again\n", version, r.Version)
+		fmt.Println("now bring the sites' configuration up to date: sudo tuimgmt repair")
 	case r.Available:
 		fmt.Printf("%s (%s) differs from the release %s: sudo tuimgmt update\n", u.Exe, version, *ver)
 	default:

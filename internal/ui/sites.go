@@ -251,7 +251,7 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 	case "up", "k":
 		s.cursor = max(0, s.cursor-1)
 	case "down", "j":
-		s.cursor = min(len(s.list)-1, s.cursor+1)
+		s.cursor = max(0, min(len(s.list)-1, s.cursor+1))
 	case "r":
 		return s.load()
 	case "n":

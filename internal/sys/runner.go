@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 )
 
 // Result is what a command printed and how it ended.
@@ -97,6 +99,11 @@ func (ExecRunner) ExecStdin(ctx context.Context, stdin string, name string, args
 
 func command(ctx context.Context, name string, args []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
+	// A process group of its own, so that cancelling also ends what the
+	// command started (sh -c …). SIGTERM first: dpkg cleans up after itself.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	cmd.WaitDelay = 15 * time.Second
 	// Stable, parseable output regardless of the user's locale; never ask.
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C", "SYSTEMD_COLORS=0", "SYSTEMD_PAGER=",
 		"DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_MODE=a")

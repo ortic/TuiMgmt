@@ -312,6 +312,18 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Sites `n`/`c`, `site add --type redirect --target … [--drop-path] [--temporary]`, `site edit --target --drop-path yes|no --temporary yes|no`
 - [x] Tests: unit tests, `test/itest-redirect.sh`
 
+## 23. Review fixes (2026-12-16)
+
+- [x] Sites whose names differ only in `.`/`-` get their own program and PHP pool; a port belongs to one site
+- [x] Database grants escape `_`; nginx checks symlinks from the home on; dotfiles below a static path are blocked; fail2ban reloads for new sites
+- [x] Deploy never changes the owner of a file through a symlinked folder; `.env` values with ` #`, ` ;`, quotes and backslashes reach the app as they are, or are refused
+- [x] No time limit for changes; quitting while one runs asks first; TUI and CLI changes wait for each other
+- [x] Backups are written to `<time>.partial` and renamed when complete
+- [x] A site made again on its old folder gets the new DATABASE_URL; a removed name leaves the certificate; `site nginx --dry-run` writes nothing
+- [x] `tuimgmt repair` (also part of the setup) brings older servers up to date: `test/itest-upgrade.sh 12|13`
+- [x] `tuimgmt update` checks an Ed25519 signature of SHA256SUMS when `internal/selfupdate/release.pub` has a key
+- [ ] Make the release key and set the secret (`cmd/relsign`, see README)
+
 ---
 
 ## Milestones

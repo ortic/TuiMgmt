@@ -70,6 +70,14 @@ t site attach pgc.test mariadb 2>/dev/null && fail "second database attached"
 as pgc pgc.test 'psql -At "$DATABASE_URL" -c "select current_user"' | grep -qx pgc_test || fail "attached database"
 as pgc pgc.test 'redis-cli -u "$REDIS_URL" ping' | grep -q PONG || fail "attached redis"
 t site list | grep -q pgc.test
+t site rm --db pgc.test >/dev/null
+t site add --domain pgc.test --no-app >/dev/null
+t site attach pgc.test postgres --dry-run >/dev/null
+x runuser -u postgres -- env -C / psql -At -c "select count(*) from pg_roles where rolname='pgc_test'" | grep -qx 0 || fail "--dry-run made a role"
+t site attach pgc.test postgres >/dev/null
+t site attach pgc.test redis >/dev/null
+[ "$(x grep -cE '^(DATABASE_URL|REDIS_URL|REDIS_PREFIX)=' /home/pgc/htdocs/pgc.test/.env)" = 3 ] || fail "the old values are still in .env"
+as pgc pgc.test 'psql -At "$DATABASE_URL" -c "select current_user"' | grep -qx pgc_test || fail "attached again"
 
 echo "=== delete drops database, role, Redis user and keys"
 t site rm --files --user --db pga.test >/dev/null

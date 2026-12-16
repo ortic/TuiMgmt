@@ -213,7 +213,7 @@ func (s *logsScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 		case key.Matches(msg, keys.Up):
 			s.cursor = max(0, s.cursor-1)
 		case key.Matches(msg, keys.Down):
-			s.cursor = min(len(s.sources)-1, s.cursor+1)
+			s.cursor = max(0, min(len(s.sources)-1, s.cursor+1))
 		case msg.String() == "r":
 			s.discover()
 		case msg.String() == "u":

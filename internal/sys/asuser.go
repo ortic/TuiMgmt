@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // AsUser runs a sh script as user (runuser), with stdin; args are $1, $2, ….
@@ -63,6 +66,70 @@ func (f *RealFiles) ReadUserFile(path, user string) ([]byte, error) {
 // ReadUserFile: see RealFiles.
 func (DryFiles) ReadUserFile(path, user string) ([]byte, error) {
 	return readUserFile(path, "/home/"+user)
+}
+
+// openInHome opens path (below /home/user) without following any symlink
+// after the home itself, which belongs to root's /home.
+func openInHome(full, home string) (f *os.File, uid, gid int, err error) {
+	hf, err := os.Open(home)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer hf.Close()
+	hs, err := hf.Stat()
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	st, ok := hs.Sys().(*syscall.Stat_t)
+	rel, err := filepath.Rel(home, full)
+	if err != nil || !ok || rel == ".." || strings.HasPrefix(rel, "../") {
+		return nil, 0, 0, fmt.Errorf("%s isn't in %s", full, home)
+	}
+	fd, err := unix.Openat2(int(hf.Fd()), rel, &unix.OpenHow{
+		Flags:   unix.O_RDONLY | unix.O_NONBLOCK | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_BENEATH,
+	})
+	if errors.Is(err, unix.ELOOP) {
+		return nil, 0, 0, fmt.Errorf("%s: there is a symlink on the way; refused", full)
+	} else if err != nil {
+		return nil, 0, 0, &os.PathError{Op: "open", Path: full, Err: err}
+	}
+	return os.NewFile(uintptr(fd), full), int(st.Uid), int(st.Gid), nil
+}
+
+// giveToUser makes the owner of home the owner of a file root put there.
+// Files of anyone else (reached through a planted link) are refused.
+func giveToUser(full, home string) error {
+	fh, uid, gid, err := openInHome(full, home)
+	if err != nil {
+		return err
+	}
+	defer fh.Close()
+	fi, err := fh.Stat()
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	switch {
+	case !ok || !fi.Mode().IsRegular():
+		return fmt.Errorf("%s isn't a regular file", full)
+	case int(st.Uid) == uid:
+		return nil
+	case st.Uid != 0 || st.Nlink != 1:
+		return fmt.Errorf("%s belongs to neither its user nor root alone; refused", full)
+	}
+	return fh.Chown(uid, gid)
+}
+
+// GiveToUser: see giveToUser.
+func (f *RealFiles) GiveToUser(path, user string) error {
+	return giveToUser(f.p(path), f.p("/home/"+user))
+}
+
+// GiveToUser only records the change.
+func (d DryFiles) GiveToUser(path, user string) error {
+	d.Rec.Note("chown " + user + " " + path)
+	return nil
 }
 
 // UserFileReader is implemented by Files that can read a user's file safely.

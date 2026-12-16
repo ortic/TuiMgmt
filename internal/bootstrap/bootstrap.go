@@ -19,6 +19,7 @@ import (
 
 	"tuimgmt/internal/certs"
 	"tuimgmt/internal/fail2ban"
+	"tuimgmt/internal/mariadb"
 	"tuimgmt/internal/postgres"
 	"tuimgmt/internal/redis"
 	"tuimgmt/internal/sites"
@@ -194,6 +195,11 @@ func Run(ctx context.Context, e *Env, o Options, events chan<- Event) error {
 
 func run(ctx context.Context, e *Env, o Options, report func(i int, started, changed bool, err error)) error {
 	if !e.DryRun {
+		lock, err := sys.LockChanges(ctx, e.Paths.ChangeLock, func(l string) { e.log("%s", l) })
+		if err != nil {
+			return err
+		}
+		defer lock.Release()
 		_ = sys.Audit(e.Paths.AuditLog, "bootstrap", fmt.Sprintf("started (%+v)", redact(o)))
 	}
 	for i, st := range Steps(o) {
@@ -299,7 +305,12 @@ const (
 func stepSuryRepo(ctx context.Context, e *Env, _ Options) (bool, error) {
 	changed := false
 	if !e.Files.Exists(suryKeyring) {
-		tmp := "/tmp/debsuryorg-archive-keyring.deb"
+		// Not in /tmp: another user could have made a file of that name.
+		const dir = "/var/cache/tuimgmt"
+		if _, err := e.exec(ctx, "install", "-d", "-m", "700", "-o", "root", "-g", "root", dir); err != nil {
+			return false, err
+		}
+		tmp := dir + "/debsuryorg-archive-keyring.deb"
 		if _, err := e.exec(ctx, "curl", "-fsSLo", tmp, suryKeyDeb); err != nil {
 			return false, err
 		}
@@ -523,6 +534,7 @@ func stepCertbot(ctx context.Context, e *Env, _ Options) (bool, error) {
 	}
 	// HTTP challenges come from a root-owned folder (older versions used
 	// each site's public/): rewrite the vhosts, then the renewal configs.
+	// Repair also fixes what older versions did wrong.
 	cm := certs.NewManager(e.Runner, e.Files, "")
 	cm.Log = e.Log
 	if err := cm.EnsureACMERoot(ctx); err != nil { // install -d: idempotent
@@ -530,7 +542,9 @@ func stepCertbot(ctx context.Context, e *Env, _ Options) (bool, error) {
 	}
 	sm := sites.NewManager(e.Runner, e.Files, supervisor.NewManager(e.Runner, e.Files, e.DryRun))
 	sm.Log = e.Log
-	if n, err := sm.RewriteAll(ctx); err != nil {
+	sm.DB = mariadb.NewManager(e.Runner, e.Files)
+	sm.DB.Log = e.Log
+	if n, err := sm.Repair(ctx); err != nil {
 		return changed, err
 	} else if n > 0 {
 		changed = true

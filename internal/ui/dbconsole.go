@@ -73,7 +73,7 @@ func (s *mariadbScreen) runSQL() tea.Cmd {
 			title += " in " + db
 		}
 		title += ": " + ansi.Truncate(mariadb.MaskSQL(strings.Join(strings.Fields(sql), " ")), 200, "…")
-		return runTask(s.deps, consoleOwner, title, func(ctx context.Context, log func(string)) error {
+		return runFree(s.deps, consoleOwner, title, func(ctx context.Context, log func(string)) error {
 			r, err := s.manager(log).Console(ctx, db, sql, true)
 			*res = r
 			return err

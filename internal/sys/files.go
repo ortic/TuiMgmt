@@ -22,6 +22,9 @@ type Files interface {
 	// WriteFile writes atomically (temp file + rename) and tells whether anything changed.
 	WriteFile(path string, data []byte, mode fs.FileMode) (bool, error)
 	Remove(path string) (bool, error)
+	// GiveToUser makes user the owner of a file root put into their home,
+	// never following a symlink.
+	GiveToUser(path, user string) error
 	// Symlink makes link point to target.
 	Symlink(target, link string) (bool, error)
 }

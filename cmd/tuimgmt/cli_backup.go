@@ -199,7 +199,7 @@ func runBackup(args []string) error {
 			}
 			fmt.Println("files restored to", dest)
 			if *replace && s.Type == sites.Proxy {
-				if _, ok := sm.Sup.Get(s.ProgramName()); ok {
+				if p, ok := sm.Sup.Get(s.ProgramName()); ok && p.Site == s.Domain {
 					err = sm.Sup.Control(ctx, "restart", s.ProgramName())
 				}
 			}

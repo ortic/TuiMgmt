@@ -119,3 +119,24 @@ func TestReadUserFileAndTxnMode(t *testing.T) {
 		t.Fatalf("mode after rollback: %v", fi.Mode())
 	}
 }
+
+func TestGiveToUser(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home/u")
+	os.MkdirAll(filepath.Join(home, "app"), 0o755)
+	os.MkdirAll(filepath.Join(root, "home/v/app"), 0o755)
+	os.WriteFile(filepath.Join(home, "app/x.new"), nil, 0o755)
+	os.WriteFile(filepath.Join(root, "home/v/app/x.new"), nil, 0o755)
+	f := NewRealFiles(root, "")
+	if err := f.GiveToUser("/home/u/app/x.new", "u"); err != nil {
+		t.Error(err)
+	}
+	os.Rename(filepath.Join(home, "app"), filepath.Join(home, "app2"))
+	os.Symlink("../v/app", filepath.Join(home, "app"))
+	if err := f.GiveToUser("/home/u/app/x.new", "u"); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("followed a symlinked folder: %v", err)
+	}
+	if err := f.GiveToUser("/home/v/app/x.new", "u"); err == nil {
+		t.Error("outside the home")
+	}
+}

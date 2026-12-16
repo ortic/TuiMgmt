@@ -122,7 +122,7 @@ func (s *mariadbScreen) start(title string, fn func(ctx context.Context, m *mari
 	s.mode, s.busy, s.msg = modeBusy, title, ""
 	note := new(string)
 	s.note = note
-	return runTask(s.deps, "mariadb", title, func(ctx context.Context, log func(string)) error {
+	return runFree(s.deps, "mariadb", title, func(ctx context.Context, log func(string)) error {
 		return fn(ctx, s.manager(log), note)
 	})
 }
@@ -216,7 +216,7 @@ func (s *mariadbScreen) key(msg tea.KeyMsg) tea.Cmd {
 		s.cur[s.view] = max(0, s.cur[s.view]-1)
 		return nil
 	case "down", "j":
-		s.cur[s.view] = min(s.count()-1, s.cur[s.view]+1)
+		s.cur[s.view] = max(0, min(s.count()-1, s.cur[s.view]+1))
 		return nil
 	case "v":
 		s.view = 1 - s.view

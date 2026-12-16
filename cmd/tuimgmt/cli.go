@@ -96,7 +96,7 @@ func runSite(args []string) error {
 	switch args[0] {
 	case "attach":
 		pos := parseInterspersed(fs, args[1:])
-		sm, _, _ := managers(false)
+		sm, _, d := managers(*dryRun)
 		if len(pos) != 2 {
 			return fmt.Errorf("usage: tuimgmt site attach <domain> %s", strings.Join(sites.Services, "|"))
 		}
@@ -105,9 +105,10 @@ func runSite(args []string) error {
 			return fmt.Errorf("no site %s", pos[0])
 		}
 		_, err := sm.Attach(ctx, st, pos[1])
-		audit(false, "site attach "+st.Domain+" "+pos[1], err)
-		if err == nil {
-			fmt.Println(pos[1], "is set up for", st.Domain, "; the values are at the end of", st.EnvFile())
+		audit(*dryRun, "site attach "+st.Domain+" "+pos[1], err)
+		printPlanned(d)
+		if err == nil && !*dryRun {
+			fmt.Printf("%s is set up for %s; the values are at the end of %s\n", pos[1], st.Domain, st.EnvFile())
 		}
 		return err
 	case "list":
@@ -178,7 +179,11 @@ func runSite(args []string) error {
 				s.PHPVersion = vs[len(vs)-1]
 			}
 		}
-		err := sm.Create(ctx, s, sites.CreateOptions{App: !*noApp, Binary: *binary, Node: *node, Health: *health, DB: *db, PG: *pg, Redis: *rds,
+		s, err := sm.WithProgram(s)
+		if err != nil {
+			return err
+		}
+		err = sm.Create(ctx, s, sites.CreateOptions{App: !*noApp, Binary: *binary, Node: *node, Health: *health, DB: *db, PG: *pg, Redis: *rds,
 			HTTPS: *https, TLS: sites.HTTPSOptions{HSTS: *hsts, SkipDNS: *skipDNS}})
 		audit(*dryRun, "site add "+s.Domain, err)
 		if err != nil {
@@ -314,7 +319,7 @@ func runSite(args []string) error {
 		if len(pos) < 1 {
 			return usage
 		}
-		sm, _, _ := managers(false)
+		sm, _, d := managers(*dryRun)
 		st, ok := sm.Get(pos[0])
 		if !ok {
 			return fmt.Errorf("no site %s", pos[0])
@@ -344,7 +349,7 @@ func runSite(args []string) error {
 			if gen {
 				pw = mariadb.Password()
 			}
-			if err = sm.SetAuthUser(ctx, st, pos[2], pw); err == nil && gen {
+			if err = sm.SetAuthUser(ctx, st, pos[2], pw); err == nil && gen && !*dryRun {
 				fmt.Printf("password of %s: %s\n", pos[2], pw)
 			}
 		case op == "rm" && len(pos) == 3:
@@ -354,12 +359,13 @@ func runSite(args []string) error {
 		default:
 			return usage
 		}
-		audit(false, "site auth "+strings.Join(pos[:min(len(pos), 3)], " "), err)
+		audit(*dryRun, "site auth "+strings.Join(pos[:min(len(pos), 3)], " "), err)
+		printPlanned(d)
 		return err
 	case "nginx":
 		set := fs.String("set", "", "a file (or - for stdin) with the site's own nginx directives; an empty file removes them")
 		pos := parseInterspersed(fs, args[1:])
-		sm, _, _ := managers(false)
+		sm, _, d := managers(*dryRun)
 		if len(pos) != 1 {
 			return fmt.Errorf("usage: tuimgmt site nginx <domain> [--set file|-]")
 		}
@@ -383,7 +389,8 @@ func runSite(args []string) error {
 			return err
 		}
 		err = sm.SetCustom(ctx, st, string(b))
-		audit(false, "site nginx "+st.Domain, err)
+		audit(*dryRun, "site nginx "+st.Domain, err)
+		printPlanned(d)
 		return err
 	case "rm", "enable", "disable", "https", "nohttps":
 		files := fs.Bool("files", false, "rm: delete the site's folder too")
@@ -478,11 +485,21 @@ func runApp(args []string) error {
 			return fmt.Errorf("no app %s", fs.Arg(0))
 		}
 		var err error
-		if fs.Arg(1) == "-" {
-			var data []byte
-			if data, err = io.ReadAll(io.LimitReader(os.Stdin, 2<<30)); err == nil {
-				err = sup.DeployData(ctx, p, data)
+		var data []byte
+		if fs.Arg(1) == "-" { // before the lock: an upload can take a while
+			if data, err = io.ReadAll(io.LimitReader(os.Stdin, 2<<30)); err != nil {
+				return err
 			}
+		}
+		if !*dryRun {
+			unlock, err := lockChanges()
+			if err != nil {
+				return err
+			}
+			defer unlock()
+		}
+		if fs.Arg(1) == "-" {
+			err = sup.DeployData(ctx, p, data)
 		} else {
 			err = sup.Deploy(ctx, p, fs.Arg(1))
 		}

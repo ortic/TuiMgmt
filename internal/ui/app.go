@@ -4,6 +4,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"github.com/charmbracelet/bubbles/help"
 	"github.com/charmbracelet/bubbles/key"
@@ -29,6 +30,8 @@ type Deps struct {
 	Lenient bool
 	// LogRoot is prepended to log paths (tests).
 	LogRoot string
+
+	running *atomic.Int32 // changes going on; set by New
 }
 
 // Screen is one entry of the menu.
@@ -76,10 +79,12 @@ type Model struct {
 	height    int
 	help      help.Model
 	wizard    *wizard
+	quitArmed bool // quit was pressed once while a change runs
 }
 
 // New builds the interface with all screens.
 func New(deps Deps) Model {
+	deps.running = new(atomic.Int32)
 	screens := []Screen{
 		newDashboard(deps),
 		newSitesScreen(deps),
@@ -170,13 +175,23 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if c, ok := m.screens[m.active].(InputCapturer); ok && m.focusMain {
 		capturing = c.CapturesInput()
 	}
-	if msg.String() == "ctrl+c" {
+	wasArmed := m.quitArmed
+	m.quitArmed = false
+	quit := func() (tea.Model, tea.Cmd) {
+		// Quitting in the middle of apt or a restore leaves it half done.
+		if m.deps.running.Load() > 0 && !wasArmed {
+			m.quitArmed = true
+			return m, nil
+		}
 		return m, tea.Quit
+	}
+	if msg.String() == "ctrl+c" {
+		return quit()
 	}
 	if !capturing {
 		switch {
 		case key.Matches(msg, keys.Quit):
-			return m, tea.Quit
+			return quit()
 		case key.Matches(msg, keys.Help):
 			m.showHelp = !m.showHelp
 			return m, nil
@@ -302,6 +317,9 @@ func (m Model) statusView() string {
 			bs = append(bs, keys.Quit)
 		}
 		return fit(" "+m.help.ShortHelpView(bs), m.width, 1)
+	}
+	if m.quitArmed && m.deps.running.Load() > 0 {
+		return fit(" "+styleWarn.Render("A change is still running. Press q or ctrl+c again to quit anyway."), m.width, 1)
 	}
 	if m.focusMain {
 		bs = append(bs, m.screens[m.active].Keys()...)

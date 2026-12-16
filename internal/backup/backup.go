@@ -32,6 +32,13 @@ const (
 	PGName      = "pg.sql.gz" // PostgreSQL dump
 )
 
+// partial is added to the folder of a backup that isn't complete yet.
+const partial = ".partial"
+
+// tarScript: tar's exit code 1 (a file changed while read) is fine, but
+// only tar's; runuser also exits 1 when it can't become the user at all.
+const tarScript = `umask 077; runuser -u "$1" -- sh -c 'rc=0; tar -C "$1" -czf - --one-file-system -- "$2" || rc=$?; [ "$rc" -le 1 ]' sh "$2" "$3" > "$4" && [ -s "$4" ]`
+
 var reStamp = regexp.MustCompile(`^\d{8}-\d{6}$`)
 
 // Backup is one backup of a site.
@@ -144,7 +151,11 @@ func (m *Manager) Run(ctx context.Context, s sites.Site, keep int) (Backup, erro
 	}
 	stamp := m.Now().Format(stampFormat)
 	// one backup per second: never write into an existing one
-	for i := 0; m.F.Exists(path.Join(m.Root, s.Domain, stamp)); i++ {
+	taken := func() bool {
+		p := path.Join(m.Root, s.Domain, stamp)
+		return m.F.Exists(p) || m.F.Exists(p+partial)
+	}
+	for i := 0; taken(); i++ {
 		if i == 3 {
 			return Backup{}, fmt.Errorf("a backup %s of %s exists already", stamp, s.Domain)
 		}
@@ -152,37 +163,43 @@ func (m *Manager) Run(ctx context.Context, s sites.Site, keep int) (Backup, erro
 		stamp = m.Now().Format(stampFormat)
 	}
 	b := Backup{Site: s.Domain, Stamp: stamp, Dir: path.Join(m.Root, s.Domain, stamp)}
-	for _, d := range []string{path.Dir(m.Root), m.Root, path.Dir(b.Dir), b.Dir} {
+	// Written into a folder List doesn't show, renamed when complete: a cut
+	// off backup never looks like a good one (nor pushes one out).
+	tmp := b.Dir + partial
+	for _, d := range []string{path.Dir(m.Root), m.Root, path.Dir(b.Dir), tmp} {
 		if err := m.exec(ctx, "install", "-d", "-m", "700", "-o", "root", "-g", "root", d); err != nil {
 			return b, err
 		}
 	}
 	fail := func(err error) (Backup, error) {
-		_ = m.exec(ctx, "rm", "-rf", "--", b.Dir) // no half backups
-		return b, err
+		// no half backups, also when ctx was cancelled (ctrl+c, shutdown)
+		return b, errors.Join(err, m.exec(context.WithoutCancel(ctx), "rm", "-rf", "--", tmp))
 	}
 	// tar runs as the site user and writes to stdout; root's shell puts it
 	// into the root-only backup folder.
 	b.Files = path.Join(b.Dir, FilesName)
 	m.log("$ as %s: tar -czf - %s > %s", s.User, s.Dir(), b.Files)
-	if _, err := m.R.Exec(ctx, "sh", "-c", `umask 077; rc=0; runuser -u "$1" -- tar -C "$2" -czf - --one-file-system -- "$3" > "$4" || rc=$?; [ "$rc" -le 1 ]`, /* 1: a file changed while read */
-		"backup", s.User, path.Dir(s.Dir()), s.Domain, b.Files); err != nil {
+	if _, err := m.R.Exec(ctx, "sh", "-c", tarScript,
+		"backup", s.User, path.Dir(s.Dir()), s.Domain, path.Join(tmp, FilesName)); err != nil {
 		return fail(fmt.Errorf("files: %w", err))
 	}
 	if s.DB != "" && m.DB != nil {
 		b.DB = path.Join(b.Dir, DBName)
 		m.log("$ mariadb-dump %s | gzip > %s", s.DB, b.DB)
 		if _, err := m.R.Exec(ctx, "bash", "-c", `set -o pipefail; umask 077; mariadb-dump --single-transaction --routines --triggers --events -- "$1" | gzip > "$2"`,
-			"backup", s.DB, b.DB); err != nil {
+			"backup", s.DB, path.Join(tmp, DBName)); err != nil {
 			return fail(fmt.Errorf("database %s: %w", s.DB, err))
 		}
 	}
 	if s.PG != "" {
 		b.DB = path.Join(b.Dir, PGName)
-		m.log("$ pg_dump %s | gzip > %s", s.PG, b.DB)
-		if _, err := m.R.Exec(ctx, "bash", "-c", postgres.DumpScript, "backup", s.PG, b.DB); err != nil {
+		m.log("$ pg_dump %s | gzip > %s", s.PG, path.Join(tmp, PGName))
+		if _, err := m.R.Exec(ctx, "bash", "-c", postgres.DumpScript, "backup", s.PG, path.Join(tmp, PGName)); err != nil {
 			return fail(fmt.Errorf("PostgreSQL database %s: %w", s.PG, err))
 		}
+	}
+	if err := m.exec(ctx, "mv", "-T", "--", tmp, b.Dir); err != nil {
+		return fail(err)
 	}
 	m.log("backup of %s written to %s", s.Domain, b.Dir)
 	return b, m.Prune(ctx, s.Domain, keep)
@@ -196,6 +213,16 @@ func (m *Manager) Prune(ctx context.Context, domain string, keep int) error {
 	bs, err := m.List(domain)
 	if err != nil {
 		return err
+	}
+	// what a crash or power loss left behind
+	names, _ := m.F.ReadDir(path.Join(m.Root, domain))
+	for _, n := range names {
+		st, ok := strings.CutSuffix(n, partial)
+		if t, err := time.ParseInLocation(stampFormat, st, time.Local); ok && err == nil && m.Now().Sub(t) > 48*time.Hour {
+			if err := m.exec(ctx, "rm", "-rf", "--", path.Join(m.Root, domain, n)); err != nil {
+				return err
+			}
+		}
 	}
 	for _, b := range bs[min(keep, len(bs)):] {
 		if err := m.exec(ctx, "rm", "-rf", "--", b.Dir); err != nil {

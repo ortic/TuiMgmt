@@ -1,5 +1,5 @@
 // Package tasks runs scheduled commands of sites (cron jobs, the Laravel
-// scheduler) as systemd timers: tuimgmt-task-<program>--<name>.service and
+// scheduler) as systemd timers: tuimgmt-task-<domain>--<name>.service and
 // .timer. A task runs as the site user in the site's folder with its .env
 // loaded by a shell of that user (so root never reads the user's files);
 // a run doesn't start while the previous one still runs; its output goes
@@ -43,9 +43,10 @@ type Task struct {
 	Running bool   `json:"-"`
 }
 
-// Unit is the name of the service and timer (without .service/.timer).
+// Unit is the name of the service and timer (without .service/.timer). The
+// domain stays as it is: with dashes, my-shop.ch and my.shop.ch would share it.
 func (t Task) Unit() string {
-	return prefix + strings.ReplaceAll(t.Site, ".", "-") + "--" + t.Name
+	return prefix + t.Site + "--" + t.Name
 }
 
 // Failed tells whether the last run failed.

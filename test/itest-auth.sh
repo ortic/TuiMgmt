@@ -52,6 +52,10 @@ t site edit pw.test --allow '1.2.3.4;deny all' 2>/dev/null && fail "accepted an 
 t site edit pw.test --allow 203.0.113.7 >/dev/null
 want 401 || fail "other address without password"
 want 200 -u 'anna:new one' || fail "other address with password"
+x sh -c 'echo SECRET > /home/pw/htdocs/pw.test/public/.env; chown pw:pw /home/pw/htdocs/pw.test/public/.env'
+x curl -s -u 'anna:new one' -H 'Host: pw.test' http://127.0.0.1/.env | grep -q SECRET && fail "dotfile served to a password user"
+t site auth pw.test off --dry-run >/dev/null
+want 401 || fail "--dry-run turned the protection off"
 t site edit pw.test --allow none >/dev/null
 x grep -q 'satisfy any' /etc/nginx/sites-available/pw.test.conf && fail "allow list not removed"
 

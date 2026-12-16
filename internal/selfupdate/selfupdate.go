@@ -1,11 +1,15 @@
 // Package selfupdate replaces the running tuimgmt with the binary of a
-// GitHub release, checked against the release's SHA256SUMS.
+// GitHub release, checked against the release's SHA256SUMS and, once the
+// project has a signing key (release.pub), the signature of that file.
 package selfupdate
 
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	_ "embed"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -23,10 +27,38 @@ import (
 // DefaultRepo is where releases come from.
 const DefaultRepo = "ortic/TuiMgmt"
 
+//go:embed release.pub
+var releasePub string
+
+// ReleaseKey is the public key releases are signed with: the line of
+// release.pub that isn't a comment, "" while there is none.
+func ReleaseKey() string {
+	for l := range strings.SplitSeq(releasePub, "\n") {
+		if l = strings.TrimSpace(l); l != "" && l[0] != '#' {
+			return l
+		}
+	}
+	return ""
+}
+
+// Verify checks the base64 Ed25519 signature of data.
+func Verify(key string, data []byte, sig string) error {
+	k, err := base64.StdEncoding.DecodeString(key)
+	if err != nil || len(k) != ed25519.PublicKeySize {
+		return errors.New("broken release key")
+	}
+	s, err := base64.StdEncoding.DecodeString(strings.TrimSpace(sig))
+	if err != nil || !ed25519.Verify(k, data, s) {
+		return errors.New("bad signature")
+	}
+	return nil
+}
+
 // Updater downloads from Base (…/releases/latest/download or a mirror).
 type Updater struct {
 	Base   string
 	Exe    string // the file to replace
+	Key    string // public key the release must be signed with; empty: not checked
 	Client *http.Client
 	Log    func(string)
 }
@@ -129,6 +161,16 @@ func (u *Updater) Update(ctx context.Context, check bool) (Result, error) {
 	sums, err := u.get(ctx, u.Base+"/SHA256SUMS", 64<<10)
 	if err != nil {
 		return Result{}, err
+	}
+	if u.Key != "" {
+		sig, err := u.get(ctx, u.Base+"/SHA256SUMS.sig", 1<<10)
+		if err != nil {
+			return Result{}, fmt.Errorf("the release isn't signed: nothing was replaced: %w", err)
+		}
+		if err := Verify(u.Key, sums, string(sig)); err != nil {
+			return Result{}, fmt.Errorf("%w: nothing was replaced", err)
+		}
+		u.log("signature is good")
 	}
 	want, err := wantSum(sums, name)
 	if err != nil {

@@ -219,7 +219,7 @@ func (a *appsScreen) key(msg tea.KeyMsg) tea.Cmd {
 		a.cursor = max(0, a.cursor-1)
 		return nil
 	case "down", "j":
-		a.cursor = min(len(a.list)-1, a.cursor+1)
+		a.cursor = max(0, min(len(a.list)-1, a.cursor+1))
 		return nil
 	case "r":
 		a.gen++
