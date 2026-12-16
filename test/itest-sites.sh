@@ -4,7 +4,7 @@
 #   make build-all && test/itest.sh 13 && test/itest-sites.sh 13
 set -eu
 V=${1:-13}
-NAME=tuimgmt-itest-$V
+NAME=${ITEST_NAME:-tuimgmt-itest-$V}
 B=$(mktemp -d)
 for v in v1 v2; do CGO_ENABLED=0 go build -ldflags "-X main.version=$v" -o "$B/$v" ./test/testapp; done
 CGO_ENABLED=0 go build -ldflags "-X main.broken=yes" -o "$B/broken" ./test/testapp

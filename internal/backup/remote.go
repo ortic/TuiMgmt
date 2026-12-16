@@ -78,15 +78,21 @@ func (m *Manager) EnsureKey(ctx context.Context) (string, error) {
 	return strings.TrimSpace(string(b)), err
 }
 
-// TestRemote logs in and makes the folder.
-func (m *Manager) TestRemote(ctx context.Context, r Remote) error {
+// TestRemote logs in and makes the folder (and is rsync there?).
+func (m *Manager) TestRemote(ctx context.Context, r Remote) error { return m.testRemote(ctx, r, true) }
+
+func (m *Manager) testRemote(ctx context.Context, r Remote, rsync bool) error {
 	if _, err := m.EnsureKey(ctx); err != nil {
 		return err
 	}
-	args := append(strings.Fields(r.ssh())[1:], "--", r.User+"@"+r.Host, "mkdir -p -- '"+r.Path+"' && test -w '"+r.Path+"' && command -v rsync >/dev/null")
-	m.log("$ ssh %s@%s: mkdir -p %s (and is rsync there?)", r.User, r.Host, r.Path)
+	check, what, need := "mkdir -p -- '"+r.Path+"' && test -w '"+r.Path+"'", "", ""
+	if rsync {
+		check, what, need = check+" && command -v rsync >/dev/null", " (and is rsync there?)", " or find rsync"
+	}
+	args := append(strings.Fields(r.ssh())[1:], "--", r.User+"@"+r.Host, check)
+	m.log("$ ssh %s@%s: mkdir -p %s%s", r.User, r.Host, r.Path, what)
 	if _, err := m.R.Exec(ctx, "ssh", args...); err != nil {
-		return fmt.Errorf("can't log in to %s, write %s or find rsync there: %w", r.Host, r.Path, err)
+		return fmt.Errorf("can't log in to %s, write %s%s there: %w", r.Host, r.Path, need, err)
 	}
 	return nil
 }

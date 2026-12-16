@@ -6,7 +6,7 @@
 #   docker build --build-arg DEBIAN=13 -t tuimgmt-debian13 test/
 set -eu
 V=${1:-13}; [ $# -gt 0 ] && shift
-NAME=tuimgmt-itest-$V
+NAME=${ITEST_NAME:-tuimgmt-itest-$V}
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --privileged --cgroupns=host \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \

@@ -6,7 +6,7 @@
 set -eu
 V=${1:-13}
 OLD=${2:-b3b145f}
-NAME=tuimgmt-itest-$V
+NAME=${ITEST_NAME:-tuimgmt-itest-$V}
 docker network create tuimgmt-net >/dev/null 2>&1 || true
 if ! docker inspect tuimgmt-pebble >/dev/null 2>&1; then
   docker run -d --name tuimgmt-pebble --network tuimgmt-net --network-alias pebble \
