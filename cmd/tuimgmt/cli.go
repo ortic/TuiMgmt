@@ -291,7 +291,7 @@ func runSite(args []string) error {
 // runApp is `tuimgmt app list|start|stop|restart|deploy|queue|edit`.
 func runApp(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf(`usage: tuimgmt app list | start|stop|restart <name> | deploy <name> [file]
+		return fmt.Errorf(`usage: tuimgmt app list | start|stop|restart <name> | deploy <name> [file|-] | rollback <name>
   queue <php site> [--procs 1] [--queue default]        Laravel queue worker
   edit <name> [--command c] [--dir d] [--user u] [--procs n] [--stop-wait s]`)
 	}
@@ -338,17 +338,37 @@ func runApp(args []string) error {
 		return err
 	case "deploy":
 		if fs.NArg() < 1 || fs.NArg() > 2 {
-			return fmt.Errorf("usage: tuimgmt app deploy <name> [new binary, default <binary>.new]")
+			return fmt.Errorf("usage: tuimgmt app deploy <name> [new binary, default <binary>.new; - reads it from stdin]")
 		}
 		p, ok := sup.Get(fs.Arg(0))
 		if !ok {
 			return fmt.Errorf("no app %s", fs.Arg(0))
 		}
-		err := sup.Deploy(ctx, p, fs.Arg(1))
+		var err error
+		if fs.Arg(1) == "-" {
+			var data []byte
+			if data, err = io.ReadAll(io.LimitReader(os.Stdin, 2<<30)); err == nil {
+				err = sup.DeployData(ctx, p, data)
+			}
+		} else {
+			err = sup.Deploy(ctx, p, fs.Arg(1))
+		}
 		audit(*dryRun, "app deploy "+p.Name, err)
 		printPlanned(d)
 		if err == nil {
 			fmt.Println("Deployed", p.Name)
+		}
+		return err
+	case "rollback":
+		p, ok := sup.Get(fs.Arg(0))
+		if fs.NArg() != 1 || !ok {
+			return fmt.Errorf("usage: tuimgmt app rollback <name>  (swaps the binary with <binary>.prev)")
+		}
+		err := sup.Rollback(ctx, p)
+		audit(*dryRun, "app rollback "+p.Name, err)
+		printPlanned(d)
+		if err == nil {
+			fmt.Println(p.Name, "runs the previous binary; rollback again to go forward")
 		}
 		return err
 	case "queue":

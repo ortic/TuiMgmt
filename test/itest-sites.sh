@@ -39,6 +39,17 @@ if t app deploy shop-test /root/broken; then fail "broken deploy succeeded"; fi
 get shop.test / | grep -q 'testapp v2' || fail "after rollback: $(get shop.test /)"
 x ls -la /home/shop/htdocs/shop.test/app
 
+echo "=== deploy from stdin, manual rollback and forward again"
+tin() { f=$1; shift; x sh -c 'f=$1; shift; echo "exec docker-default" > /proc/self/attr/apparmor/exec 2>/dev/null || true; exec tuimgmt "$@" < "$f"' sh "$f" "$@"; }
+tin /dev/null app deploy shop-test - 2>/dev/null && fail "empty stdin deployed"
+tin /root/v1 app deploy shop-test -
+get shop.test / | grep -q 'testapp v1' || fail "stdin deploy: $(get shop.test /)"
+t app rollback shop-test
+get shop.test / | grep -q 'testapp v2' || fail "rollback: $(get shop.test /)"
+t app rollback shop-test
+get shop.test / | grep -q 'testapp v1' || fail "forward again: $(get shop.test /)"
+x sh -c 'ls /home/shop/htdocs/shop.test/app/*.swap' 2>/dev/null && fail "swap file left"
+
 echo "=== static files of the proxy site"
 x sh -c 'echo css > /home/shop/htdocs/shop.test/public/a.css && chown shop:shop /home/shop/htdocs/shop.test/public/a.css'
 [ "$(get shop.test /static/a.css)" = css ] || fail "static: $(get shop.test /static/a.css)"

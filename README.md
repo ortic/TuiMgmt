@@ -102,19 +102,20 @@ Deploying a new build of a Rust app:
 
 ```
 cargo build --release
+ssh server sudo tuimgmt app deploy <program> - < target/release/myapp   # one step: the binary comes on stdin
+# or upload first:
 scp target/release/myapp server:/tmp/myapp
 ssh -t server sudo tuimgmt          # Apps → D, enter /tmp/myapp
-# or: ssh server sudo tuimgmt app deploy <program> /tmp/myapp
 ```
 
-tuimgmt copies the binary into place, keeps the previous one as `.prev`, restarts the app and checks it reaches RUNNING and that its health path answers below 500. If not, the previous binary goes back.
+tuimgmt copies the binary into place, keeps the previous one as `.prev`, restarts the app and checks it reaches RUNNING and that its health path answers below 500. If not, the previous binary goes back. If a deploy passed the checks but misbehaves, `b` on the Apps screen (or `tuimgmt app rollback <program>`) swaps back to the previous binary; doing it again goes forward again.
 
 Without the TUI:
 
 ```
 tuimgmt site add --domain shop.example.com --aliases www.shop.example.com [--type proxy|static|php] [--user shop] [--port 8001] [--health /health] [--static-path /static/]
 tuimgmt site list | enable | disable | rm [--files] [--user] <domain>
-tuimgmt app list | start | stop | restart <name> | deploy <name> [<binary>]
+tuimgmt app list | start | stop | restart <name> | deploy <name> [<binary>|-] | rollback <name>
 ```
 
 All of them take `--dry-run`.

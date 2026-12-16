@@ -43,6 +43,7 @@ var (
 	kStop       = key.NewBinding(key.WithKeys("x"), key.WithHelp("x", "stop"))
 	kRestart    = key.NewBinding(key.WithKeys("t"), key.WithHelp("t", "restart"))
 	kDeploy     = key.NewBinding(key.WithKeys("D"), key.WithHelp("D", "deploy"))
+	kRollback   = key.NewBinding(key.WithKeys("b"), key.WithHelp("b", "rollback"))
 	kEnv        = key.NewBinding(key.WithKeys("v"), key.WithHelp("v", ".env"))
 	kLog        = key.NewBinding(key.WithKeys("l", "o"), key.WithHelp("l/o", "stderr/stdout"))
 	kBack       = key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back"))
@@ -97,7 +98,7 @@ func (a *appsScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kStart, kStop, kRestart, kDeploy, kEnv, kLog, kRestartAll, kNew, kAppEdit, kListFilter, kDelete}
+	return []key.Binding{kMove, kStart, kStop, kRestart, kDeploy, kRollback, kEnv, kLog, kRestartAll, kNew, kAppEdit, kListFilter, kDelete}
 }
 
 func (a *appsScreen) load() tea.Cmd {
@@ -257,6 +258,18 @@ func (a *appsScreen) key(msg tea.KeyMsg) tea.Cmd {
 			return nil
 		}
 		a.openDeploy(p)
+	case "b":
+		if !p.Managed || p.Binary == "" {
+			a.msg, a.msgErr, a.logs = "only apps of sites made by tuimgmt have a previous binary", true, nil
+			return nil
+		}
+		if !a.deps.Files.Exists(p.Binary + ".prev") {
+			a.msg, a.msgErr, a.logs = "there is no previous binary ("+p.Binary+".prev): it is kept from the next deploy on", true, nil
+			return nil
+		}
+		f := newForm("Roll back "+p.Name, "Roll back")
+		f.intro = "Swaps " + p.Binary + " with " + p.Binary + ".prev and restarts the app. Rolling back again goes forward again."
+		a.form, a.target, a.formKind, a.mode = f, p, "rollback", modeForm
 	case "e":
 		if !p.Managed {
 			a.msg, a.msgErr, a.logs = "tuimgmt didn't make "+p.Name+"; edit "+p.Conf+" by hand", true, nil
@@ -360,7 +373,7 @@ func findEditor() string {
 
 func (a *appsScreen) openDeploy(p supervisor.Program) {
 	f := newForm("Deploy "+p.Name, "Deploy")
-	f.intro = "Upload the new binary first, e.g. scp target/release/app server:/tmp/app. tuimgmt copies it to " +
+	f.intro = "Upload the new binary first, e.g. scp target/release/app server:/tmp/app (or skip this form: ssh server sudo tuimgmt app deploy " + p.Name + " - < target/release/app). tuimgmt copies it to " +
 		p.Binary + ", restarts the app and checks it; if the app doesn't come up, the previous binary is put back."
 	f.text("src", "New binary", p.Binary+".new", "absolute path on this server")
 	a.form, a.target, a.formKind, a.mode = f, p, "deploy", modeForm
@@ -447,6 +460,10 @@ func (a *appsScreen) submit() tea.Cmd {
 		src := f.val("src")
 		return a.start("deploy "+p.Name, func(ctx context.Context, _ *sites.Manager, sup *supervisor.Manager) error {
 			return sup.Deploy(ctx, p, src)
+		})
+	case "rollback":
+		return a.start("roll back "+p.Name, func(ctx context.Context, _ *sites.Manager, sup *supervisor.Manager) error {
+			return sup.Rollback(ctx, p)
 		})
 	case "delete":
 		if f.val("confirm") != p.Name {
