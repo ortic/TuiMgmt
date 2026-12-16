@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"tuimgmt/internal/backup"
 	"tuimgmt/internal/certs"
 	"tuimgmt/internal/fail2ban"
 	"tuimgmt/internal/sys"
@@ -51,6 +52,7 @@ type overview struct {
 	sites, apps, running, dbs, banned int
 	expiring                          []string // "shop.ch 5d"
 	renewFailed                       string
+	backupFailed                      string
 }
 
 type dashboard struct {
@@ -170,6 +172,9 @@ func (d *dashboard) overview() tea.Cmd {
 		}
 		if lr := sm.Certs.LastRenewal(ctx); lr.When != "" && !lr.OK {
 			o.renewFailed = lr.Summary()
+		}
+		if lb := backup.NewManager(deps.Runner, deps.Files, nil).Last(ctx); lb.When != "" && !lb.OK {
+			o.backupFailed = lb.Summary()
 		}
 		return dashOverviewMsg(o)
 	}
@@ -324,6 +329,9 @@ func (d *dashboard) overviewView(width int) string {
 	}
 	parts := []string{fmt.Sprintf("%d sites", o.sites), apps, fmt.Sprintf("%d databases", o.dbs), fmt.Sprintf("%d banned IPs", o.banned)}
 	s := styleSection.Render("Managed") + "\n  " + wrap(strings.Join(parts, styleDim.Render(" · ")), width-2) + "\n"
+	if o.backupFailed != "" {
+		s += "  " + styleErr.Render(wrap(o.backupFailed, width-2)) + "\n"
+	}
 	if o.renewFailed != "" {
 		s += "  " + styleErr.Render(wrap(o.renewFailed+" (see Certificates)", width-2)) + "\n"
 	}

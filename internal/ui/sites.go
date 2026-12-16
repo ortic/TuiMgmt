@@ -66,6 +66,9 @@ type sitesScreen struct {
 	msg    string
 	msgErr bool
 	logs   []string
+
+	bk           *siteBackups // backups view of one site
+	restoreStamp string
 }
 
 func newSitesScreen(deps Deps) *sitesScreen { return &sitesScreen{deps: deps} }
@@ -75,7 +78,9 @@ func (s *sitesScreen) Init() tea.Cmd { return s.load() }
 func (s *sitesScreen) CapturesInput() bool {
 	return s.mode == modeForm || s.mode == modeConfirm || s.filter.typing
 }
-func (s *sitesScreen) InSubView() bool { return s.mode == modeList && s.filter.active() }
+func (s *sitesScreen) InSubView() bool {
+	return s.mode == modeList && (s.bk != nil || s.filter.active())
+}
 
 func (s *sitesScreen) applyFilter() {
 	s.list = keep(s.all, func(x sites.Site) bool {
@@ -94,7 +99,10 @@ func (s *sitesScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kEdit, kSiteLog, kSitePHP, kLimits, kNginx, kListFilter, kDelete, kRefresh}
+	if s.bk != nil {
+		return []key.Binding{kMove, kBackupNow, kRestFiles, kRestDB, kBack}
+	}
+	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kEdit, kSiteLog, kSitePHP, kLimits, kNginx, kBackups, kListFilter, kDelete, kRefresh}
 }
 
 func (s *sitesScreen) load() tea.Cmd {
@@ -135,6 +143,7 @@ func (s *sitesScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 		} else {
 			s.msg = msg.title + ": done"
 		}
+		s.reloadBackups()
 		return s, func() tea.Msg { return dataChangedMsg{} }
 	case siteCustomMsg:
 		return s, s.customDone(msg)
@@ -145,7 +154,7 @@ func (s *sitesScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 }
 
 func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
-	if s.mode == modeList {
+	if s.mode == modeList && s.bk == nil {
 		if h, ch, cmd := s.filter.key(msg); h {
 			if ch {
 				s.applyFilter()
@@ -165,6 +174,9 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 			}
 			if strings.HasPrefix(s.form.title, "Change ") {
 				return s.submitEdit()
+			}
+			if strings.HasPrefix(s.form.title, "Restore ") {
+				return s.submitRestore()
 			}
 			if strings.HasPrefix(s.form.title, "Limits of ") {
 				site, f := s.target, s.form
@@ -203,6 +215,9 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 	case modeBusy:
 		return nil
 	}
+	if s.bk != nil {
+		return s.backupsKey(msg.String())
+	}
 	switch msg.String() {
 	case "up", "k":
 		s.cursor = max(0, s.cursor-1)
@@ -240,6 +255,15 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 				return nil
 			}
 			s.openEdit(site)
+		}
+	case "b":
+		if site, ok := s.selected(); ok {
+			if !site.Managed {
+				s.msg, s.msgErr, s.logs = "tuimgmt didn't make "+site.Domain, true, nil
+				return nil
+			}
+			s.bk, s.msg = &siteBackups{site: site}, ""
+			s.reloadBackups()
 		}
 	case "x":
 		if site, ok := s.selected(); ok {
@@ -463,6 +487,9 @@ func (s *sitesScreen) View(width, height int) string {
 		return s.form.View(width)
 	case modeBusy:
 		return styleSection.Render("Sites") + "\n\n" + styleWarn.Render(s.busy+" …")
+	}
+	if s.bk != nil {
+		return s.backupsView(width, height)
 	}
 	var b strings.Builder
 	b.WriteString(styleSection.Render("Sites") + "\n")

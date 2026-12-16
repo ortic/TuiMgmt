@@ -14,7 +14,7 @@ run() { # name command…
 }
 # one container set up with PHP for most tests
 run setup test/itest.sh "$V" --php
-for t in sites apps db users settings fw sftp security edit certs; do
+for t in sites apps db users settings fw sftp backup security edit certs; do
 	run "$t" "test/itest-$t.sh" "$V"
 done
 docker rm -f "tuimgmt-itest-$V" >/dev/null 2>&1

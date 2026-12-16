@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"tuimgmt/internal/backup"
 	"tuimgmt/internal/bootstrap"
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/sys"
@@ -23,6 +24,7 @@ type (
 		stateErr error
 		php      []phpInfo
 		auto     bool
+		backups  bool
 		reboot   bool
 	}
 	settingsPendingMsg struct {
@@ -48,6 +50,7 @@ var (
 	kEmail      = key.NewBinding(key.WithKeys("e"), key.WithHelp("e", "email"))
 	kPorts      = key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "app ports"))
 	kAuto       = key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "auto updates"))
+	kBackupSch  = key.NewBinding(key.WithKeys("b"), key.WithHelp("b", "daily backups"))
 	kUpgrade    = key.NewBinding(key.WithKeys("u"), key.WithHelp("u", "upgrade now"))
 	kReboot     = key.NewBinding(key.WithKeys("R"), key.WithHelp("R", "reboot"))
 )
@@ -108,7 +111,7 @@ func (s *settingsScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kInstallPHP, kRemovePHP, kEmail, kPorts, kAuto, kUpgrade, kReboot, kRefresh}
+	return []key.Binding{kMove, kInstallPHP, kRemovePHP, kEmail, kPorts, kAuto, kBackupSch, kUpgrade, kReboot, kRefresh}
 }
 
 func (s *settingsScreen) env(log func(string)) *bootstrap.Env {
@@ -137,6 +140,7 @@ func (s *settingsScreen) load() tea.Cmd {
 			m.php = append(m.php, p)
 		}
 		m.auto = bootstrap.AutoUpdatesOn(ctx, d.Runner)
+		m.backups = backup.NewManager(d.Runner, d.Files, nil).Scheduled()
 		_, err := os.Stat("/var/run/reboot-required")
 		m.reboot = err == nil
 		return m
@@ -268,6 +272,16 @@ func (s *settingsScreen) key(msg tea.KeyMsg) tea.Cmd {
 		return s.start(verb, false, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
 			return bootstrap.SetAutoUpdates(ctx, e, on)
 		})
+	case "b":
+		keep := s.data.state.BackupKeep
+		if keep == 0 {
+			keep = backup.DefaultKeep
+		}
+		f := newForm("Daily backups", "Save")
+		f.intro = "Backs up every site (its folder and database) to " + backup.Root + " at about 03:30. Backups stay on this server: copy them elsewhere too."
+		f.choice("on", "Daily backups", []string{"on", "off"}, map[bool]int{true: 0, false: 1}[s.data.backups], "")
+		f.text("keep", "Keep", strconv.Itoa(keep), "backups per site (1–365)")
+		s.form, s.formKind, s.mode = f, "backups", modeForm
 	case "u":
 		return s.start("install updates", true, func(ctx context.Context, e *bootstrap.Env, note *string) error {
 			err := bootstrap.Upgrade(ctx, e)
@@ -338,6 +352,24 @@ func (s *settingsScreen) submit() tea.Cmd {
 		}
 		return s.start(fmt.Sprintf("app ports %d–%d", lo, hi), false, func(_ context.Context, e *bootstrap.Env, _ *string) error {
 			return bootstrap.SetPorts(e, lo, hi)
+		})
+	case "backups":
+		keep, err := strconv.Atoi(f.val("keep"))
+		if err != nil || keep < 1 || keep > 365 {
+			f.err = "keep: 1 to 365"
+			return nil
+		}
+		on := f.val("on") == "on"
+		return s.start("daily backups "+f.val("on"), false, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
+			m := backup.NewManager(e.Runner, e.Files, nil)
+			m.Log = e.Log
+			if err := m.Schedule(ctx, on, sys.Executable(), keep); err != nil {
+				return err
+			}
+			return bootstrap.UpdateState(e.Files, e.Paths.StateFile, func(st *bootstrap.State) error {
+				st.BackupKeep = keep
+				return nil
+			})
 		})
 	case "reboot":
 		if f.val("confirm") != "reboot" {
@@ -418,6 +450,15 @@ func (s *settingsScreen) View(width, height int) string {
 		auto = styleOK.Render("on") + styleDim.Render(" (security updates, unattended-upgrades)")
 	}
 	row("Automatic updates", auto+styleDim.Render("  a"))
+	bk := styleWarn.Render("off")
+	if d.backups {
+		keep := d.state.BackupKeep
+		if keep == 0 {
+			keep = backup.DefaultKeep
+		}
+		bk = styleOK.Render("on") + styleDim.Render(fmt.Sprintf(" (all sites at about 03:30, keeps %d each)", keep))
+	}
+	row("Daily backups", bk+styleDim.Render("  b"))
 	upd := styleDim.Render("checking…")
 	if p := s.pending; p != nil {
 		switch {

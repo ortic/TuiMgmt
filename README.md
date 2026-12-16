@@ -163,6 +163,21 @@ With HTTPS, new names are added to the certificate. The domain, user and type of
 
 **Editing a program**: `e` in Apps, or `tuimgmt app edit <name> [--command …] [--dir …] [--user …] [--procs n] [--stop-wait s]`. This changes the command, folder, user, number of processes and stop wait. The app of a site keeps its command; its port changes with `site edit`.
 
+## Backups
+
+`b` on a site in Sites shows its backups: `n` backs up now, `f` restores the files, `D` restores the database. Daily backups of all sites are turned on in Settings (`b`), at about 03:30, keeping the newest 7 per site by default.
+
+A backup is `/var/backups/tuimgmt/sites/<domain>/<time>/` with `files.tar.gz` (the site's folder, incl. `.env`) and `db.sql.gz` (its database, if it has one); only root can read them. tar runs as the site user, so a symlink in the site stays a symlink and never pulls in files of others. Restoring files unpacks them as the site user next to the site (`<domain>.restored-<time>`); with "Replace", the current folder is kept as `<domain>.before-restore-<time>` and the app restarts. Backups stay when a site is deleted.
+
+```sh
+tuimgmt backup run shop.example.com        # or --all; --keep N
+tuimgmt backup list
+tuimgmt backup restore shop.example.com 20261216-033012 --files --replace --db
+tuimgmt backup schedule on --keep 14       # off turns it off
+```
+
+The backups live on the same server: copy `/var/backups/tuimgmt/` elsewhere too (e.g. `rsync` from another machine). A failed scheduled backup shows on the Dashboard.
+
 ## HTTPS
 
 On the Sites screen, `h` gets a Let's Encrypt certificate for all domains of the selected site, or a site gets one when it is created. tuimgmt first checks that the domains point to this server; behind NAT or Cloudflare, tick "Skip DNS check". Then HTTP redirects to HTTPS. certbot's timer renews the certificates, and a hook reloads nginx afterwards. The Certificates screen lists them with the days left, and can test a renewal or delete a certificate.
