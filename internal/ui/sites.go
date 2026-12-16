@@ -79,7 +79,7 @@ func (s *sitesScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kEdit, kSiteLog, kSitePHP, kLimits, kDelete, kRefresh}
+	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kEdit, kSiteLog, kSitePHP, kLimits, kNginx, kDelete, kRefresh}
 }
 
 func (s *sitesScreen) load() tea.Cmd {
@@ -120,6 +120,8 @@ func (s *sitesScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 			s.msg = msg.title + ": done"
 		}
 		return s, func() tea.Msg { return dataChangedMsg{} }
+	case siteCustomMsg:
+		return s, s.customDone(msg)
 	case tea.KeyMsg:
 		return s, s.key(msg)
 	}
@@ -214,6 +216,14 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 				return nil
 			}
 			s.openEdit(site)
+		}
+	case "x":
+		if site, ok := s.selected(); ok {
+			if !site.Managed {
+				s.msg, s.msgErr, s.logs = "tuimgmt didn't make "+site.Domain, true, nil
+				return nil
+			}
+			return s.editCustom(site)
 		}
 	case "m":
 		if site, ok := s.selected(); ok {

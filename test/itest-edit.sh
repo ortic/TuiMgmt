@@ -53,4 +53,17 @@ x curl -sk --resolve ed.test:443:127.0.0.1 https://ed.test/assets/a.txt | grep -
 t site edit ed.test --port 22 2>/dev/null && fail "accepted port 22"
 
 t site rm --user ed.test >/dev/null
+echo "=== own nginx directives"
+t site add --domain own.test --type static >/dev/null
+printf 'add_header X-Own yes always;\nlocation = /moved { return 301 /new; }\n' > /tmp/own.conf
+docker cp /tmp/own.conf "$NAME":/root/own.conf
+t site nginx own.test --set /root/own.conf
+sleep 1
+x curl -sI -H 'Host: own.test' http://127.0.0.1/ | grep -qi '^x-own: yes' || fail "own header missing"
+x curl -sI -H 'Host: own.test' http://127.0.0.1/moved | grep -q ' 301' || fail "own location missing"
+echo 'this is not nginx' | docker exec -i "$NAME" tuimgmt site nginx own.test --set - 2>/dev/null && fail "broken directives accepted"
+t site nginx own.test | grep -q 'X-Own' || fail "previous directives not kept"
+x nginx -t 2>/dev/null || fail "nginx config broken"
+t site rm --files --user own.test >/dev/null
+x test -e /etc/nginx/tuimgmt/custom/own.test/site.conf && fail "custom file left"
 echo "PASS edit debian $V"

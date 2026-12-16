@@ -280,3 +280,39 @@ func TestNodeAndQueuePrograms(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomDirectives(t *testing.T) {
+	s := Site{Domain: "shop.ch", User: "shop", Type: Static}
+	conf, _ := RenderVhost(s, VhostEnv{})
+	if !strings.Contains(string(conf), "include /etc/nginx/tuimgmt/custom/shop.ch/*.conf;") {
+		t.Fatalf("no include:\n%s", conf)
+	}
+	root := t.TempDir()
+	f := &sys.FakeRunner{}
+	f.Default(sys.Result{})
+	m := NewManager(f, sys.NewRealFiles(root, ""), nil)
+	s.Managed, s.Conf = true, "/etc/nginx/sites-available/shop.ch.conf"
+	// an old vhost without the include gets it
+	m.F.WriteFile(s.Conf, []byte("# old\n"), 0o644)
+	if err := m.SetCustom(context.Background(), s, "add_header X-Test 1;"); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := m.Custom(s); c != "add_header X-Test 1;\n" {
+		t.Errorf("custom: %q", c)
+	}
+	if b, _ := m.F.ReadFile(s.Conf); !strings.Contains(string(b), "custom/shop.ch/*.conf") {
+		t.Errorf("vhost not rewritten:\n%s", b)
+	}
+	// nginx -t fails: the old directives come back
+	f.On("nginx -t", sys.Result{ExitCode: 1, Stderr: "bad"})
+	if err := m.SetCustom(context.Background(), s, "broken"); err == nil {
+		t.Fatal("broken accepted")
+	}
+	if c, _ := m.Custom(s); c != "add_header X-Test 1;\n" {
+		t.Errorf("not rolled back: %q", c)
+	}
+	f.On("nginx -t", sys.Result{})
+	if err := m.SetCustom(context.Background(), s, "  \n"); err != nil || m.F.Exists(s.CustomFile()) {
+		t.Errorf("empty should remove: %v", err)
+	}
+}

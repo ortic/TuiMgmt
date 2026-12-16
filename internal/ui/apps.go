@@ -274,15 +274,7 @@ func (a *appsScreen) editEnv(p supervisor.Program) tea.Cmd {
 		a.msg, a.msgErr, a.logs = "dry run: "+p.EnvFile+" isn't edited", true, nil
 		return nil
 	}
-	editor := os.Getenv("EDITOR")
-	for _, e := range []string{"editor", "nano", "vim", "vi"} { // editor: Debian's alternative
-		if editor != "" {
-			break
-		}
-		if _, err := exec.LookPath(e); err == nil {
-			editor = e
-		}
-	}
+	editor := findEditor()
 	if editor == "" {
 		a.msg, a.msgErr, a.logs = "no editor found; set $EDITOR or install nano", true, nil
 		return nil
@@ -326,6 +318,20 @@ func (a *appsScreen) editEnv(p supervisor.Program) tea.Cmd {
 			`set -e; umask 077; t=$(mktemp "$1.XXXXXX"); cat > "$t"; chmod 600 -- "$t"; mv -f -- "$t" "$1"`, p.EnvFile)
 		return appsEditedMsg{prog: p, err: err}
 	})
+}
+
+// findEditor is $EDITOR or the first of editor (Debian's alternative),
+// nano, vim, vi that is installed; "" when there is none.
+func findEditor() string {
+	if e := os.Getenv("EDITOR"); e != "" {
+		return e
+	}
+	for _, e := range []string{"editor", "nano", "vim", "vi"} {
+		if _, err := exec.LookPath(e); err == nil {
+			return e
+		}
+	}
+	return ""
 }
 
 func (a *appsScreen) openDeploy(p supervisor.Program) {

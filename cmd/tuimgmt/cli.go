@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -74,7 +75,7 @@ func signalCtx() (context.Context, context.CancelFunc) {
 // runSite is `tuimgmt site list|add|rm|enable|disable`.
 func runSite(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: tuimgmt site list|add|rm|enable|disable|https|nohttps [flags]\n       tuimgmt site php <domain> <version> | limits <domain> [--upload MB] [--memory MB]\n       tuimgmt site edit <domain> [--aliases a,b] [--redirect-to name|none] [--port N] [--static-path P]")
+		return fmt.Errorf("usage: tuimgmt site list|add|rm|enable|disable|https|nohttps [flags]\n       tuimgmt site php <domain> <version> | limits <domain> [--upload MB] [--memory MB]\n       tuimgmt site edit <domain> [--aliases a,b] [--redirect-to name|none] [--port N] [--static-path P]\n       tuimgmt site nginx <domain> [--set file|-]   the site's own nginx directives")
 	}
 	ctx, cancel := signalCtx()
 	defer cancel()
@@ -160,7 +161,7 @@ func runSite(args []string) error {
 		skipDNS := fs.Bool("skip-dns-check", false, "https: don't check that new names point here")
 		pos := parseInterspersed(fs, args[1:])
 		if len(pos) != 1 {
-			return fmt.Errorf("usage: tuimgmt site edit <domain> [--aliases a,b] [--redirect-to name|none] [--port N] [--static-path P]")
+			return fmt.Errorf("usage: tuimgmt site edit <domain> [--aliases a,b] [--redirect-to name|none] [--port N] [--static-path P]\n       tuimgmt site nginx <domain> [--set file|-]   the site's own nginx directives")
 		}
 		sm, _, d := managers(*dryRun)
 		old, ok := sm.Get(pos[0])
@@ -221,6 +222,35 @@ func runSite(args []string) error {
 		err := sm.SetPHPVersion(ctx, s, pos[1])
 		audit(*dryRun, "site php "+s.Domain+" "+pos[1], err)
 		printPlanned(d)
+		return err
+	case "nginx":
+		set := fs.String("set", "", "a file (or - for stdin) with the site's own nginx directives; an empty file removes them")
+		pos := parseInterspersed(fs, args[1:])
+		sm, _, _ := managers(false)
+		if len(pos) != 1 {
+			return fmt.Errorf("usage: tuimgmt site nginx <domain> [--set file|-]")
+		}
+		st, ok := sm.Get(pos[0])
+		if !ok {
+			return fmt.Errorf("no site %s", pos[0])
+		}
+		if *set == "" {
+			c, err := sm.Custom(st)
+			fmt.Print(c)
+			return err
+		}
+		var b []byte
+		var err error
+		if *set == "-" {
+			b, err = io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+		} else {
+			b, err = os.ReadFile(*set)
+		}
+		if err != nil {
+			return err
+		}
+		err = sm.SetCustom(ctx, st, string(b))
+		audit(false, "site nginx "+st.Domain, err)
 		return err
 	case "rm", "enable", "disable", "https", "nohttps":
 		files := fs.Bool("files", false, "rm: delete the site's folder too")
