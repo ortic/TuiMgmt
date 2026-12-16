@@ -175,6 +175,26 @@ sudo tuimgmt backup restore shop.example.com 20261216-033012 --files --db
 
 On a new server, `restic set` with the old repository and the old password (`/etc/tuimgmt/restic.pass` put back first) opens the existing snapshots.
 
+## Alerts
+
+tuimgmt can tell you when something goes wrong instead of waiting for you to open the Dashboard. Every 5 minutes a systemd timer (`tuimgmt-alerts.timer`) checks:
+- services that should run but don't (nginx, MariaDB, PHP-FPM, PostgreSQL, Redis, …)
+- apps that crashed (Supervisor FATAL, BACKOFF or EXITED; apps you stopped yourself don't count)
+- the disk `/`, from 90% full
+- certificates with fewer than 10 days left (renewal starts at 30, so this means renewal keeps failing)
+- the daily backup, when its last run failed
+
+A message goes to a webhook when a problem appears and once more when it is resolved, not every 5 minutes. If the webhook can't be reached, the message is sent on a later check. Set it in Settings (`w`) or:
+
+```sh
+sudo tuimgmt alerts set https://hooks.slack.com/services/…          # json: Slack, Discord, Mattermost, Rocket.Chat
+sudo tuimgmt alerts set https://ntfy.sh/<your-topic> --format text   # ntfy (phone notifications)
+sudo tuimgmt alerts status        # current problems
+sudo tuimgmt alerts test          # send a test message; off turns alerts off
+```
+
+A test message is sent first, and nothing is saved if it fails. The URL usually contains a token, so it is kept in `/etc/tuimgmt/alerts.json` (root only) and sent by tuimgmt itself, never on a command line.
+
 ## HTTPS
 
 On the Sites screen, `h` gets a Let's Encrypt certificate for all domains of the selected site, or a site gets one when it is created. tuimgmt first checks that the domains point to this server; behind NAT or Cloudflare, tick "Skip DNS check". Then HTTP redirects to HTTPS. certbot's timer renews the certificates, and a hook reloads nginx afterwards. The Certificates screen lists them with the days left, and can test a renewal or delete a certificate.
@@ -289,6 +309,7 @@ test/itest-acme.sh 13            # upgrade from an older build: challenges move 
 test/itest-backup.sh 13          # backups, restore, schedule, rsync copy (after itest.sh)
 test/itest-restic.sh 13          # restic: local and sftp repository, fetch + restore (after itest.sh)
 test/itest-pgredis.sh 13         # PostgreSQL and Redis: isolation between sites, backup, attach (after itest.sh)
+test/itest-alerts.sh 13          # alerts to a test webhook: once per problem, resolved, retry (after itest.sh)
 test/itest.sh 12 && test/itest-sites.sh 12 && test/itest-certs.sh 12 && test/itest-fw.sh 12 && test/itest-db.sh 12 && test/itest-users.sh 12 && test/itest-settings.sh 12
 ```
 

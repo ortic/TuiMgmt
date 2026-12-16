@@ -284,6 +284,13 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Backups: `pg_dump` into `pg.sql.gz`, restored as the site's role; delete with data drops database, role, Redis user and keys
 - [x] Tests: unit tests, `test/itest-pgredis.sh` (cross-site access refused in both, FLUSHDB refused, no passwords in logs, setup idempotent)
 
+## 19. Alerts (after v1 plan)
+
+- [x] Check every 5 minutes (systemd timer): failed services, crashed apps, disk ≥ 90%, certificates < 10 days, failed daily backup
+- [x] Webhook (json for Slack/Discord/Mattermost/Rocket.Chat, text for ntfy); only changes are sent (new problem, resolved); state saved only after a successful send, so a webhook that was down gets it later
+- [x] URL with token in a root-only file, sent with net/http (never argv); a test message must succeed before anything is saved
+- [x] Settings `w`, `tuimgmt alerts set|off|test|status|check`; `test/itest-alerts.sh` with a receiver in the container
+
 ---
 
 ## Milestones
