@@ -134,6 +134,8 @@ With HTTPS, new names are added to the certificate. The domain, user and type of
 
 **Password protection**: `u` in Sites asks for a user and password before anything of the site is shown (HTTP basic auth, e.g. for a staging site; use it with HTTPS). Let's Encrypt's checks still get through. Passwords are stored as SHA-512 crypt hashes in `/etc/nginx/tuimgmt/auth/<domain>.htpasswd` (root:www-data, 0640). Without the TUI: `tuimgmt site auth <domain> add <user> [--password p|-]` (without `--password` one is generated and printed once), `list`, `rm <user>`, `off`. Removing the last user turns the protection off.
 
+**Allowed addresses**: "Allowed IPs" in the change form (`c` in Sites), or `tuimgmt site edit <domain> --allow 203.0.113.7,10.0.0.0/8` (`--allow none` removes the list). Only these addresses and networks may open the site; others get 403. With a password as well, the listed addresses get in without it and everyone else has to sign in (e.g. your office skips the prompt). Let's Encrypt's checks still get through. Behind a proxy like Cloudflare, nginx sees the proxy's address, not the visitor's.
+
 **Node.js apps**: choose "Node.js" as the app of a proxy site, or run `tuimgmt site add --domain api.example.com --node [--binary main.js]`. Debian's `nodejs` gets installed if it's missing. Supervisor runs `/usr/bin/node app/server.js`; copy the files into `app/`, then start the app (`s` in Apps, or `tuimgmt app start <program>`). It turns on autostart once the script is there.
 
 **Laravel queue workers**: in Apps, `n` → kind "Laravel queue worker", or `tuimgmt app queue blog.example.com [--procs 2] [--queue high,default]`. This runs `php artisan queue:work` in the PHP site's folder, as the site's user, and gives running jobs up to an hour to finish on stop. Deleting the site removes its worker.
@@ -327,7 +329,7 @@ test/itest-restic.sh 13          # restic: local and sftp repository, fetch + re
 test/itest-pgredis.sh 13         # PostgreSQL and Redis: isolation between sites, backup, attach (after itest.sh)
 test/itest-alerts.sh 13          # alerts to a test webhook: once per problem, resolved, retry (after itest.sh)
 test/itest-tasks.sh 13           # scheduled tasks: user, folder, .env, timer, failure → alert (after itest.sh)
-test/itest-auth.sh 13            # password protection: 401/200, acme passes, users, off (after itest.sh)
+test/itest-auth.sh 13            # password protection and allowed IPs: 401/403/200, acme passes, users, off (after itest.sh)
 test/itest.sh 12 && test/itest-sites.sh 12 && test/itest-certs.sh 12 && test/itest-fw.sh 12 && test/itest-db.sh 12 && test/itest-users.sh 12 && test/itest-settings.sh 12
 ```
 

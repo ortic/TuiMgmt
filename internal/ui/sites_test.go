@@ -161,9 +161,16 @@ func TestSitesScreenEdit(t *testing.T) {
 	var s Screen = newSitesScreen(Deps{Runner: f, Files: sys.NewRealFiles(root, ""), Paths: sys.PathsUnder(root)})
 	s = runCmds(t, s, s.Init())
 	s, _ = s.Update(press("c"))
-	if v := s.View(90, 24); !strings.Contains(v, "Change shop.ch") || !strings.Contains(v, "Redirect to") {
+	if v := s.View(90, 24); !strings.Contains(v, "Change shop.ch") || !strings.Contains(v, "Redirect to") || !strings.Contains(v, "Allowed IPs") {
 		t.Fatalf("form:\n%s", v)
 	}
+	s.(*sitesScreen).form.get("allow").input.SetValue("1.2.3")
+	s.(*sitesScreen).form.cursor = len(s.(*sitesScreen).form.fields)
+	s, _ = s.Update(press("enter"))
+	if v := s.View(90, 24); !strings.Contains(v, "isn't an address") {
+		t.Fatalf("bad address accepted:\n%s", v)
+	}
+	s.(*sitesScreen).form.get("allow").input.SetValue("")
 	ss := s.(*sitesScreen)
 	ss.form.get("redirect").sel = 2 // www.shop.ch
 	ss.form.cursor = len(ss.form.fields)

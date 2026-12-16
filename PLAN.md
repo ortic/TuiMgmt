@@ -302,6 +302,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 
 - [x] HTTP basic auth per site: `/etc/nginx/tuimgmt/auth/<domain>.htpasswd` (root:www-data 0640, SHA-512 crypt via `openssl passwd -6 -stdin`); ACME challenges stay open
 - [x] Sites `u`, `tuimgmt site auth <domain> list|add|rm|off`; last user removed → off; site delete removes the file
+- [x] Allowed IPs per site (`site edit --allow`, Sites `c`): `allow …; deny all;`, with a password `satisfy any` (listed addresses skip it); validated with net/netip so nothing can be injected
 - [x] Tests: unit tests, `test/itest-auth.sh`
 
 ---

@@ -683,6 +683,13 @@ func (s *sitesScreen) detailView(width int) string {
 	if site.Auth {
 		b.WriteString(row("Password", "on, HTTP basic auth"+styleDim.Render(" (u to change)")))
 	}
+	if len(site.Allow) > 0 {
+		how := "only from "
+		if site.Auth {
+			how = "without password from "
+		}
+		b.WriteString(row("Access", how+strings.Join(site.Allow, " ")+styleDim.Render(" (c to change)")))
+	}
 	b.WriteString(row("Logs", "/var/log/nginx/"+site.Domain+".{access,error}.log"))
 	return b.String()
 }
@@ -771,6 +778,7 @@ func (s *sitesScreen) openEdit(site sites.Site) {
 		f.text("port", "App port", strconv.Itoa(site.Port), "the app is restarted with the new PORT")
 		f.text("static", "Static path", site.StaticPath, "URL path served from public/, e.g. /static/; empty: none")
 	}
+	f.text("allow", "Allowed IPs", strings.Join(site.Allow, ", "), "only these addresses/networks may open the site; with a password (u) they skip it; empty: everyone. Behind a proxy like Cloudflare nginx sees the proxy's address")
 	if site.HTTPS {
 		f.check("skipdns", "Skip DNS check", false, "if the server is behind NAT or a proxy like Cloudflare")
 	}
@@ -800,6 +808,12 @@ func (s *sitesScreen) submitEdit() tea.Cmd {
 	if old.HTTPS {
 		skip = f.on("skipdns")
 	}
+	allow, err := sites.ParseAllow(f.val("allow"))
+	if err != nil {
+		f.err = err.Error()
+		return nil
+	}
+	ns.Allow = allow
 	if err := ns.Validate(); err != nil {
 		f.err = err.Error()
 		return nil
