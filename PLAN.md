@@ -298,6 +298,12 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Sites `t` (n new, enter change, s run now, l output, e on/off, d delete), `tuimgmt task list|add|rm|run|log|enable|disable`; deleting a site removes its tasks; failed tasks are alerts
 - [x] Tests: unit tests (escaping), `test/itest-tasks.sh` (timer fires, failure → alert, `.env` → /etc/shadow symlink doesn't leak)
 
+## 21. Password protection (after v1 plan)
+
+- [x] HTTP basic auth per site: `/etc/nginx/tuimgmt/auth/<domain>.htpasswd` (root:www-data 0640, SHA-512 crypt via `openssl passwd -6 -stdin`); ACME challenges stay open
+- [x] Sites `u`, `tuimgmt site auth <domain> list|add|rm|off`; last user removed → off; site delete removes the file
+- [x] Tests: unit tests, `test/itest-auth.sh`
+
 ---
 
 ## Milestones

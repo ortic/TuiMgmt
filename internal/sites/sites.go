@@ -61,6 +61,7 @@ type Site struct {
 	Canonical  string   `json:"canonical,omitempty"` // the other names redirect here (www ↔ non-www)
 	UploadMB   int      `json:"upload_mb,omitempty"` // largest request body; 0: the server's 64
 	MemoryMB   int      `json:"memory_mb,omitempty"` // php: memory_limit; 0: PHP's default
+	Auth       bool     `json:"auth,omitempty"`      // password protection (AuthFile)
 
 	Managed bool   `json:"-"`
 	Enabled bool   `json:"-"`
@@ -197,6 +198,12 @@ server {
 {{- end}}
     access_log /var/log/nginx/{{.S.Domain}}.access.log;
     error_log  /var/log/nginx/{{.S.Domain}}.error.log;
+{{- if .S.Auth}}
+
+    # Password protection: tuimgmt site auth {{.S.Domain}}
+    auth_basic "{{.S.Domain}}";
+    auth_basic_user_file {{.S.AuthFile}};
+{{- end}}
 {{- if not .S.HTTPS}}
 
 {{- if .S.Canonical}}
@@ -217,6 +224,9 @@ server {
     location ^~ /.well-known/acme-challenge/ {
         root /var/www/acme;
         default_type text/plain;
+{{- if .S.Auth}}
+        auth_basic off;
+{{- end}}
     }
 {{- end}}
 
@@ -1204,6 +1214,9 @@ func (m *Manager) Delete(ctx context.Context, s Site, o DeleteOptions) error {
 		return errors.Join(err, tx.Rollback())
 	}
 	if err := m.testAndReload(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := m.F.Remove(s.AuthFile()); err != nil {
 		return err
 	}
 	if s.HTTPS && m.Certs != nil {
