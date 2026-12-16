@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -60,9 +59,34 @@ func (d Deps) managers(log func(string)) (*sites.Manager, *supervisor.Manager) {
 }
 
 // runTask runs a change in the background, audits it and reports an opMsg.
-// fn gets a log function for the commands it runs.
+// fn gets a log function for the commands it runs. While another tuimgmt
+// (the CLI) changes the server it waits.
 func runTask(d Deps, owner, title string, fn func(ctx context.Context, log func(string)) error) tea.Cmd {
+	return runFree(d, owner, title, func(ctx context.Context, log func(string)) error {
+		if !d.DryRun {
+			lock, err := sys.LockChanges(ctx, d.Paths.ChangeLock, log)
+			if err != nil {
+				return err
+			}
+			defer lock.Release()
+		}
+		return fn(ctx, log)
+	})
+}
+
+// runFree is runTask without the lock: for what can take long and leaves
+// the configuration alone (backups, dumps, SQL).
+//
+// There is no time limit: stopping apt or a restore halfway does more harm
+// than waiting. Quitting asks first while a task runs.
+func runFree(d Deps, owner, title string, fn func(ctx context.Context, log func(string)) error) tea.Cmd {
+	if d.running != nil {
+		d.running.Add(1)
+	}
 	return func() tea.Msg {
+		if d.running != nil {
+			defer d.running.Add(-1)
+		}
 		var mu sync.Mutex
 		var logs []string
 		log := func(l string) {
@@ -75,9 +99,7 @@ func runTask(d Deps, owner, title string, fn func(ctx context.Context, log func(
 		if dry != nil {
 			before = len(dry.Planned())
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
-		err := fn(ctx, log)
+		err := fn(context.Background(), log)
 		if dry != nil {
 			for _, p := range dry.Planned()[before:] {
 				log("would run: " + p)

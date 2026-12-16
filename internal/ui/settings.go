@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/bubbles/key"
@@ -65,11 +66,15 @@ var (
 	kReboot     = key.NewBinding(key.WithKeys("R"), key.WithHelp("R", "reboot"))
 )
 
+// taskRunner is runTask or runFree.
+type taskRunner func(d Deps, owner, title string, fn func(ctx context.Context, log func(string)) error) tea.Cmd
+
 // runLive is runTask whose output also comes as liveLineMsg while it runs.
-func runLive(d Deps, owner, title string, fn func(ctx context.Context, log func(string)) error) tea.Cmd {
+func runLive(run taskRunner, d Deps, owner, title string, fn func(ctx context.Context, log func(string)) error) tea.Cmd {
 	ch := make(chan string, 512)
-	task := runTask(d, owner, title, func(ctx context.Context, log func(string)) error {
-		defer close(ch)
+	end := sync.OnceFunc(func() { close(ch) })
+	task := run(d, owner, title, func(ctx context.Context, log func(string)) error {
+		defer end()
 		return fn(ctx, func(l string) {
 			log(l)
 			select {
@@ -78,7 +83,10 @@ func runLive(d Deps, owner, title string, fn func(ctx context.Context, log func(
 			}
 		})
 	})
-	return tea.Batch(task, waitLine(owner, ch))
+	return tea.Batch(func() tea.Msg {
+		defer end() // fn may not have run (no lock)
+		return task()
+	}, waitLine(owner, ch))
 }
 
 func waitLine(owner string, ch chan string) tea.Cmd {
@@ -191,16 +199,18 @@ func (s *settingsScreen) checkPending() tea.Cmd {
 }
 
 func (s *settingsScreen) start(title string, live bool, fn func(ctx context.Context, e *bootstrap.Env, note *string) error) tea.Cmd {
+	return s.startWith(runTask, title, live, fn)
+}
+
+func (s *settingsScreen) startWith(run taskRunner, title string, live bool, fn func(ctx context.Context, e *bootstrap.Env, note *string) error) tea.Cmd {
 	s.mode, s.busy, s.msg, s.live = modeBusy, title, "", nil
 	note := new(string)
 	s.note = note
-	run := runTask
+	task := func(ctx context.Context, log func(string)) error { return fn(ctx, s.env(log), note) }
 	if live {
-		run = runLive
+		return runLive(run, s.deps, "settings", title, task)
 	}
-	return run(s.deps, "settings", title, func(ctx context.Context, log func(string)) error {
-		return fn(ctx, s.env(log), note)
-	})
+	return run(s.deps, "settings", title, task)
 }
 
 func (s *settingsScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
@@ -260,7 +270,7 @@ func (s *settingsScreen) key(msg tea.KeyMsg) tea.Cmd {
 	case "up", "k":
 		s.cursor = max(0, s.cursor-1)
 	case "down", "j":
-		s.cursor = min(len(s.data.php)-1, s.cursor+1)
+		s.cursor = max(0, min(len(s.data.php)-1, s.cursor+1))
 	case "r":
 		return tea.Batch(s.load(), s.checkPending())
 	case "i":
@@ -464,7 +474,7 @@ func (s *settingsScreen) submit() tea.Cmd {
 		if target == "" {
 			title = "stop copying backups"
 		}
-		return s.start(title, true, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
+		return s.startWith(runFree, title, true, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
 			sm, _ := s.deps.managers(nil)
 			m := backup.NewManager(e.Runner, e.Files, sm.DB)
 			m.Log = e.Log
@@ -502,7 +512,7 @@ func (s *settingsScreen) submit() tea.Cmd {
 		if repo == "" {
 			title = "stop restic snapshots"
 		}
-		return s.start(title, true, func(ctx context.Context, e *bootstrap.Env, note *string) error {
+		return s.startWith(runFree, title, true, func(ctx context.Context, e *bootstrap.Env, note *string) error {
 			sm, _ := s.deps.managers(nil)
 			m := backup.NewManager(e.Runner, e.Files, sm.DB)
 			m.Log = e.Log

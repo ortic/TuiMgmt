@@ -22,7 +22,7 @@ func TestRenderEscapes(t *testing.T) {
 	if !strings.Contains(svc, "User=shop\nGroup=shop\n") || !strings.HasPrefix(svc, marker+"{") {
 		t.Errorf("service:\n%s", svc)
 	}
-	if tk.Unit() != "tuimgmt-task-shop-ch--report" {
+	if tk.Unit() != "tuimgmt-task-shop.ch--report" {
 		t.Error(tk.Unit())
 	}
 	for _, bad := range []Task{{Name: "a b", Schedule: "daily", Command: "x"}, {Name: "a--b", Schedule: "daily", Command: "x"},
@@ -44,7 +44,7 @@ func TestAddListRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.On(sys.CommandLine("systemctl", "show", "--property=Id,UnitFileState,LastTriggerUSec,NextElapseUSecRealtime,Result,ActiveState,ExecMainStartTimestamp",
-		"tuimgmt-task-blog-ch--scheduler.timer", "tuimgmt-task-blog-ch--scheduler.service"),
+		"tuimgmt-task-blog.ch--scheduler.timer", "tuimgmt-task-blog.ch--scheduler.service"),
 		sys.Result{Stdout: "Id=x.timer\nUnitFileState=enabled\nLastTriggerUSec=Wed 2026-12-16 13:00:00 UTC\nNextElapseUSecRealtime=Wed 2026-12-16 13:01:00 UTC\n\nId=x.service\nResult=exit-code\nActiveState=failed\nExecMainStartTimestamp=Wed 2026-12-16 13:00:00 UTC\n"})
 	ts, err := m.List(context.Background(), "blog.ch")
 	if err != nil || len(ts) != 1 {
@@ -59,10 +59,17 @@ func TestAddListRemove(t *testing.T) {
 	if err := m.RemoveSite(context.Background(), "blog.ch"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, Dir, "tuimgmt-task-blog-ch--scheduler.timer")); err == nil {
+	if _, err := os.Stat(filepath.Join(root, Dir, "tuimgmt-task-blog.ch--scheduler.timer")); err == nil {
 		t.Error("timer left")
 	}
 	if err := m.Add(context.Background(), sites.Site{Domain: "x.ch", User: "x"}, Task{Name: "a", Schedule: "daily", Command: "x"}); err == nil {
 		t.Error("unmanaged site")
+	}
+}
+
+func TestUnitsOfSimilarDomains(t *testing.T) {
+	a, b := Task{Site: "my-shop.ch", Name: "x"}, Task{Site: "my.shop.ch", Name: "x"}
+	if a.Unit() == b.Unit() {
+		t.Error("two sites share", a.Unit())
 	}
 }

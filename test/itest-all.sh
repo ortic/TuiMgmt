@@ -10,6 +10,8 @@ make -s build-all >/dev/null || exit 1
 NAME=${ITEST_NAME:-tuimgmt-itest-$V}
 LOG=/tmp/$NAME
 pass=""; failed=""
+# Pebble stays if another run started it
+PEBBLE=$(docker ps -aq -f name=^tuimgmt-pebble$)
 run() { # name command…
 	n=$1; shift
 	if "$@" > "$LOG-$n.log" 2>&1; then pass="$pass $n"; echo "ok   $n"
@@ -17,7 +19,7 @@ run() { # name command…
 }
 # one container set up with PHP for most tests
 run setup test/itest.sh "$V" --php
-for t in sites apps db users settings fw sftp backup restic pgredis alerts tasks security edit certs auth redirect; do
+for t in sites apps db users settings fw sftp backup restic pgredis alerts tasks security edit certs auth redirect upgrade; do
 	run "$t" "test/itest-$t.sh" "$V"
 done
 docker rm -f "$NAME" >/dev/null 2>&1
@@ -28,6 +30,7 @@ run acme sh -c "test/itest.sh $V >/dev/null && test/itest-acme.sh $V"
 docker rm -f "$NAME" >/dev/null 2>&1
 if make -s release VERSION=v9.9.9 >/dev/null 2>&1; then run dist test/itest-dist.sh "$V"; else failed="$failed dist(build)"; fi
 make -s build-all >/dev/null
-docker rm -f tuimgmt-pebble "$NAME" >/dev/null 2>&1
+docker rm -f "$NAME" >/dev/null 2>&1
+[ -n "$PEBBLE" ] || docker rm -f tuimgmt-pebble >/dev/null 2>&1
 echo "debian $V passed:$pass"
 [ -z "$failed" ] || { echo "debian $V FAILED:$failed"; exit 1; }

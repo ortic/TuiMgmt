@@ -66,7 +66,7 @@ func TestManager(t *testing.T) {
 	}
 	in := strings.Join(f.Stdins(), "")
 	for _, want := range []string{"CREATE DATABASE `blog_ch` CHARACTER SET utf8mb4", "CREATE USER 'blog_ch'@'localhost' IDENTIFIED BY '" + pw + "'",
-		"GRANT ALL PRIVILEGES ON `blog_ch`.* TO 'blog_ch'@'localhost'"} {
+		"GRANT ALL PRIVILEGES ON `blog\\_ch`.* TO 'blog_ch'@'localhost'"} {
 		if !strings.Contains(in, want) {
 			t.Errorf("stdin lacks %q:\n%s", want, in)
 		}
@@ -105,5 +105,20 @@ func TestManager(t *testing.T) {
 	if !strings.Contains(calls, "mariadb-dump --single-transaction --routines --triggers --events --result-file=/dumps/shop-") ||
 		!strings.Contains(calls, "gunzip -c") {
 		t.Fatal(calls)
+	}
+}
+
+func TestGrantPatterns(t *testing.T) {
+	f := &sys.FakeRunner{}
+	f.Default(sys.Result{})
+	m := &Manager{R: f}
+	gs := []Grant{{User: "a", Host: "localhost", DB: "my_shop", Raw: "my_shop"}, {User: "a", Host: "localhost", DB: "my_shop", Raw: `my\_shop`},
+		{User: "b", Host: "localhost", DB: "my_shop", Raw: "my_shop"}}
+	got := strings.Join(revokes(gs, User{Name: "a", Host: "localhost"}, "my_shop"), ";")
+	if got != "REVOKE ALL PRIVILEGES ON `my_shop`.* FROM 'a'@'localhost';REVOKE ALL PRIVILEGES ON `my\\_shop`.* FROM 'a'@'localhost'" {
+		t.Error(got)
+	}
+	if fixed, err := m.FixGrants(context.Background()); err != nil || fixed != nil || len(f.Stdins()) != 0 {
+		t.Errorf("nothing to fix: %v %v", fixed, err)
 	}
 }

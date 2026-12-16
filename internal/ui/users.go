@@ -220,7 +220,7 @@ func (s *usersScreen) key(msg tea.KeyMsg) tea.Cmd {
 		s.cursor = max(0, s.cursor-1)
 		return nil
 	case "down", "j":
-		s.cursor = min(len(s.list)-1, s.cursor+1)
+		s.cursor = max(0, min(len(s.list)-1, s.cursor+1))
 		return nil
 	case "r":
 		return s.load()
@@ -318,7 +318,7 @@ func (s *usersScreen) keysKey(k string) tea.Cmd {
 	case "up", "k":
 		s.keyCursor = max(0, s.keyCursor-1)
 	case "down", "j":
-		s.keyCursor = min(len(s.keys)-1, s.keyCursor+1)
+		s.keyCursor = max(0, min(len(s.keys)-1, s.keyCursor+1))
 	case "r":
 		return s.loadKeys(u)
 	case "a":

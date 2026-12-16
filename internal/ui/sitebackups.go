@@ -59,14 +59,15 @@ func (s *sitesScreen) backupsKey(k string) tea.Cmd {
 	case "up", "k":
 		bk.cursor = max(0, bk.cursor-1)
 	case "down", "j":
-		bk.cursor = min(len(bk.list)-1, bk.cursor+1)
+		bk.cursor = max(0, min(len(bk.list)-1, bk.cursor+1))
 	case "r":
 		s.reloadBackups()
 	case "n":
 		site, keep := bk.site, keepFromState(s.deps)
-		return s.start("back up "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
-			m := backup.NewManager(sm.R, sm.F, sm.DB)
-			m.Log = sm.Log
+		title := "back up " + site.Domain
+		s.mode, s.busy, s.msg = modeBusy, title, ""
+		return runFree(s.deps, "sites", title, func(ctx context.Context, log func(string)) error {
+			m := s.backupManager(log)
 			_, err := m.Run(ctx, site, keep)
 			return err
 		})
@@ -117,7 +118,7 @@ func (s *sitesScreen) submitRestore() tea.Cmd {
 		if _, err := m.RestoreFiles(ctx, site, b, replace); err != nil {
 			return err
 		}
-		if _, ok := sup.Get(site.ProgramName()); ok && replace && site.Type == sites.Proxy {
+		if p, ok := sup.Get(site.ProgramName()); ok && p.Site == site.Domain && replace && site.Type == sites.Proxy {
 			return sup.Control(ctx, "restart", site.ProgramName())
 		}
 		return nil

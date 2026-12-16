@@ -69,6 +69,7 @@ type Site struct {
 	Target     string   `json:"target,omitempty"`    // redirect: where to, e.g. https://new.example.com
 	DropPath   bool     `json:"drop_path,omitempty"` // redirect: don't append the requested path
 	Temporary  bool     `json:"temporary,omitempty"` // redirect: 302 instead of 301
+	Prog       string   `json:"program,omitempty"`   // ProgramName when the one made from the domain was taken
 
 	Managed bool   `json:"-"`
 	Enabled bool   `json:"-"`
@@ -93,7 +94,15 @@ func (s Site) AppDir() string  { return s.Dir() + "/app" }
 func (s Site) EnvFile() string { return s.Dir() + "/.env" }
 
 // ProgramName is the Supervisor program (and PHP pool) of the site.
-func (s Site) ProgramName() string { return strings.ReplaceAll(s.Domain, ".", "-") }
+func (s Site) ProgramName() string {
+	if s.Prog != "" {
+		return s.Prog
+	}
+	return strings.ReplaceAll(s.Domain, ".", "-")
+}
+
+// queueName is the Supervisor program of the site's queue worker.
+func (s Site) queueName() string { return s.ProgramName() + "-queue" }
 
 // Names are all host names of the site.
 func (s Site) Names() []string { return append([]string{s.Domain}, s.Aliases...) }
@@ -149,6 +158,11 @@ func (s Site) Validate() error {
 	if _, err := ParseAllow(strings.Join(s.Allow, ",")); err != nil {
 		return err
 	}
+	if s.Prog != "" {
+		if err := validate.Program(s.Prog); err != nil {
+			return err
+		}
+	}
 	switch s.Type {
 	case Proxy:
 		if err := validate.Port(s.Port); err != nil {
@@ -192,8 +206,9 @@ server {
 {{- end}}
     server_name {{.Names}};
 {{- if .S.HasFiles}}
-    # A symlink a site user planted must not serve another site's files.
-    disable_symlinks if_not_owner from={{.S.Dir}};
+    # A symlink a site user planted must not serve another site's files;
+    # checked from the home on, since htdocs and the site folder are theirs too.
+    disable_symlinks if_not_owner from=/home/{{.S.User}};
 {{- end}}
 {{- if .S.HTTPS}}
 
@@ -217,8 +232,9 @@ server {
 {{- end}}
     server_name {{.Names}};
 {{- if .S.HasFiles}}
-    # A symlink a site user planted must not serve another site's files.
-    disable_symlinks if_not_owner from={{.S.Dir}};
+    # A symlink a site user planted must not serve another site's files;
+    # checked from the home on, since htdocs and the site folder are theirs too.
+    disable_symlinks if_not_owner from=/home/{{.S.User}};
 {{- end}}
 
     ssl_certificate     /etc/letsencrypt/live/{{.S.Domain}}/fullchain.pem;
@@ -288,7 +304,7 @@ server {
     include /etc/nginx/tuimgmt/custom/{{.S.Domain}}/*.conf;
 
     location ~ /\.(?!well-known) {
-        deny all;
+        return 404;
     }
 {{- if eq .Type "proxy"}}
 {{- if .S.StaticPath}}
@@ -296,6 +312,9 @@ server {
     location ^~ {{.S.StaticPath}} {
         alias {{.Public}}/;
         expires 7d;
+        location ~ /\.(?!well-known) {
+            return 404;
+        }
     }
 {{- end}}
 
@@ -591,6 +610,75 @@ func (m *Manager) FreePort(ctx context.Context) (int, error) {
 	return 0, fmt.Errorf("no free port between %d and %d (Settings has the range)", lo, hi)
 }
 
+// maxProgram leaves room for "-queue" in Supervisor's 64 characters.
+const maxProgram = 56
+
+// uniqueProgram gives s a program name nothing else uses: my-shop.ch and
+// my.shop.ch would both be my-shop-ch, and overwrite each other's app or
+// PHP pool. taken tells whether a name is in use.
+func uniqueProgram(s Site, taken func(string) bool) Site {
+	s.Prog = ""
+	base := s.ProgramName()
+	if len(base) > maxProgram {
+		base = base[:maxProgram]
+	}
+	free := func(n string) bool { return !taken(n) && !taken(n+"-queue") }
+	name := base
+	for i := 2; !free(name); i++ {
+		name = base + "-" + strconv.Itoa(i)
+	}
+	if name != s.ProgramName() {
+		s.Prog = name
+	}
+	return s
+}
+
+// WithProgram is s with a program name that no other site, program or PHP
+// pool has. Create does it too; callers use it to know the name before.
+func (m *Manager) WithProgram(s Site) (Site, error) {
+	used := map[string]bool{}
+	ss, err := m.List()
+	if err != nil {
+		return s, err
+	}
+	for _, e := range ss {
+		if e.Managed {
+			used[e.ProgramName()], used[e.queueName()] = true, true
+		}
+	}
+	ps, err := m.Sup.List()
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return s, err
+	}
+	for _, p := range ps {
+		used[p.Name] = true
+	}
+	for _, v := range m.PHPVersions() {
+		fs, _ := m.F.ReadDir(path.Join(m.PHPDir, v, "fpm", "pool.d"))
+		for _, f := range fs {
+			used[strings.TrimSuffix(f, ".conf")] = true
+		}
+	}
+	return uniqueProgram(s, func(n string) bool { return used[n] }), nil
+}
+
+// portUser names what else is set up to use port (not what listens on it).
+func (m *Manager) portUser(port int, domain string) string {
+	ss, _ := m.List()
+	for _, e := range ss {
+		if e.Managed && e.Type == Proxy && e.Port == port && e.Domain != domain {
+			return "the site " + e.Domain
+		}
+	}
+	ps, _ := m.Sup.List()
+	for _, p := range ps {
+		if p.Port == port && p.Site != domain {
+			return "the program " + p.Name
+		}
+	}
+	return ""
+}
+
 // PHPVersions are the installed PHP-FPM versions, e.g. ["8.6"].
 func (m *Manager) PHPVersions() []string {
 	dirs, _ := m.F.ReadDir(m.PHPDir)
@@ -660,7 +748,7 @@ func (s Site) QueueProgram(procs int, queue string) supervisor.Program {
 		cmd += " --queue=" + queue
 	}
 	return supervisor.Program{
-		Name: s.ProgramName() + "-queue", Command: cmd, Directory: s.Dir(), User: s.User, Numprocs: procs,
+		Name: s.queueName(), Command: cmd, Directory: s.Dir(), User: s.User, Numprocs: procs,
 		Site: s.Domain, Requires: s.Dir() + "/artisan", StopWait: 3600, Managed: true, Kind: "queue",
 	}
 }
@@ -773,6 +861,24 @@ func (m *Manager) Create(ctx context.Context, s Site, o CreateOptions) error {
 	if m.F.Exists(m.available(file)) {
 		return fmt.Errorf("%s exists already", m.available(file))
 	}
+	s, err := m.WithProgram(s)
+	if err != nil {
+		return err
+	}
+	if s.Type == Proxy {
+		if u := m.portUser(s.Port, s.Domain); u != "" {
+			return fmt.Errorf("port %d is used by %s already", s.Port, u)
+		}
+		// Without an app here something may listen already: a container, say.
+		if o.App {
+			ls, _ := sys.ListeningTCP(ctx, m.R)
+			for _, l := range ls {
+				if l.Port == s.Port {
+					return fmt.Errorf("port %d is in use already", s.Port)
+				}
+			}
+		}
+	}
 
 	if s.HasFiles() {
 		if err := m.createFiles(ctx, &s, o); err != nil {
@@ -796,6 +902,7 @@ func (m *Manager) Create(ctx context.Context, s Site, o CreateOptions) error {
 	if err := m.testAndReload(ctx, tx); err != nil {
 		return err
 	}
+	m.watchLogs(ctx)
 	if s.Type == Proxy && o.App {
 		p := s.Program(o.Binary, o.Health)
 		if o.Node {
@@ -845,12 +952,12 @@ func (m *Manager) createFiles(ctx context.Context, s *Site, o CreateOptions) err
 		}
 		e, err := m.makeService(ctx, s, what.kind)
 		if err != nil {
-			return err
+			return errors.Join(err, m.dropServices(ctx, Site{}, *s))
 		}
 		env += e
 	}
 	if err := m.starterFiles(ctx, *s, env); err != nil {
-		return err
+		return errors.Join(err, m.dropServices(ctx, Site{}, *s))
 	}
 	if s.Type == PHP {
 		if err := m.writePool(ctx, *s); err != nil {
@@ -858,6 +965,14 @@ func (m *Manager) createFiles(ctx context.Context, s *Site, o CreateOptions) err
 		}
 	}
 	return nil
+}
+
+// watchLogs reloads fail2ban: it looks for log files only when it loads its
+// jails, so it wouldn't see the attacks on a new site. Bans stay.
+func (m *Manager) watchLogs(ctx context.Context) {
+	if _, err := m.exec(ctx, "fail2ban-client", "reload"); err != nil {
+		m.log("warning: fail2ban doesn't watch the new site's logs yet: %v", err)
+	}
 }
 
 func (m *Manager) vhostEnv(ctx context.Context) VhostEnv {
@@ -923,6 +1038,22 @@ func (m *Manager) makeService(ctx context.Context, s *Site, kind string) (string
 	return "", fmt.Errorf("unknown service %q (%s)", kind, strings.Join(Services, ", "))
 }
 
+// dropServices drops what makeService made for s since old, after a later
+// step failed: it's empty, and nobody has its password.
+func (m *Manager) dropServices(ctx context.Context, old, s Site) error {
+	var errs []error
+	if s.DB != old.DB {
+		errs = append(errs, m.DB.DropDB(ctx, s.DB), m.DB.DropUser(ctx, mariadb.User{Name: s.DB, Host: "localhost"}))
+	}
+	if s.PG != old.PG {
+		errs = append(errs, m.PG.DropForSite(ctx, s.PG))
+	}
+	if s.Redis != old.Redis {
+		errs = append(errs, m.Redis.DropForSite(ctx, s.Redis))
+	}
+	return errors.Join(errs...)
+}
+
 // Attach gives an existing site a database or a Redis user: the lines go
 // to the end of its .env (written as the site user), and the app restarts.
 func (m *Manager) Attach(ctx context.Context, s Site, kind string) (Site, error) {
@@ -932,18 +1063,18 @@ func (m *Manager) Attach(ctx context.Context, s Site, kind string) (Site, error)
 	if !s.Managed {
 		return s, errors.New("tuimgmt didn't make this site")
 	}
+	old := s
 	env, err := m.makeService(ctx, &s, kind)
 	if err != nil {
 		return s, err
 	}
-	m.log("$ as %s: append to %s", s.User, s.EnvFile())
-	if _, err := sys.AsUser(ctx, m.R, s.User, "\n"+env, `umask 077; cat >> "$1"`, s.EnvFile()); err != nil {
-		return s, err
+	if err := m.putEnv(ctx, s, env); err != nil {
+		return old, errors.Join(err, m.dropServices(ctx, old, s))
 	}
 	if err := m.rewrite(ctx, s); err != nil {
 		return s, err
 	}
-	if p, ok := m.Sup.Get(s.ProgramName()); ok {
+	if p, ok := m.Sup.Get(s.ProgramName()); ok && p.Site == s.Domain {
 		st, _ := m.Sup.Status(ctx)
 		if ps := st[p.Name]; len(ps) > 0 && ps[0].State == "RUNNING" {
 			return s, m.Sup.Control(ctx, "restart", p.Name)
@@ -992,6 +1123,9 @@ func (m *Manager) Edit(ctx context.Context, old, s Site, skipDNS bool) error {
 		}
 	}
 	if s.Type == Proxy && s.Port != old.Port {
+		if u := m.portUser(s.Port, s.Domain); u != "" {
+			return fmt.Errorf("port %d is used by %s already", s.Port, u)
+		}
 		used, _ := sys.ListeningTCP(ctx, m.R)
 		for _, l := range used {
 			if l.Port == s.Port {
@@ -1017,16 +1151,26 @@ func (m *Manager) Edit(ctx context.Context, old, s Site, skipDNS bool) error {
 		return err
 	}
 	if s.Type == Proxy && s.Port != old.Port && m.Sup != nil {
-		if p, ok := m.Sup.Get(s.ProgramName()); ok && p.Managed {
+		if p, ok := m.Sup.Get(s.ProgramName()); ok && p.Managed && p.Site == s.Domain {
 			p.Port = s.Port
 			if _, err := m.Sup.Apply(ctx, p); err != nil {
 				return err
 			}
 			if st, err := m.Sup.Status(ctx); err == nil {
 				if x := st[p.Name]; len(x) > 0 && x[0].State == "RUNNING" {
-					return m.Sup.Control(ctx, "restart", p.Name)
+					if err := m.Sup.Control(ctx, "restart", p.Name); err != nil {
+						return err
+					}
 				}
 			}
+		}
+	}
+	// A name that was removed must leave the certificate too: once its DNS
+	// points elsewhere, the renewal would fail for all names.
+	gone := slices.ContainsFunc(old.Names(), func(n string) bool { return !slices.Contains(s.Names(), n) })
+	if s.HTTPS && gone && !newNames && m.Certs != nil {
+		if err := m.Certs.Request(ctx, s.Domain, s.Names()); err != nil {
+			return fmt.Errorf("the site is changed, but its certificate still has the removed names; renew it (HTTPS) before it expires: %w", err)
 		}
 	}
 	return nil
@@ -1085,6 +1229,111 @@ func (m *Manager) RewriteAll(ctx context.Context) (int, error) {
 	return n, m.testAndReload(ctx, tx)
 }
 
+// Repair brings the sites of older versions up to date: sites that share a
+// program name get their own, the vhosts are written with the current
+// template, and grants that also match other databases are narrowed. On an
+// up-to-date server it changes nothing.
+func (m *Manager) Repair(ctx context.Context) (int, error) {
+	n, err := m.separatePrograms(ctx)
+	if err != nil {
+		return n, err
+	}
+	k, err := m.RewriteAll(ctx)
+	if n += k; err != nil {
+		return n, err
+	}
+	if m.DB != nil {
+		gs, err := m.DB.FixGrants(ctx)
+		for _, g := range gs {
+			m.log("%s@%s: access narrowed to the database %s", g.User, g.Host, g.DB)
+		}
+		if n += len(gs); err != nil {
+			return n, fmt.Errorf("database grants: %w", err)
+		}
+	}
+	m.watchLogs(ctx)
+	return n, nil
+}
+
+// separatePrograms finds sites with the same program name. The one whose
+// app or pool is there keeps it; the others get a new one.
+func (m *Manager) separatePrograms(ctx context.Context) (int, error) {
+	ss, err := m.List()
+	if err != nil {
+		return 0, err
+	}
+	groups := map[string][]Site{}
+	var order []string
+	for _, s := range ss {
+		if s.Managed && (s.Type == Proxy || s.Type == PHP) {
+			k := string(s.Type) + " " + s.ProgramName()
+			if groups[k] == nil {
+				order = append(order, k)
+			}
+			groups[k] = append(groups[k], s)
+		}
+	}
+	n := 0
+	for _, k := range order {
+		g := groups[k]
+		keep := max(0, slices.IndexFunc(g, m.ownsProgram))
+		for i, s := range g {
+			if i == keep {
+				continue
+			}
+			if err := m.moveProgram(ctx, s); err != nil {
+				return n, fmt.Errorf("%s: %w", s.Domain, err)
+			}
+			n++
+		}
+	}
+	return n, nil
+}
+
+// ownsProgram: the PHP pool or Supervisor program of that name is s's own.
+func (m *Manager) ownsProgram(s Site) bool {
+	if s.Type == PHP {
+		b, err := m.F.ReadFile(m.poolPath(s))
+		return err == nil && strings.Contains(string(b), "= "+s.Dir()+"/:")
+	}
+	p, ok := m.Sup.Get(s.ProgramName())
+	return ok && p.Site == s.Domain
+}
+
+// moveProgram gives a site whose program name is another site's its own.
+func (m *Manager) moveProgram(ctx context.Context, old Site) error {
+	s, err := m.WithProgram(old)
+	if err != nil {
+		return err
+	}
+	m.log("%s shares the name %s with another site; it gets %s", s.Domain, old.ProgramName(), s.ProgramName())
+	switch s.Type {
+	case PHP:
+		if m.ownsProgram(old) { // under another PHP version, but the same socket
+			if _, err := m.F.Remove(m.poolPath(old)); err != nil {
+				return err
+			}
+		}
+		if err := m.writePool(ctx, s); err != nil {
+			return err
+		}
+	case Proxy:
+		// The other site's app overwrote this one's settings: start again
+		// from what is in the app folder.
+		p := s.Program("", "")
+		if !m.F.Exists(p.Binary) && m.F.Exists(s.AppDir()+"/server.js") {
+			p = s.NodeProgram("", "")
+		}
+		if !m.F.Exists(p.Needs()) {
+			m.log("warning: the app of %s isn't known any more; deploy it again: tuimgmt app deploy %s <binary>", s.Domain, p.Name)
+		}
+		if _, err := m.Sup.Apply(ctx, p); err != nil {
+			return err
+		}
+	}
+	return m.rewrite(ctx, s)
+}
+
 // EnableHTTPS gets a certificate for all names of the site and switches it
 // to HTTPS; HTTP then redirects. Also used to extend the certificate after
 // the names changed.
@@ -1125,23 +1374,45 @@ func (m *Manager) DisableHTTPS(ctx context.Context, s Site, deleteCert bool) err
 	return nil
 }
 
-func (m *Manager) starterFiles(ctx context.Context, s Site, env string) error {
-	write := func(p, content string, mode string) error {
-		m.log("$ as %s: write %s (mode %s) unless it exists", s.User, p, mode)
-		_, err := sys.AsUser(ctx, m.R, s.User, content,
-			`if [ -e "$1" ] || [ -L "$1" ]; then exit 0; fi; umask 077; cat > "$1"; chmod "$2" -- "$1"`, p, mode)
-		return err
+// writeNew writes a file as the site user unless it exists.
+func (m *Manager) writeNew(ctx context.Context, s Site, p, content, mode string) error {
+	m.log("$ as %s: write %s (mode %s) unless it exists", s.User, p, mode)
+	_, err := sys.AsUser(ctx, m.R, s.User, content,
+		`if [ -e "$1" ] || [ -L "$1" ]; then exit 0; fi; umask 077; cat > "$1"; chmod "$2" -- "$1"`, p, mode)
+	return err
+}
+
+// putEnv puts the KEY=value lines of env at the end of the site's .env,
+// which it makes if there is none. The folder may be from an earlier site:
+// what is in its .env stays, older lines of the same keys as comments.
+func (m *Manager) putEnv(ctx context.Context, s Site, env string) error {
+	if env != "" {
+		var keys []string
+		for l := range strings.Lines(env) {
+			k, _, _ := strings.Cut(l, "=")
+			keys = append(keys, k)
+		}
+		m.log("$ as %s: put %s into %s if it exists", s.User, strings.Join(keys, ", "), s.EnvFile())
+		if _, err := sys.AsUser(ctx, m.R, s.User, env, `set -e; if [ -L "$1" ]; then echo "$1 is a symlink; refused" >&2; exit 1; fi; `+
+			`[ -e "$1" ] || exit 0; umask 077; t=$(mktemp "$1.XXXXXX"); sed -E "s/^[[:space:]]*(export[[:space:]]+)?($2)[[:space:]]*=/# &/; \$a\\" "$1" > "$t"; cat >> "$t"; mv -f -- "$t" "$1"`,
+			s.EnvFile(), strings.Join(keys, "|")); err != nil {
+			return err
+		}
 	}
+	return m.writeNew(ctx, s, s.EnvFile(), "# Environment of the app, KEY=value per line.\n# PORT is set by tuimgmt.\n"+env, "600")
+}
+
+func (m *Manager) starterFiles(ctx context.Context, s Site, env string) error {
 	if s.Type == Proxy || env != "" {
-		if err := write(s.EnvFile(), "# Environment of the app, KEY=value per line.\n# PORT is set by tuimgmt.\n"+env, "600"); err != nil {
+		if err := m.putEnv(ctx, s, env); err != nil {
 			return err
 		}
 	}
 	switch s.Type {
 	case Static:
-		return write(s.Public()+"/index.html", "<!doctype html><title>"+s.Domain+"</title><h1>"+s.Domain+"</h1>\n", "640")
+		return m.writeNew(ctx, s, s.Public()+"/index.html", "<!doctype html><title>"+s.Domain+"</title><h1>"+s.Domain+"</h1>\n", "640")
 	case PHP:
-		return write(s.Public()+"/index.php", "<?php\necho 'Hello from ' . htmlspecialchars($_SERVER['HTTP_HOST']);\n", "640")
+		return m.writeNew(ctx, s, s.Public()+"/index.php", "<?php\necho 'Hello from ' . htmlspecialchars($_SERVER['HTTP_HOST']);\n", "640")
 	}
 	return nil
 }
@@ -1271,7 +1542,7 @@ func (m *Manager) Delete(ctx context.Context, s Site, o DeleteOptions) error {
 			}
 		}
 	}
-	if p, ok := m.Sup.Get(s.ProgramName()); ok {
+	if p, ok := m.Sup.Get(s.ProgramName()); ok && p.Site == s.Domain {
 		if err := m.Sup.Remove(ctx, p); err != nil {
 			return err
 		}
@@ -1312,7 +1583,7 @@ func (m *Manager) Delete(ctx context.Context, s Site, o DeleteOptions) error {
 			return fmt.Errorf("scheduled tasks: %w", err)
 		}
 	}
-	if s.Type == PHP {
+	if s.Type == PHP && m.ownsProgram(s) {
 		if ch, err := m.F.Remove(m.poolPath(s)); err != nil {
 			return err
 		} else if ch {

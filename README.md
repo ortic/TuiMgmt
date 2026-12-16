@@ -46,7 +46,9 @@ Or the Debian package of a release (puts it into `/usr/bin`; update it the same 
 sudo apt install ./tuimgmt_1.0.0_amd64.deb
 ```
 
-Installed with `install.sh` or by hand, it updates itself: `sudo tuimgmt update` downloads the newest release (or `--version v1.2.0`), checks its SHA-256 sum and that it runs, then replaces the binary. `--check` only tells you whether there is a newer one. A binary that came from the `.deb` isn't replaced; update the package instead.
+Installed with `install.sh` or by hand, it updates itself: `sudo tuimgmt update` downloads the newest release (or `--version v1.2.0`), checks its SHA-256 sum, its signature (once releases are signed, see Releases) and that it runs, then replaces the binary. `--check` only tells you whether there is a newer one. A binary that came from the `.deb` isn't replaced; update the package instead.
+
+After an update, run `sudo tuimgmt repair` (`--dry-run` shows what it would do). It brings what older versions wrote up to date: nginx configuration, sites that share a program name, database grants that match too much. Running it again changes nothing. `tuimgmt setup` does the same.
 
 Or a build of your own:
 
@@ -73,11 +75,20 @@ Host myserver-admin
     RemoteCommand sudo tuimgmt
 ```
 
-Log in as your own user with sudo, not as root: tuimgmt knows you from `SUDO_USER` and won't let you lock yourself out (your SSH port in the firewall, your account, sudo and last SSH key). Only one session runs at a time. Every change is written to `/var/log/tuimgmt.log` with who made it and from which address.
+Log in as your own user with sudo, not as root: tuimgmt knows you from `SUDO_USER` and won't let you lock yourself out (your SSH port in the firewall, your account, sudo and last SSH key). Only one TUI runs at a time, and changes wait for each other: a command like `tuimgmt site add` waits up to two minutes while another one, or the TUI, changes something. Quitting the TUI while a change runs needs a second `q`. Every change is written to `/var/log/tuimgmt.log` with who made it and from which address.
 
 ## Releases
 
 `VERSION=v1.0.0 make release` puts the binaries, the `.deb` packages (`scripts/mkdeb.sh`, needs `dpkg-deb`), `install.sh` and `SHA256SUMS` in `dist/`. `test/itest-dist.sh 12|13` tests the package and `tuimgmt update` against them. Pushing a tag `v*` to GitHub makes the release workflow (`.github/workflows/release.yml`) build them and publish a GitHub release. `make check` runs staticcheck and govulncheck on top of `make lint`.
+
+Releases can be signed, so that a changed file on GitHub isn't installed by `tuimgmt update`. To turn it on, once:
+
+```
+go run ./cmd/relsign keygen ~/tuimgmt-release.key     # prints the public key: add it to internal/selfupdate/release.pub
+gh secret set TUIMGMT_SIGN_KEY < ~/tuimgmt-release.key   # the release workflow signs with it
+```
+
+Keep the private key offline too, not in the repository. Without the secret, the workflow then fails instead of publishing an unsigned release. A tuimgmt built with the key only accepts signed releases (so `--version` can't go back to one from before). `install.sh` checks only the checksum.
 
 ## First start
 
@@ -325,6 +336,7 @@ make build-all && test/itest.sh 13 --php && test/itest-sites.sh 13 && test/itest
 test/itest-interrupt.sh 13       # setup killed in the middle of apt, then run again
 test/itest-security.sh 13        # a site user's symlink attacks etc. (after itest.sh)
 test/itest-edit.sh 13            # change names, www redirect, port (with Pebble)
+test/itest-upgrade.sh 13         # upgrade from 4f2ba00 with `tuimgmt repair`: program names, grants, symlinks, locks, backups (after itest.sh --php)
 test/itest-acme.sh 13            # upgrade from an older build: challenges move to /var/www/acme
 test/itest-backup.sh 13          # backups, restore, schedule, rsync copy (after itest.sh)
 test/itest-restic.sh 13          # restic: local and sftp repository, fetch + restore (after itest.sh)

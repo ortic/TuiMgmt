@@ -2,6 +2,7 @@ package sys
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -9,36 +10,40 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // Paths are the files tuimgmt keeps its own state in.
 type Paths struct {
-	ConfigDir string // /etc/tuimgmt
-	StateFile string // /etc/tuimgmt/state.json; missing until the bootstrap ran
-	LockFile  string // /run/tuimgmt.lock
-	AuditLog  string // /var/log/tuimgmt.log
-	BackupDir string // /var/backups/tuimgmt
+	ConfigDir  string // /etc/tuimgmt
+	StateFile  string // /etc/tuimgmt/state.json; missing until the bootstrap ran
+	LockFile   string // /run/tuimgmt.lock: one TUI (or setup) at a time
+	ChangeLock string // /run/tuimgmt-change.lock: held while something is changed, TUI or CLI
+	AuditLog   string // /var/log/tuimgmt.log
+	BackupDir  string // /var/backups/tuimgmt
 }
 
 // DefaultPaths are the paths on a real server.
 func DefaultPaths() Paths {
 	return Paths{
-		ConfigDir: "/etc/tuimgmt",
-		StateFile: "/etc/tuimgmt/state.json",
-		LockFile:  "/run/tuimgmt.lock",
-		AuditLog:  "/var/log/tuimgmt.log",
-		BackupDir: "/var/backups/tuimgmt",
+		ConfigDir:  "/etc/tuimgmt",
+		StateFile:  "/etc/tuimgmt/state.json",
+		LockFile:   "/run/tuimgmt.lock",
+		ChangeLock: "/run/tuimgmt-change.lock",
+		AuditLog:   "/var/log/tuimgmt.log",
+		BackupDir:  "/var/backups/tuimgmt",
 	}
 }
 
 // PathsUnder puts all paths below dir; for development and tests.
 func PathsUnder(dir string) Paths {
 	return Paths{
-		ConfigDir: filepath.Join(dir, "etc"),
-		StateFile: filepath.Join(dir, "etc", "state.json"),
-		LockFile:  filepath.Join(dir, "tuimgmt.lock"),
-		AuditLog:  filepath.Join(dir, "tuimgmt.log"),
-		BackupDir: filepath.Join(dir, "backups"),
+		ConfigDir:  filepath.Join(dir, "etc"),
+		StateFile:  filepath.Join(dir, "etc", "state.json"),
+		LockFile:   filepath.Join(dir, "tuimgmt.lock"),
+		ChangeLock: filepath.Join(dir, "tuimgmt-change.lock"),
+		AuditLog:   filepath.Join(dir, "tuimgmt.log"),
+		BackupDir:  filepath.Join(dir, "backups"),
 	}
 }
 
@@ -107,8 +112,48 @@ func ReadOSRelease() (OSRelease, error) {
 	return OSRelease{}, errors.New("cannot read /etc/os-release")
 }
 
+// lockedErr adds ErrLocked to a message without changing its text.
+type lockedErr struct{}
+
+func (lockedErr) Error() string        { return "" }
+func (lockedErr) Is(target error) bool { return target == ErrLocked }
+
 // Lock makes sure only one tuimgmt session changes the server at a time.
 type Lock struct{ f *os.File }
+
+// ErrLocked: another process holds the lock.
+var ErrLocked = errors.New("locked")
+
+// ChangeWait is how long a change waits for another one to end.
+var ChangeWait = 2 * time.Minute
+
+// LockChanges waits (at most ChangeWait) until no other tuimgmt changes the
+// server, so that a TUI and the CLI never write the same files at once.
+// waiting, if set, is called once when it has to wait. An empty path locks
+// nothing (tests).
+func LockChanges(ctx context.Context, path string, waiting func(string)) (*Lock, error) {
+	if path == "" {
+		return nil, nil
+	}
+	deadline := time.Now().Add(ChangeWait)
+	for first := true; ; first = false {
+		l, err := AcquireLock(path)
+		if err == nil || !errors.Is(err, ErrLocked) {
+			return l, err
+		}
+		if first && waiting != nil {
+			waiting("waiting for another change: " + err.Error())
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("another change is still going on; try again later: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
 
 // AcquireLock takes the lock file or says which process holds it.
 func AcquireLock(path string) (*Lock, error) {
@@ -123,7 +168,7 @@ func AcquireLock(path string) (*Lock, error) {
 		b, _ := os.ReadFile(path)
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("another tuimgmt session is running (pid %s)", strings.TrimSpace(string(b)))
+			return nil, fmt.Errorf("another tuimgmt session is running (pid %s)%w", strings.TrimSpace(string(b)), lockedErr{})
 		}
 		return nil, err
 	}

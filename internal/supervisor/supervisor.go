@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -95,13 +96,31 @@ func (p Program) Validate() error {
 	return nil
 }
 
-// escape makes a value safe for supervisord's config (Python % expansion).
-func escape(s string) string { return strings.ReplaceAll(s, "%", "%%") }
+var inlineComment = regexp.MustCompile(`([ \t])([;#])`)
 
-func envValue(v string) string {
-	v = strings.ReplaceAll(v, `\`, `\\`)
-	v = strings.ReplaceAll(v, `"`, `\"`)
-	return `"` + escape(v) + `"`
+// escape makes a value safe for supervisord's config: % is Python's
+// expansion, and a ; or # after a space would start a comment, even within
+// quotes. An expansion to nothing in between prevents that.
+func escape(s string) string {
+	return inlineComment.ReplaceAllString(strings.ReplaceAll(s, "%", "%%"), "$1%(program_name).0s$2")
+}
+
+// envValue quotes a value for environment=. Supervisor knows no escapes
+// there: it reads up to the next quote of the same kind, keeps backslashes
+// as they are and strips all quotes at both ends. The few values that can't
+// be written that way are refused instead of reaching the app changed.
+func envValue(v string) (string, error) {
+	if strings.Trim(v, `'"`) != v {
+		return "", errors.New("a value that itself starts or ends with a quote can't be passed on by Supervisor")
+	}
+	q := `"`
+	if strings.Contains(v, q) {
+		q = "'"
+		if strings.Contains(v, q) {
+			return "", errors.New("a value with both ' and \" can't be passed on by Supervisor")
+		}
+	}
+	return q + escape(v) + q, nil
 }
 
 // Render builds the .conf file. env is the program's environment;
@@ -145,7 +164,11 @@ stopsignal=TERM
 			if err := validate.OneLine(kv[1]); err != nil {
 				return nil, fmt.Errorf("%s: %w", kv[0], err)
 			}
-			parts = append(parts, kv[0]+"="+envValue(kv[1]))
+			v, err := envValue(kv[1])
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", kv[0], err)
+			}
+			parts = append(parts, kv[0]+"="+v)
 		}
 		b.WriteString("environment=" + strings.Join(parts, ",") + "\n")
 	}
@@ -492,8 +515,9 @@ func (m *Manager) deploy(ctx context.Context, p Program, src string, data []byte
 		from, stdin = "stdin", string(data)
 	case src == newPath:
 		from = "same"
-		// Uploaded as root perhaps; -h: never follows a symlink.
-		if _, err := m.exec(ctx, "chown", "-h", p.User+":"+p.User, newPath); err != nil {
+		// Uploaded as root perhaps.
+		m.log("make %s the owner of %s", p.User, newPath)
+		if err := m.F.GiveToUser(newPath, p.User); err != nil {
 			return err
 		}
 	case !strings.HasPrefix(src, "/home/"):

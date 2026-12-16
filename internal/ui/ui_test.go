@@ -15,6 +15,7 @@ func testModel(t *testing.T, w, h int) Model {
 	t.Helper()
 	m := New(Deps{
 		Runner:  &sys.FakeRunner{},
+		Files:   sys.NewRealFiles(t.TempDir(), ""),
 		OS:      sys.OSRelease{ID: "debian", VersionID: "13", PrettyName: "Debian GNU/Linux 13 (trixie)"},
 		Version: "test",
 		DryRun:  true,

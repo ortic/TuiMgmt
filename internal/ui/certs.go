@@ -155,7 +155,7 @@ func (c *certsScreen) key(msg tea.KeyMsg) tea.Cmd {
 	case "up", "k":
 		c.cursor = max(0, c.cursor-1)
 	case "down", "j":
-		c.cursor = min(len(c.list)-1, c.cursor+1)
+		c.cursor = max(0, min(len(c.list)-1, c.cursor+1))
 	case "r":
 		return c.load()
 	case "n":

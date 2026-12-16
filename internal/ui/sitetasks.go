@@ -103,7 +103,7 @@ func (s *sitesScreen) tasksKey(k string) tea.Cmd {
 	case "up", "k":
 		tk.cursor, tk.log = max(0, tk.cursor-1), ""
 	case "down", "j":
-		tk.cursor, tk.log = min(len(tk.list)-1, tk.cursor+1), ""
+		tk.cursor, tk.log = max(0, min(len(tk.list)-1, tk.cursor+1)), ""
 	case "r":
 		s.reloadTasks()
 	case "n":

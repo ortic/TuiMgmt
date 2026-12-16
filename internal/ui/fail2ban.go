@@ -140,7 +140,7 @@ func (s *fail2banScreen) key(msg tea.KeyMsg) tea.Cmd {
 		case "up", "k":
 			s.ipCursor = max(0, s.ipCursor-1)
 		case "down", "j":
-			s.ipCursor = min(len(j.Banned)-1, s.ipCursor+1)
+			s.ipCursor = max(0, min(len(j.Banned)-1, s.ipCursor+1))
 		case "u":
 			if s.ipCursor < len(j.Banned) {
 				ip := j.Banned[s.ipCursor]
@@ -157,7 +157,7 @@ func (s *fail2banScreen) key(msg tea.KeyMsg) tea.Cmd {
 	case "up", "k":
 		s.cursor = max(0, s.cursor-1)
 	case "down", "j":
-		s.cursor = min(len(s.jails)-1, s.cursor+1)
+		s.cursor = max(0, min(len(s.jails)-1, s.cursor+1))
 	case "enter":
 		if _, ok := s.jail(); ok {
 			s.inJail, s.ipCursor, s.ipOffset = true, 0, 0

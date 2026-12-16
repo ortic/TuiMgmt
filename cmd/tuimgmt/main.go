@@ -52,6 +52,7 @@ const overview = `tuimgmt manages this Debian server: start it without arguments
   alerts     webhook alerts when services, apps, disk, certificates, backups or tasks fail
   settings   email, app ports, automatic updates, upgrade, PostgreSQL, Redis
   update     update tuimgmt itself
+  repair     bring what an older tuimgmt wrote up to date
 
 "tuimgmt <command>" without arguments shows its usage. Flags of the TUI:
 `
@@ -65,13 +66,20 @@ func run() error {
 		return nil
 	}
 	if len(os.Args) > 1 {
-		sub := map[string]func([]string) error{"setup": runSetup, "site": runSite, "app": runApp, "cert": runCert, "fw": runFW, "ban": runBan, "db": runDB, "user": runUser, "sftp": runSFTP, "php": runPHP, "settings": runSettings, "update": runUpdate, "backup": runBackup, "alerts": runAlerts, "task": runTask}[os.Args[1]]
+		sub := map[string]func([]string) error{"setup": runSetup, "site": runSite, "app": runApp, "cert": runCert, "fw": runFW, "ban": runBan, "db": runDB, "user": runUser, "sftp": runSFTP, "php": runPHP, "settings": runSettings, "update": runUpdate, "backup": runBackup, "alerts": runAlerts, "task": runTask, "repair": runRepair}[os.Args[1]]
 		if sub != nil {
-			if len(os.Args) == 2 && os.Args[1] != "setup" && os.Args[1] != "update" {
+			if len(os.Args) == 2 && !slices.Contains([]string{"setup", "update", "repair"}, os.Args[1]) {
 				return sub(nil) // its usage
 			}
 			if !sys.IsRoot() && !slices.Contains(os.Args, "--dry-run") && !slices.Contains(os.Args, "list") {
 				return fmt.Errorf("must run as root: sudo tuimgmt %s", os.Args[1])
+			}
+			if changes(os.Args[1], os.Args[2:]) {
+				unlock, err := lockChanges()
+				if err != nil {
+					return err
+				}
+				defer unlock()
 			}
 			return sub(os.Args[2:])
 		}

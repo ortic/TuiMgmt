@@ -36,6 +36,7 @@ func (u User) String() string { return u.Name + "@" + u.Host }
 type Grant struct {
 	User, Host, DB string
 	Access         string // all, read
+	Raw            string // DB as MariaDB stores it: a pattern, _ escaped as \_
 }
 
 // Queries the screens read with (exported for tests).
@@ -78,6 +79,10 @@ func ValidHost(s string) error {
 func str(s string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'"
 }
+
+// pattern is a database name for GRANT and REVOKE, where an unescaped _
+// stands for any character: my_shop would also give access to my1shop.
+func pattern(db string) string { return strings.ReplaceAll(db, "_", `\_`) }
 
 func account(u User) string { return str(u.Name) + "@" + str(u.Host) }
 
@@ -207,7 +212,8 @@ func (m *Manager) Grants(ctx context.Context) ([]Grant, error) {
 	var out []Grant
 	for _, r := range rows {
 		if len(r) >= 4 {
-			out = append(out, Grant{User: r[0], Host: r[1], DB: strings.ReplaceAll(r[2], `\_`, "_"), Access: r[3]})
+			raw := strings.ReplaceAll(r[2], `\\`, `\`) // --batch doubles backslashes
+			out = append(out, Grant{User: r[0], Host: r[1], DB: strings.ReplaceAll(raw, `\_`, "_"), Access: r[3], Raw: raw})
 		}
 	}
 	return out, err
@@ -271,14 +277,57 @@ func (m *Manager) Grant(ctx context.Context, u User, db, access string) error {
 	if privs == "" {
 		return errors.New("access: all or read")
 	}
-	var stmts []string
-	if gs, err := m.Grants(ctx); err == nil && slices.ContainsFunc(gs, func(g Grant) bool {
-		return g.User == u.Name && g.Host == u.Host && g.DB == db
-	}) {
-		stmts = append(stmts, "REVOKE ALL PRIVILEGES ON `"+db+"`.* FROM "+account(u))
+	gs, err := m.Grants(ctx)
+	if err != nil {
+		return err
 	}
-	stmts = append(stmts, "GRANT "+privs+" ON `"+db+"`.* TO "+account(u))
+	stmts := append(revokes(gs, u, db), "GRANT "+privs+" ON `"+pattern(db)+"`.* TO "+account(u))
 	return m.exec(ctx, stmts...)
+}
+
+// revokes takes away what u has on db, however the grant was written
+// (older versions of tuimgmt didn't escape the _).
+func revokes(gs []Grant, u User, db string) []string {
+	var out []string
+	for _, g := range gs {
+		if g.User == u.Name && g.Host == u.Host && g.DB == db && !strings.Contains(g.Raw, "`") {
+			out = append(out, "REVOKE ALL PRIVILEGES ON `"+g.Raw+"`.* FROM "+account(u))
+		}
+	}
+	return out
+}
+
+// FixGrants narrows grants whose unescaped _ also matches other databases
+// to the database they are named after. The privileges stay as they are. It
+// returns what it changed.
+func (m *Manager) FixGrants(ctx context.Context) ([]Grant, error) {
+	dbs, err := m.Databases(ctx)
+	if err != nil {
+		return nil, err
+	}
+	gs, err := m.Grants(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var fixed []Grant
+	var stmts []string
+	for _, g := range gs {
+		if !strings.Contains(g.Raw, "_") || g.Raw != g.DB || !nameRe.MatchString(g.DB) ||
+			!slices.ContainsFunc(dbs, func(d DB) bool { return d.Name == g.DB }) {
+			continue
+		}
+		where := " WHERE Db = " + str(g.Raw) + " AND User = " + str(g.User) + " AND Host = " + str(g.Host)
+		if slices.ContainsFunc(gs, func(x Grant) bool { return x.User == g.User && x.Host == g.Host && x.Raw == pattern(g.DB) }) {
+			stmts = append(stmts, "DELETE FROM mysql.db"+where) // the right one is there too
+		} else {
+			stmts = append(stmts, "UPDATE mysql.db SET Db = "+str(pattern(g.DB))+where)
+		}
+		fixed = append(fixed, g)
+	}
+	if len(stmts) == 0 {
+		return nil, nil
+	}
+	return fixed, m.exec(ctx, append(stmts, "FLUSH PRIVILEGES")...)
 }
 
 // Revoke takes all rights on db away from u.
@@ -289,7 +338,15 @@ func (m *Manager) Revoke(ctx context.Context, u User, db string) error {
 	if err := ValidName("database", db); err != nil {
 		return err
 	}
-	return m.exec(ctx, "REVOKE ALL PRIVILEGES ON `"+db+"`.* FROM "+account(u))
+	gs, err := m.Grants(ctx)
+	if err != nil {
+		return err
+	}
+	stmts := revokes(gs, u, db)
+	if len(stmts) == 0 {
+		return fmt.Errorf("%s has no access to %s", u, db)
+	}
+	return m.exec(ctx, stmts...)
 }
 
 // SetupForSite makes a database and a user of the same name with all
@@ -308,7 +365,7 @@ func (m *Manager) SetupForSite(ctx context.Context, name string) (string, error)
 		return "", err
 	}
 	if err := m.CreateUser(ctx, u, pw); err != nil {
-		return "", err
+		return "", errors.Join(err, m.DropDB(ctx, name)) // empty, made just now
 	}
 	return pw, m.Grant(ctx, u, name, "all")
 }

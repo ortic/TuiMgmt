@@ -123,7 +123,7 @@ func (f *firewallScreen) key(msg tea.KeyMsg) tea.Cmd {
 	case "up", "k":
 		f.cursor = max(0, f.cursor-1)
 	case "down", "j":
-		f.cursor = min(len(f.st.Rules)-1, f.cursor+1)
+		f.cursor = max(0, min(len(f.st.Rules)-1, f.cursor+1))
 	case "r":
 		return f.load()
 	case "n":

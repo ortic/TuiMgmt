@@ -10,7 +10,7 @@ x() { docker exec "$NAME" "$@"; }
 t() { docker exec "$NAME" sh -c 'echo "exec docker-default" > /proc/self/attr/apparmor/exec 2>/dev/null || true; exec tuimgmt "$@"' sh "$@"; }
 fail() { echo "FAIL: $*"; t task list 2>/dev/null || true; exit 1; }
 S=/home/tk/htdocs/tk.test
-U=/etc/systemd/system/tuimgmt-task-tk-test
+U=/etc/systemd/system/tuimgmt-task-tk.test
 
 t site rm --files --user tk.test >/dev/null 2>&1 || true
 t site add --domain tk.test --no-app >/dev/null
@@ -20,7 +20,7 @@ echo "=== a task runs as the site user, in its folder, with .env"
 t task add tk.test hello --schedule 'every tuesday' --command 'true' 2>/dev/null && fail "bad schedule accepted"
 t task add tk.test 'a b' --schedule hourly --command 'true' 2>/dev/null && fail "bad name accepted"
 t task add tk.test hello --schedule minutely --command 'echo "$GREETING from $(id -un) in $(pwd) 100%" >> out.txt'
-x systemctl is-enabled tuimgmt-task-tk-test--hello.timer >/dev/null || fail "timer not enabled"
+x systemctl is-enabled tuimgmt-task-tk.test--hello.timer >/dev/null || fail "timer not enabled"
 t task run tk.test hello >/dev/null
 sleep 2
 x grep -qx "hi from tk in $S 100%" "$S/out.txt" || fail "output: $(x cat $S/out.txt 2>&1)"
@@ -53,7 +53,7 @@ t task add tk.test hello --schedule hourly --command 'true' >/dev/null
 [ "$(t task list tk.test | grep -c '^tk.test  *hello ')" = 1 ] || fail "changed task twice"
 t task list tk.test | grep -q 'hello .*hourly' || fail "schedule not changed"
 t task disable tk.test hello >/dev/null
-x systemctl is-enabled tuimgmt-task-tk-test--hello.timer >/dev/null 2>&1 && fail "still enabled"
+x systemctl is-enabled tuimgmt-task-tk.test--hello.timer >/dev/null 2>&1 && fail "still enabled"
 t site rm --files --user tk.test >/dev/null
 x sh -c "ls $U--* 2>/dev/null" && fail "units left after the site was deleted"
 t alerts status | grep -q 'task broken' && fail "alert of a deleted task"

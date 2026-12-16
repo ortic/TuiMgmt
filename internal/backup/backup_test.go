@@ -45,8 +45,8 @@ func TestRunListPrune(t *testing.T) {
 	}
 	calls := strings.Join(r.Calls(), "\n")
 	for _, want := range []string{
-		`runuser -u "$1" -- tar -C "$2" -czf - --one-file-system -- "$3" > "$4"`,
-		"backup shop /home/shop/htdocs shop.ch /var/backups/tuimgmt/sites/shop.ch/20261216-033000/files.tar.gz",
+		"mv -T -- /var/backups/tuimgmt/sites/shop.ch/20261216-033000.partial /var/backups/tuimgmt/sites/shop.ch/20261216-033000",
+		"backup shop /home/shop/htdocs shop.ch /var/backups/tuimgmt/sites/shop.ch/20261216-033000.partial/files.tar.gz",
 		"mariadb-dump --single-transaction",
 		"rm -rf -- /var/backups/tuimgmt/sites/shop.ch/20261210-033000",
 	} {
@@ -71,8 +71,8 @@ func TestRunListPrune(t *testing.T) {
 		t.Error("bad name accepted")
 	}
 	// a failing tar leaves no half backup
-	r.On(sys.CommandLine("sh", "-c", `umask 077; rc=0; runuser -u "$1" -- tar -C "$2" -czf - --one-file-system -- "$3" > "$4" || rc=$?; [ "$rc" -le 1 ]`,
-		"backup", "shop", "/home/shop/htdocs", "shop.ch", "/var/backups/tuimgmt/sites/shop.ch/20261216-033000/files.tar.gz"), sys.Result{ExitCode: 1})
+	r.On(sys.CommandLine("sh", "-c", tarScript,
+		"backup", "shop", "/home/shop/htdocs", "shop.ch", "/var/backups/tuimgmt/sites/shop.ch/20261216-033000.partial/files.tar.gz"), sys.Result{ExitCode: 1})
 	if _, err := m.Run(context.Background(), s, 2); err == nil || !strings.Contains(strings.Join(r.Calls(), "\n"), "rm -rf -- /var/backups/tuimgmt/sites/shop.ch/20261216-033000") {
 		t.Errorf("failed tar: %v", err)
 	}
@@ -109,5 +109,23 @@ func TestRestoreAndSchedule(t *testing.T) {
 	}
 	if err := m.Schedule(context.Background(), false, "", 0); err != nil || m.Scheduled() {
 		t.Errorf("off: %v", err)
+	}
+}
+
+func TestIncompleteBackups(t *testing.T) {
+	m, r, root := fixture(t)
+	m.Now = func() time.Time { return time.Date(2026, 12, 16, 3, 30, 0, 0, time.Local) }
+	mkBackup(root, "shop.ch", "20261210-033000", true)
+	mkBackup(root, "shop.ch", "20261211-033000.partial", false)
+	mkBackup(root, "shop.ch", "20261216-030000.partial", false) // may be running
+	if bs, _ := m.List("shop.ch"); len(bs) != 1 {
+		t.Errorf("a partial backup is listed: %+v", bs)
+	}
+	if err := m.Prune(context.Background(), "shop.ch", 1); err != nil {
+		t.Fatal(err)
+	}
+	calls := strings.Join(r.Calls(), "\n")
+	if !strings.Contains(calls, "20261211-033000.partial") || strings.Contains(calls, "20261216") || strings.Contains(calls, "20261210") {
+		t.Errorf("pruned:\n%s", calls)
 	}
 }

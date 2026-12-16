@@ -19,7 +19,7 @@ func TestRenderAndParse(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := string(b)
-	for _, want := range []string{"[program:shop]", "command=/home/shop/app/server --x=50%%", `environment=PORT="8001",DB="pa\"ss%%"`, "autostart=true", "stderr_logfile=/var/log/supervisor/shop.err.log"} {
+	for _, want := range []string{"[program:shop]", "command=/home/shop/app/server --x=50%%", `environment=PORT="8001",DB='pa"ss%%'`, "autostart=true", "stderr_logfile=/var/log/supervisor/shop.err.log"} {
 		if !strings.Contains(c, want) {
 			t.Errorf("lacks %q:\n%s", want, c)
 		}
@@ -171,5 +171,24 @@ func TestDeployDataAndRollback(t *testing.T) {
 	}
 	if calls := strings.Join(f.Calls(), "\n"); !strings.Contains(calls, `mv -f -- "$2" "$1"`) || !strings.Contains(calls, "supervisorctl restart") {
 		t.Errorf("calls:\n%s", calls)
+	}
+}
+
+func TestEnvValue(t *testing.T) {
+	for in, want := range map[string]string{
+		"a #b":   `"a %(program_name).0s#b"`,
+		"a;b":    `"a;b"`,
+		`a"b`:    `'a"b'`,
+		`c:\d\n`: `"c:\d\n"`,
+		"50%":    `"50%%"`,
+	} {
+		if got, err := envValue(in); err != nil || got != want {
+			t.Errorf("%q: %s %v", in, got, err)
+		}
+	}
+	for _, in := range []string{`"a"`, `a'`, `a'b"c`} {
+		if got, err := envValue(in); err == nil {
+			t.Errorf("%q can't be written, got %s", in, got)
+		}
 	}
 }

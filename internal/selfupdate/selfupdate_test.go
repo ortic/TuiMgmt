@@ -2,7 +2,9 @@ package selfupdate
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
@@ -55,5 +57,46 @@ func TestUpdate(t *testing.T) {
 	}
 	if _, err := BaseURL("1.0; rm"); err == nil {
 		t.Error("bad version accepted")
+	}
+}
+
+func TestSignature(t *testing.T) {
+	newBin := []byte("#!/bin/sh\necho tuimgmt v9.9.9\n")
+	sum := sha256.Sum256(newBin)
+	sums := []byte(hex.EncodeToString(sum[:]) + "  " + FileName() + "\n")
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	_, other, _ := ed25519.GenerateKey(nil)
+	sign := func(k ed25519.PrivateKey) string {
+		return base64.StdEncoding.EncodeToString(ed25519.Sign(k, sums)) + "\n"
+	}
+	sig := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/SHA256SUMS":
+			w.Write(sums)
+		case r.URL.Path == "/SHA256SUMS.sig" && sig != "":
+			w.Write([]byte(sig))
+		case r.URL.Path == "/"+FileName():
+			w.Write(newBin)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	exe := filepath.Join(t.TempDir(), "tuimgmt")
+	os.WriteFile(exe, []byte("old"), 0o755)
+	u := &Updater{Base: srv.URL, Exe: exe, Key: base64.StdEncoding.EncodeToString(pub)}
+	for _, s := range []string{"", "nonsense", sign(other)} {
+		sig = s
+		if _, err := u.Update(context.Background(), false); err == nil {
+			t.Errorf("accepted signature %q", s)
+		}
+		if b, _ := os.ReadFile(exe); string(b) != "old" {
+			t.Fatal("replaced without a good signature")
+		}
+	}
+	sig = sign(priv)
+	if r, err := u.Update(context.Background(), false); err != nil || !r.Updated {
+		t.Fatalf("%+v %v", r, err)
 	}
 }
