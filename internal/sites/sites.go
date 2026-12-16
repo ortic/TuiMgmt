@@ -53,6 +53,7 @@ type Site struct {
 	HTTPS      bool     `json:"https,omitempty"`       // certificate /etc/letsencrypt/live/<domain>
 	HSTS       bool     `json:"hsts,omitempty"`
 	DB         string   `json:"db,omitempty"`        // MariaDB database and user made with the site
+	Canonical  string   `json:"canonical,omitempty"` // the other names redirect here (www ↔ non-www)
 	UploadMB   int      `json:"upload_mb,omitempty"` // largest request body; 0: the server's 64
 	MemoryMB   int      `json:"memory_mb,omitempty"` // php: memory_limit; 0: PHP's default
 
@@ -95,6 +96,19 @@ func (s Site) validLimits() error {
 func (s Site) Validate() error {
 	if err := s.validLimits(); err != nil {
 		return err
+	}
+	if s.Canonical != "" && !slices.Contains(s.Names(), s.Canonical) {
+		return fmt.Errorf("redirect target %s isn't one of the site's names", s.Canonical)
+	}
+	if s.Canonical != "" && len(s.Names()) < 2 {
+		return errors.New("a redirect needs a second name (alias)")
+	}
+	seen := map[string]bool{}
+	for _, n := range s.Names() {
+		if seen[n] {
+			return fmt.Errorf("%s is listed twice", n)
+		}
+		seen[n] = true
 	}
 	for _, d := range s.Names() {
 		if err := validate.Domain(d); err != nil {
@@ -145,7 +159,7 @@ server {
     }
 
     location / {
-        return 301 https://$host$request_uri;
+        return 301 https://{{if .S.Canonical}}{{.S.Canonical}}{{else}}$host{{end}}$request_uri;
     }
 }
 
@@ -163,6 +177,11 @@ server {
 
     ssl_certificate     /etc/letsencrypt/live/{{.S.Domain}}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/{{.S.Domain}}/privkey.pem;
+{{- if .S.Canonical}}
+    if ($host != {{.S.Canonical}}) {
+        return 301 https://{{.S.Canonical}}$request_uri;
+    }
+{{- end}}
 {{- if .S.HSTS}}
     add_header Strict-Transport-Security "max-age=31536000" always;
 {{- end}}
@@ -174,6 +193,20 @@ server {
     access_log /var/log/nginx/{{.S.Domain}}.access.log;
     error_log  /var/log/nginx/{{.S.Domain}}.error.log;
 {{- if not .S.HTTPS}}
+
+{{- if .S.Canonical}}
+    # The other names redirect to {{.S.Canonical}}, except certbot's challenges.
+    set $tm_redirect "";
+    if ($host != {{.S.Canonical}}) {
+        set $tm_redirect 1;
+    }
+    if ($uri ~ "^/\.well-known/acme-challenge/") {
+        set $tm_redirect "";
+    }
+    if ($tm_redirect) {
+        return 301 http://{{.S.Canonical}}$request_uri;
+    }
+{{- end}}
 
     # Let's Encrypt (certbot --webroot)
     location ^~ /.well-known/acme-challenge/ {
@@ -634,6 +667,73 @@ func (m *Manager) rewrite(ctx context.Context, s Site) error {
 		return err
 	}
 	return m.testAndReload(ctx, tx)
+}
+
+// Edit changes what can change after a site was made: its other names,
+// the redirect between names, the app port and the static path. The
+// domain, user and type stay. With HTTPS the certificate is extended to
+// new names first (they must point here already unless skipDNS).
+func (m *Manager) Edit(ctx context.Context, old, s Site, skipDNS bool) error {
+	if !old.Managed {
+		return errors.New("tuimgmt didn't make this site")
+	}
+	if s.Domain != old.Domain || s.User != old.User || s.Type != old.Type {
+		return errors.New("domain, user and type can't change; make a new site")
+	}
+	s.Managed, s.Enabled, s.Conf = old.Managed, old.Enabled, old.Conf
+	if err := s.Validate(); err != nil {
+		return err
+	}
+	all, _ := m.List()
+	for _, e := range all {
+		if e.Domain == s.Domain {
+			continue
+		}
+		for _, n := range s.Names() {
+			if slices.Contains(e.Names(), n) {
+				return fmt.Errorf("%s is already used by the site %s", n, e.Domain)
+			}
+		}
+	}
+	if s.Type == Proxy && s.Port != old.Port {
+		used, _ := sys.ListeningTCP(ctx, m.R)
+		for _, l := range used {
+			if l.Port == s.Port {
+				return fmt.Errorf("port %d is in use already", s.Port)
+			}
+		}
+	}
+	newNames := slices.ContainsFunc(s.Names(), func(n string) bool { return !slices.Contains(old.Names(), n) })
+	if s.HTTPS && newNames {
+		if m.Certs == nil {
+			return errors.New("certbot isn't available")
+		}
+		if !skipDNS {
+			if err := m.Certs.CheckDNS(ctx, s.Names()); err != nil {
+				return err
+			}
+		}
+		if err := m.Certs.Request(ctx, s.Domain, s.Names()); err != nil {
+			return err
+		}
+	}
+	if err := m.rewrite(ctx, s); err != nil {
+		return err
+	}
+	if s.Type == Proxy && s.Port != old.Port && m.Sup != nil {
+		if p, ok := m.Sup.Get(s.ProgramName()); ok && p.Managed {
+			p.Port = s.Port
+			if _, err := m.Sup.Apply(ctx, p); err != nil {
+				return err
+			}
+			if st, err := m.Sup.Status(ctx); err == nil {
+				if x := st[p.Name]; len(x) > 0 && x[0].State == "RUNNING" {
+					return m.Sup.Control(ctx, "restart", p.Name)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // SetLimits changes the upload size and PHP memory of a site (0: default).

@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"tuimgmt/internal/sites"
 	"tuimgmt/internal/sys"
 )
 
@@ -144,5 +145,35 @@ func TestAppsScreen(t *testing.T) {
 	_ = runCmds(t, s, cmd)
 	if !strings.Contains(strings.Join(f.Calls(), "\n"), "supervisorctl restart 'old:*'") {
 		t.Fatal("restart not run")
+	}
+}
+
+func TestSitesScreenEdit(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"etc/nginx/sites-available", "etc/nginx/sites-enabled", "etc/supervisor/conf.d"} {
+		os.MkdirAll(filepath.Join(root, d), 0o755)
+	}
+	site := sites.Site{Domain: "shop.ch", Aliases: []string{"www.shop.ch"}, User: "shop", Type: sites.Static}
+	conf, _ := sites.RenderVhost(site, sites.VhostEnv{})
+	os.WriteFile(filepath.Join(root, "etc/nginx/sites-available/shop.ch.conf"), conf, 0o644)
+	f := &sys.FakeRunner{}
+	f.Default(sys.Result{})
+	var s Screen = newSitesScreen(Deps{Runner: f, Files: sys.NewRealFiles(root, ""), Paths: sys.PathsUnder(root)})
+	s = runCmds(t, s, s.Init())
+	s, _ = s.Update(press("c"))
+	if v := s.View(90, 24); !strings.Contains(v, "Change shop.ch") || !strings.Contains(v, "Redirect to") {
+		t.Fatalf("form:\n%s", v)
+	}
+	ss := s.(*sitesScreen)
+	ss.form.get("redirect").sel = 2 // www.shop.ch
+	ss.form.cursor = len(ss.form.fields)
+	s, cmd := s.Update(press("enter"))
+	s = runCmds(t, s, cmd)
+	b, _ := os.ReadFile(filepath.Join(root, "etc/nginx/sites-available/shop.ch.conf"))
+	if !strings.Contains(string(b), `"canonical":"www.shop.ch"`) || !strings.Contains(string(b), "return 301 http://www.shop.ch$request_uri;") {
+		t.Fatalf("conf:\n%s\nview:\n%s", b, s.View(90, 24))
+	}
+	if v := s.View(90, 24); !strings.Contains(v, "other names → www.shop.ch") {
+		t.Fatalf("detail:\n%s", v)
 	}
 }

@@ -100,6 +100,16 @@ tuimgmt app list | start | stop | restart <name> | deploy <name> [<binary>]
 
 All of them take `--dry-run`.
 
+Changing a site later: `c` in Sites, or
+
+```sh
+tuimgmt site edit shop.example.ch --aliases www.shop.example.ch --redirect-to www.shop.example.ch
+tuimgmt site edit shop.example.ch --port 8100 --static-path /assets/
+tuimgmt site edit shop.example.ch --redirect-to none
+```
+
+With HTTPS, new names are added to the certificate. The domain, user and type of a site can't change.
+
 ## HTTPS
 
 On the Sites screen, `h` gets a Let's Encrypt certificate for all domains of the selected site, or a site gets one when it is created. tuimgmt first checks that the domains point to this server; behind NAT or Cloudflare, tick "Skip DNS check". Then HTTP redirects to HTTPS. certbot's timer renews the certificates, and a hook reloads nginx afterwards. The Certificates screen lists them with the days left, and can test a renewal or delete a certificate.
@@ -178,6 +188,7 @@ docker build --build-arg DEBIAN=12 -t tuimgmt-debian12 test/
 make build-all && test/itest.sh 13 --php && test/itest-sites.sh 13 && test/itest-certs.sh 13 && test/itest-fw.sh 13 && test/itest-db.sh 13 && test/itest-users.sh 13 && test/itest-settings.sh 13
 test/itest-interrupt.sh 13       # setup killed in the middle of apt, then run again
 test/itest-security.sh 13        # a site user's symlink attacks etc. (after itest.sh)
+test/itest-edit.sh 13            # change names, www redirect, port (with Pebble)
 test/itest-acme.sh 13            # upgrade from an older build: challenges move to /var/www/acme
 test/itest.sh 12 && test/itest-sites.sh 12 && test/itest-certs.sh 12 && test/itest-fw.sh 12 && test/itest-db.sh 12 && test/itest-users.sh 12 && test/itest-settings.sh 12
 ```

@@ -74,7 +74,7 @@ func signalCtx() (context.Context, context.CancelFunc) {
 // runSite is `tuimgmt site list|add|rm|enable|disable`.
 func runSite(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: tuimgmt site list|add|rm|enable|disable|https|nohttps [flags]\n       tuimgmt site php <domain> <version> | limits <domain> [--upload MB] [--memory MB]")
+		return fmt.Errorf("usage: tuimgmt site list|add|rm|enable|disable|https|nohttps [flags]\n       tuimgmt site php <domain> <version> | limits <domain> [--upload MB] [--memory MB]\n       tuimgmt site edit <domain> [--aliases a,b] [--redirect-to name|none] [--port N] [--static-path P]")
 	}
 	ctx, cancel := signalCtx()
 	defer cancel()
@@ -149,6 +149,46 @@ func runSite(args []string) error {
 			fmt.Printf("The app gets PORT=%d. Deploy it with: tuimgmt app deploy %s <binary>\n", s.Port, s.ProgramName())
 		}
 		return nil
+	case "edit":
+		aliases := fs.String("aliases", "\x00", "the other names, comma-separated (\"\" for none)")
+		redirect := fs.String("redirect-to", "\x00", "the name the others redirect to; none: no redirect")
+		port := fs.Int("port", 0, "proxy: new app port")
+		static := fs.String("static-path", "\x00", "proxy: URL path served from public/ (\"\" for none)")
+		skipDNS := fs.Bool("skip-dns-check", false, "https: don't check that new names point here")
+		pos := parseInterspersed(fs, args[1:])
+		if len(pos) != 1 {
+			return fmt.Errorf("usage: tuimgmt site edit <domain> [--aliases a,b] [--redirect-to name|none] [--port N] [--static-path P]")
+		}
+		sm, _, d := managers(*dryRun)
+		old, ok := sm.Get(pos[0])
+		if !ok {
+			return fmt.Errorf("no site %s", pos[0])
+		}
+		ns := old
+		if *aliases != "\x00" {
+			ns.Aliases = nil
+			for _, a := range strings.Split(*aliases, ",") {
+				if a = strings.ToLower(strings.TrimSpace(a)); a != "" {
+					ns.Aliases = append(ns.Aliases, a)
+				}
+			}
+		}
+		if *redirect != "\x00" {
+			ns.Canonical = strings.ToLower(*redirect)
+			if ns.Canonical == "none" {
+				ns.Canonical = ""
+			}
+		}
+		if *port != 0 {
+			ns.Port = *port
+		}
+		if *static != "\x00" {
+			ns.StaticPath = *static
+		}
+		err := sm.Edit(ctx, old, ns, *skipDNS)
+		audit(*dryRun, "site edit "+old.Domain, err)
+		printPlanned(d)
+		return err
 	case "limits":
 		upload := fs.Int("upload", 0, "largest upload in MB (0: the default 64)")
 		memory := fs.Int("memory", 0, "PHP memory_limit in MB (0: PHP's default)")
