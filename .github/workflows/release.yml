@@ -15,7 +15,9 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          # newest patch release: go.mod's minimum (1.26.0) has known stdlib vulnerabilities
+          go-version: '1.27.x'
+          check-latest: true
       - run: make lint test
       - run: make release VERSION=${GITHUB_REF_NAME}
       - run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes

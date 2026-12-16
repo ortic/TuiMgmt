@@ -2,6 +2,8 @@ module tuimgmt
 
 go 1.26.0
 
+toolchain go1.27.5
+
 require (
 	github.com/charmbracelet/bubbles v1.0.1
 	github.com/charmbracelet/bubbletea v1.3.11
