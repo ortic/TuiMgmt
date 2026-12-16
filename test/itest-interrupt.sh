@@ -31,6 +31,10 @@ wait || true
 tail -3 /tmp/$NAME.cut
 echo "dpkg --audit after the kill:"; x dpkg --audit | head -5 || true
 
+# Where the kill lands is chance: also leave a package cut off while unpacked.
+x sh -c 'p=$(dpkg-query -W -f "\${db:Status-Status} \${Package}\n" | awk "\$1==\"unpacked\" || \$1==\"half-configured\" || \$1==\"half-installed\" {print \$2; exit}"); p=${p:-libmariadb3}
+  echo "cut off while unpacking: $p"; sed -i "/^Package: $p\$/,/^\$/s/^Status: .*/Status: install reinstreq half-installed/" /var/lib/dpkg/status'
+
 echo "=== second run finishes"
 setup > "/tmp/$NAME.second" 2>&1 || { tail -30 "/tmp/$NAME.second"; fail "second run"; }
 grep -E "interrupted earlier|dpkg --configure" "/tmp/$NAME.second" || echo "(dpkg needed no repair)"

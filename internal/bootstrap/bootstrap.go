@@ -244,10 +244,35 @@ func stepAptUpdate(ctx context.Context, e *Env, _ Options) (bool, error) {
 	if res, err := e.Runner.Query(ctx, "dpkg", "--audit"); err == nil && strings.TrimSpace(res.Stdout) != "" {
 		e.log("dpkg was interrupted earlier; finishing it")
 		if err := e.stream(ctx, "dpkg", "--configure", "-a", "--force-confdef", "--force-confold"); err != nil {
-			return false, err
+			// Cut off while it unpacked a package: that one must be
+			// installed again before anything else works.
+			broken := reinstall(ctx, e)
+			if len(broken) == 0 {
+				return false, err
+			}
+			e.log("installing again: %s", strings.Join(broken, " "))
+			if err := e.stream(ctx, "apt-get", "update", "-o", "DPkg::Lock::Timeout=300"); err != nil {
+				return false, err
+			}
+			args := append([]string{"install", "--reinstall", "--fix-broken"}, aptOpts...)
+			if err := e.stream(ctx, "apt-get", append(args, broken...)...); err != nil {
+				return false, err
+			}
 		}
 	}
 	return false, e.stream(ctx, "apt-get", "update", "-o", "DPkg::Lock::Timeout=300")
+}
+
+// reinstall lists the packages dpkg wants to have installed again.
+func reinstall(ctx context.Context, e *Env) []string {
+	res, _ := e.Runner.Query(ctx, "dpkg-query", "-W", "-f=${db:Status-Eflag} ${binary:Package}\n")
+	var out []string
+	for l := range strings.Lines(res.Stdout) {
+		if f := strings.Fields(l); len(f) == 2 && f[0] == "reinstreq" {
+			out = append(out, f[1])
+		}
+	}
+	return out
 }
 
 // BasePackages are installed on every server.
