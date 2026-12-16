@@ -111,3 +111,26 @@ func TestMigrateWebroots(t *testing.T) {
 		t.Fatal("second run changed again")
 	}
 }
+
+func TestLastRenewal(t *testing.T) {
+	ctx := context.Background()
+	show := sys.CommandLine("systemctl", "show", "certbot.service", "--property=Result,ExecMainStatus,ExecMainExitTimestamp,InvocationID")
+	f := &sys.FakeRunner{}
+	f.Default(sys.Result{})
+	m := NewManager(f, sys.NewRealFiles(t.TempDir(), ""), "")
+	f.On(show, sys.Result{Stdout: "Result=success\nExecMainStatus=0\nExecMainExitTimestamp=\nInvocationID=\n"})
+	if r := m.LastRenewal(ctx); r.When != "" || r.Summary() != "no automatic renewal has run yet" {
+		t.Errorf("never ran: %+v", r)
+	}
+	f.On(show, sys.Result{Stdout: "Result=success\nExecMainStatus=0\nExecMainExitTimestamp=Wed 2026-12-16 03:12:00 UTC\nInvocationID=abc\n"})
+	if r := m.LastRenewal(ctx); !r.OK || !strings.HasSuffix(r.Summary(), ": ok") || r.Lines != nil {
+		t.Errorf("ok: %+v", r)
+	}
+	f.On(show, sys.Result{Stdout: "Result=exit-code\nExecMainStatus=1\nExecMainExitTimestamp=Wed 2026-12-16 03:12:00 UTC\nInvocationID=abc\n"})
+	f.On(sys.CommandLine("journalctl", "_SYSTEMD_INVOCATION_ID=abc", "--output=cat", "--no-pager", "--lines=40"),
+		sys.Result{Stdout: "Starting certbot.service...\nFailed to renew certificate shop.ch with error: Connection refused\n\nAll renewals failed.\n"})
+	r := m.LastRenewal(ctx)
+	if r.OK || !strings.Contains(r.Summary(), "FAILED (exit-code, exit status 1)") || len(r.Lines) != 3 || !strings.Contains(r.Lines[1], "shop.ch") {
+		t.Errorf("failed: %+v", r)
+	}
+}

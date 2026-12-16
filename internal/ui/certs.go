@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"tuimgmt/internal/certs"
+	lg "tuimgmt/internal/logs"
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/supervisor"
 )
@@ -18,6 +19,7 @@ type certsLoadedMsg struct {
 	list  []certs.Cert
 	sites []sites.Site
 	timer certs.Timer
+	last  certs.LastRun
 	err   error
 }
 
@@ -45,6 +47,7 @@ type certsScreen struct {
 	list           []certs.Cert
 	sites          []sites.Site
 	timer          certs.Timer
+	last           certs.LastRun
 	loadErr        error
 	loaded         bool
 	cursor, offset int
@@ -84,7 +87,7 @@ func (c *certsScreen) load() tea.Cmd {
 		defer cancel()
 		list, err := sm.Certs.List(ctx)
 		ss, _ := sm.List()
-		return certsLoadedMsg{list: list, sites: ss, timer: sm.Certs.TimerState(ctx), err: err}
+		return certsLoadedMsg{list: list, sites: ss, timer: sm.Certs.TimerState(ctx), last: sm.Certs.LastRenewal(ctx), err: err}
 	}
 }
 
@@ -108,7 +111,7 @@ func (c *certsScreen) siteOf(cert certs.Cert) (sites.Site, bool) {
 func (c *certsScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 	switch msg := msg.(type) {
 	case certsLoadedMsg:
-		c.list, c.sites, c.timer, c.loadErr, c.loaded = msg.list, msg.sites, msg.timer, msg.err, true
+		c.list, c.sites, c.timer, c.last, c.loadErr, c.loaded = msg.list, msg.sites, msg.timer, msg.last, msg.err, true
 		c.cursor = max(0, min(c.cursor, len(c.list)-1))
 	case dataChangedMsg:
 		return c, c.load()
@@ -271,6 +274,14 @@ func (c *certsScreen) View(width, height int) string {
 		timer = styleOK.Render("renewal timer active") + styleDim.Render(", next run "+c.timer.Next)
 	}
 	b.WriteString(timer + "\n")
+	if c.last.When == "" || c.last.OK {
+		b.WriteString(styleDim.Render(fit(c.last.Summary(), width, 1)) + "\n")
+	} else {
+		b.WriteString(styleErr.Render(wrap(c.last.Summary(), width)) + "\n")
+		for _, l := range c.last.Lines {
+			b.WriteString(styleDim.Render(fit("  "+lg.Clean(l), width, 1)) + "\n")
+		}
+	}
 	if c.loadErr != nil {
 		b.WriteString(styleErr.Render(wrap("certbot: "+firstLine(c.loadErr.Error()), width)) + "\n")
 	}

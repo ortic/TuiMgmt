@@ -340,6 +340,11 @@ func runCert(args []string) error {
 		_ = w.Flush()
 		t := cm.TimerState(ctx)
 		fmt.Printf("renewal timer: %s, next %s\n", t.Active, t.Next)
+		lr := cm.LastRenewal(ctx)
+		fmt.Println(lr.Summary())
+		for _, l := range lr.Lines {
+			fmt.Println("  " + l)
+		}
 		return nil
 	case "renew", "test", "rm":
 		name := ""
