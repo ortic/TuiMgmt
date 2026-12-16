@@ -111,7 +111,7 @@ Folder layout per site:
 - [x] List: HTTPS days left
 - [x] Create site form:
   - [x] Primary domain + aliases
-  - [ ] Option to redirect www ↔ non-www
+  - [x] Option to redirect www ↔ non-www (any name of the site as target; certbot's challenges are exempt)
   - [x] Type:
     - [x] **Reverse proxy / app** (default): proxies to `127.0.0.1:<port>` (next free port of 8000–8999); creates the Supervisor program (see 6)
     - [x] **Static**: serves `public/`
@@ -122,7 +122,8 @@ Folder layout per site:
 - [x] Reverse proxy template: `proxy_pass`, `Host`, `X-Real-IP`, `X-Forwarded-For/Proto`, websocket upgrade, timeout; optional static path served from `public/`; `/.well-known/acme-challenge/` from `public/` for certbot; dot files (`.env`, `.git`) denied
 - [x] Other templates: static, PHP; separate access/error logs per site
 - [x] HTTP→HTTPS redirect
-- [ ] Edit site (domains, upstream port, type); edit the raw nginx config in `$EDITOR`, checked with `nginx -t`
+- [x] Change a site (`c`, `tuimgmt site edit`): other names (HTTPS: certificate extended), redirect, app port (app restarted), static path. Domain, user and type stay — `test/itest-edit.sh 12|13`
+- [ ] Edit the raw nginx config in `$EDITOR` (would make the site "unmanaged")
 - [x] Enable / disable (symlink in `sites-enabled`)
 - [x] Delete site (nginx config, Supervisor program, pool); asks separately whether to delete the files and the user (refused while the user has other sites); the domain must be typed to confirm
 - [x] Delete: also the certificate

@@ -236,3 +236,30 @@ func TestLimits(t *testing.T) {
 		t.Fatal("accepted 5 MB of memory")
 	}
 }
+
+func TestCanonicalRedirect(t *testing.T) {
+	s := Site{Domain: "shop.ch", Aliases: []string{"www.shop.ch"}, User: "shop", Type: Static, Canonical: "www.shop.ch"}
+	v, err := RenderVhost(s, VhostEnv{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"if ($host != www.shop.ch)", "return 301 http://www.shop.ch$request_uri;", `acme-challenge/")`} {
+		if !strings.Contains(string(v), want) {
+			t.Errorf("lacks %q:\n%s", want, v)
+		}
+	}
+	s.HTTPS = true
+	v, _ = RenderVhost(s, VhostEnv{})
+	if !strings.Contains(string(v), "return 301 https://www.shop.ch$request_uri;") || strings.Contains(string(v), "$tm_redirect") {
+		t.Errorf("https:\n%s", v)
+	}
+	for _, bad := range []Site{
+		{Domain: "shop.ch", User: "shop", Type: Static, Canonical: "shop.ch"},
+		{Domain: "shop.ch", Aliases: []string{"www.shop.ch"}, User: "shop", Type: Static, Canonical: "evil.ch"},
+		{Domain: "shop.ch", Aliases: []string{"shop.ch"}, User: "shop", Type: Static},
+	} {
+		if bad.Validate() == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -39,6 +40,7 @@ var (
 	kDelete  = key.NewBinding(key.WithKeys("d"), key.WithHelp("d", "delete"))
 	kRefresh = key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "refresh"))
 	kHTTPS   = key.NewBinding(key.WithKeys("h"), key.WithHelp("h", "HTTPS"))
+	kEdit    = key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "change"))
 	kLimits  = key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "limits"))
 	kSitePHP = key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "PHP version"))
 	kSiteLog = key.NewBinding(key.WithKeys("l", "L"), key.WithHelp("l/L", "access/error log"))
@@ -77,7 +79,7 @@ func (s *sitesScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kSiteLog, kSitePHP, kLimits, kDelete, kRefresh}
+	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kEdit, kSiteLog, kSitePHP, kLimits, kDelete, kRefresh}
 }
 
 func (s *sitesScreen) load() tea.Cmd {
@@ -134,6 +136,9 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 		case formSubmit:
 			if s.form.title == "New site" {
 				return s.submitNew()
+			}
+			if strings.HasPrefix(s.form.title, "Change ") {
+				return s.submitEdit()
 			}
 			if strings.HasPrefix(s.form.title, "Limits of ") {
 				site, f := s.target, s.form
@@ -201,6 +206,14 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 			f.intro = "Now PHP " + site.PHPVersion + ". The site's pool moves to the other PHP-FPM; it is down for a moment."
 			f.choice("version", "Version", others, 0, "")
 			s.form, s.target, s.mode = f, site, modeForm
+		}
+	case "c":
+		if site, ok := s.selected(); ok {
+			if !site.Managed {
+				s.msg, s.msgErr, s.logs = "tuimgmt didn't make "+site.Domain, true, nil
+				return nil
+			}
+			s.openEdit(site)
 		}
 	case "m":
 		if site, ok := s.selected(); ok {
@@ -491,6 +504,9 @@ func (s *sitesScreen) detailView(width int) string {
 			b.WriteString(row("Static", site.StaticPath+" → public/"))
 		}
 	}
+	if site.Canonical != "" {
+		b.WriteString(row("Redirect", "other names → "+site.Canonical))
+	}
 	if site.DB != "" {
 		b.WriteString(row("Database", site.DB+" (user "+site.DB+"@localhost, DATABASE_URL in .env)"))
 	}
@@ -517,4 +533,55 @@ func atoiOrZero(v string) (int, error) {
 		return 0, nil
 	}
 	return strconv.Atoi(v)
+}
+
+// redirectChoices: no redirect, or one of the names.
+func redirectChoices(names []string) []string { return append([]string{"no redirect"}, names...) }
+
+func (s *sitesScreen) openEdit(site sites.Site) {
+	f := newForm("Change "+site.Domain, "Save")
+	f.intro = "Domain, user and type stay. With HTTPS, new names are added to the certificate (their DNS must point here)."
+	f.text("aliases", "More domains", strings.Join(site.Aliases, ", "), "comma-separated, e.g. www."+site.Domain)
+	opts := redirectChoices(site.Names())
+	f.choice("redirect", "Redirect to", opts, max(0, slices.Index(opts, site.Canonical)), "the other names answer 301 to this one (www ↔ non-www); names you add can be picked after saving")
+	if site.Type == sites.Proxy {
+		f.text("port", "App port", strconv.Itoa(site.Port), "the app is restarted with the new PORT")
+		f.text("static", "Static path", site.StaticPath, "URL path served from public/, e.g. /static/; empty: none")
+	}
+	if site.HTTPS {
+		f.check("skipdns", "Skip DNS check", false, "if the server is behind NAT or a proxy like Cloudflare")
+	}
+	s.form, s.target, s.mode = f, site, modeForm
+}
+
+func (s *sitesScreen) submitEdit() tea.Cmd {
+	old, f := s.target, s.form
+	ns := old
+	ns.Aliases = splitNames(f.val("aliases"))
+	ns.Canonical = ""
+	if r := f.val("redirect"); r != "no redirect" {
+		ns.Canonical = r
+	}
+	if ns.Canonical != "" && !slices.Contains(ns.Names(), ns.Canonical) {
+		ns.Canonical = "" // the name was removed from the list
+	}
+	skip := false
+	if old.Type == sites.Proxy {
+		p, err := strconv.Atoi(f.val("port"))
+		if err != nil {
+			f.err = "port: a number"
+			return nil
+		}
+		ns.Port, ns.StaticPath = p, f.val("static")
+	}
+	if old.HTTPS {
+		skip = f.on("skipdns")
+	}
+	if err := ns.Validate(); err != nil {
+		f.err = err.Error()
+		return nil
+	}
+	return s.start("change "+old.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
+		return sm.Edit(ctx, old, ns, skip)
+	})
 }
