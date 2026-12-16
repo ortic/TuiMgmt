@@ -1013,6 +1013,9 @@ func (m *Manager) Delete(ctx context.Context, s Site, o DeleteOptions) error {
 		return fmt.Errorf("%s is an admin (sudo or you); not deleted with the site", s.User)
 	}
 	if o.User {
+		if err := m.Users().SFTPOff(ctx, s.User); err != nil {
+			return err
+		}
 		// userdel keeps the group while www-data is in it.
 		_, _ = m.exec(ctx, "gpasswd", "--delete", "www-data", s.User)
 		if _, err := m.exec(ctx, "userdel", "--remove", s.User); err != nil {

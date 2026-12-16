@@ -167,7 +167,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] **Lockout protection**: the person running tuimgmt (`SUDO_USER`) can't delete, lock, take sudo or the shell from themselves or remove their own last SSH key
 - [x] Also without the TUI: `tuimgmt user list|add|rm|passwd|lock|unlock|shell|sudo|groups|keys|key-add|key-rm`
 - [x] The setup installs `sudo` (minimal images lack it)
-- [ ] Optional: SFTP-only user (chroot) for one site
+- [x] Optional: SFTP-only user (chroot) for one site: `f` in Users / `tuimgmt sftp on|off`; group tuimgmt-sftp, chroot /srv/sftp/<user> with htdocs bind-mounted (never through a symlink), boot unit tuimgmt-sftp.service
 
 ## 9. MariaDB
 

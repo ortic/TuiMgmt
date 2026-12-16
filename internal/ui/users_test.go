@@ -84,4 +84,21 @@ func TestUsersScreen(t *testing.T) {
 	if v = s.View(100, 24); !strings.Contains(v, "owns shop.ch") {
 		t.Fatalf("delete with sites:\n%s", v)
 	}
+	// SFTP-only for a site user: a form, then the change.
+	s, _ = s.Update(press("f"))
+	if v = s.View(100, 24); !strings.Contains(v, "SFTP-only: shop") || !strings.Contains(v, "/home/shop/htdocs") {
+		t.Fatalf("sftp form:\n%s", v)
+	}
+	checkSize(t, fit(v, 100, 24), 100, 24)
+	s, cmd = s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	runCmds(t, s, cmd)
+	if calls = strings.Join(f.Calls(), "\n"); !strings.Contains(calls, "sshd -t") {
+		t.Fatalf("SFTPOn not run:\n%s", calls)
+	}
+	// anna owns no site: refused
+	us.sites, us.cursor = map[string][]string{"shop": {"shop.ch"}}, 0
+	s, _ = s.Update(press("f"))
+	if v = s.View(100, 24); !strings.Contains(v, "owns none") {
+		t.Fatalf("sftp for a user without sites:\n%s", v)
+	}
 }
