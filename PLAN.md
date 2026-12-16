@@ -138,7 +138,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Start / stop / restart a program (all of its processes)
 - [x] Restart all apps at once (`A`)
 - [x] Create program: **Rust app** preset with the site (binary `app/<name>`, `PORT`, `HOME`, `USER`, `.env` in the environment); generic program (name, user, command, directory, processes) on the Apps screen
-- [ ] Edit program; presets Node app, Laravel queue worker
+- [x] Edit program (`e`, `tuimgmt app edit`: command, directory, user, processes, stop wait); presets Node app (`site add --node`, starts once app/server.js is there) and Laravel queue worker (`tuimgmt app queue <php site>`, removed with its site)
 - [x] Write `/etc/supervisor/conf.d/<name>.conf` (mode 600, it holds the environment) → `supervisorctl reread && update`; rolled back if reread fails
 - [x] A program whose binary isn't there yet gets `autostart=false`; the first deploy turns it on
 - [x] **Deploy helper**: copies the uploaded binary (any path, default `app/<bin>.new`) into place, keeps `<bin>.prev`, restarts, waits for RUNNING and checks the health path (< 500); **rolls back** to `.prev` otherwise. Also `tuimgmt app deploy <name> <file>`

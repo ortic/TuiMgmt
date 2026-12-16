@@ -132,3 +132,17 @@ func TestStatusExitCode3(t *testing.T) {
 		t.Fatalf("want exit error, got %v", err)
 	}
 }
+
+func TestRequiresAndStopWait(t *testing.T) {
+	p := Program{Name: "a", Command: "/usr/bin/node /x/server.js", User: "u", Requires: "/x/server.js", StopWait: 90}
+	b, err := Render(p, nil, false)
+	if err != nil || !strings.Contains(string(b), "stopwaitsecs=90\n") || p.Needs() != "/x/server.js" {
+		t.Fatalf("%v\n%s", err, b)
+	}
+	if b, _ := Render(Program{Name: "a", Command: "/a", User: "u"}, nil, true); !strings.Contains(string(b), "stopwaitsecs=15\n") {
+		t.Errorf("default stop wait:\n%s", b)
+	}
+	if err := (Program{Name: "a", Command: "/a", User: "u", Port: 8000, Numprocs: 2}).Validate(); err == nil {
+		t.Error("port with 2 processes accepted")
+	}
+}

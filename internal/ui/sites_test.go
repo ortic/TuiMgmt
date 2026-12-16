@@ -177,3 +177,55 @@ func TestSitesScreenEdit(t *testing.T) {
 		t.Fatalf("detail:\n%s", v)
 	}
 }
+
+func TestAppsQueuePresetAndEdit(t *testing.T) {
+	defer func(d time.Duration) { appsInterval = d }(appsInterval)
+	appsInterval = time.Millisecond
+	root := t.TempDir()
+	for _, d := range []string{"etc/nginx/sites-available", "etc/nginx/sites-enabled", "etc/supervisor/conf.d"} {
+		os.MkdirAll(filepath.Join(root, d), 0o755)
+	}
+	site := sites.Site{Domain: "blog.ch", User: "blog", Type: sites.PHP, PHPVersion: "8.6"}
+	conf, _ := sites.RenderVhost(site, sites.VhostEnv{})
+	os.WriteFile(filepath.Join(root, "etc/nginx/sites-available/blog.ch.conf"), conf, 0o644)
+	f := &sys.FakeRunner{}
+	f.Default(sys.Result{Stdout: "1001\n"})
+	var s Screen = newAppsScreen(Deps{Runner: f, Files: sys.NewRealFiles(root, ""), Paths: sys.PathsUnder(root)})
+	s = runCmds(t, s, s.Init())
+	s, _ = s.Update(press("n"))
+	a := s.(*appsScreen)
+	a.form.get("kind").sel = 1
+	a.form.get("procs").input.SetValue("2")
+	if v := s.View(90, 24); !strings.Contains(v, "blog.ch") || strings.Contains(v, "Run as user") {
+		t.Fatalf("queue form:\n%s", v)
+	}
+	a.form.cursor = len(a.form.fields)
+	s, cmd := s.Update(press("enter"))
+	s = runCmds(t, s, cmd)
+	b, err := os.ReadFile(filepath.Join(root, "etc/supervisor/conf.d/blog-ch-queue.conf"))
+	for _, want := range []string{"command=/usr/bin/php8.6 artisan queue:work --sleep=3 --tries=3 --max-time=3600",
+		"directory=/home/blog/htdocs/blog.ch", "user=blog", "numprocs=2", "stopwaitsecs=3600", "autostart=false"} {
+		if err != nil || !strings.Contains(string(b), want) {
+			t.Fatalf("missing %q (%v):\n%s\n%s", want, err, b, s.View(90, 24))
+		}
+	}
+	// edit: 3 processes, shorter stop wait
+	a = s.(*appsScreen)
+	a.mode = modeList
+	s = runCmds(t, s, a.load())
+	for i, p := range a.list {
+		if p.Name == "blog-ch-queue" {
+			a.cursor = i
+		}
+	}
+	s, _ = s.Update(press("e"))
+	a.form.get("procs").input.SetValue("3")
+	a.form.get("stop").input.SetValue("600")
+	a.form.cursor = len(a.form.fields)
+	s, cmd = s.Update(press("enter"))
+	runCmds(t, s, cmd)
+	b, _ = os.ReadFile(filepath.Join(root, "etc/supervisor/conf.d/blog-ch-queue.conf"))
+	if !strings.Contains(string(b), "numprocs=3") || !strings.Contains(string(b), "stopwaitsecs=600") || !strings.Contains(string(b), `"kind":"queue"`) {
+		t.Fatalf("after edit:\n%s", b)
+	}
+}
