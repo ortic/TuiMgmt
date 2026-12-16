@@ -17,6 +17,8 @@ func runSetup(args []string) error {
 	fs := flag.NewFlagSet("setup", flag.ExitOnError)
 	var (
 		php       = fs.Bool("php", false, "install the latest PHP from packages.sury.org")
+		pg        = fs.Bool("postgres", false, "install PostgreSQL")
+		rds       = fs.Bool("redis", false, "install Redis (ACL users per site)")
 		noFW      = fs.Bool("no-firewall", false, "don't enable ufw")
 		noUpdates = fs.Bool("no-auto-updates", false, "don't enable unattended-upgrades")
 		email     = fs.String("email", "", "email address for Let's Encrypt")
@@ -58,7 +60,7 @@ func runSetup(args []string) error {
 		return fmt.Errorf("pre-checks failed")
 	}
 
-	o := bootstrap.Options{PHP: *php, Firewall: !*noFW, AutoUpdates: !*noUpdates, Email: *email}
+	o := bootstrap.Options{PHP: *php, Postgres: *pg, Redis: *rds, Firewall: !*noFW, AutoUpdates: !*noUpdates, Email: *email}
 	steps := bootstrap.Steps(o)
 	events := make(chan bootstrap.Event, 64)
 	go func() { _ = bootstrap.Run(ctx, e, o, events) }()

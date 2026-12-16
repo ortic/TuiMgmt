@@ -19,6 +19,8 @@ import (
 
 	"tuimgmt/internal/certs"
 	"tuimgmt/internal/mariadb"
+	"tuimgmt/internal/postgres"
+	"tuimgmt/internal/redis"
 	"tuimgmt/internal/supervisor"
 	"tuimgmt/internal/sys"
 	"tuimgmt/internal/users"
@@ -54,6 +56,8 @@ type Site struct {
 	HTTPS      bool     `json:"https,omitempty"`       // certificate /etc/letsencrypt/live/<domain>
 	HSTS       bool     `json:"hsts,omitempty"`
 	DB         string   `json:"db,omitempty"`        // MariaDB database and user made with the site
+	PG         string   `json:"pg,omitempty"`        // PostgreSQL database and role made with the site
+	Redis      string   `json:"redis,omitempty"`     // Redis ACL user (keys <name>:*) made with the site
 	Canonical  string   `json:"canonical,omitempty"` // the other names redirect here (www ↔ non-www)
 	UploadMB   int      `json:"upload_mb,omitempty"` // largest request body; 0: the server's 64
 	MemoryMB   int      `json:"memory_mb,omitempty"` // php: memory_limit; 0: PHP's default
@@ -394,8 +398,10 @@ type Manager struct {
 	// PortMin and PortMax: the range FreePort picks from (Settings).
 	PortMin, PortMax int
 	Log              func(string)
-	Certs            *certs.Manager   // nil: HTTPS can't be turned on
-	DB               *mariadb.Manager // nil: no databases
+	Certs            *certs.Manager    // nil: HTTPS can't be turned on
+	DB               *mariadb.Manager  // nil: no databases
+	PG               *postgres.Manager // nil or not installed: no PostgreSQL
+	Redis            *redis.Manager    // nil or not installed: no Redis
 }
 
 // NewManager uses the Debian paths.
@@ -537,6 +543,10 @@ type CreateOptions struct {
 	// DB makes a MariaDB database and user named after the domain and
 	// writes DATABASE_URL into .env.
 	DB bool
+	// PG makes a PostgreSQL database and role instead (DATABASE_URL).
+	PG bool
+	// Redis makes a Redis user for the site (REDIS_URL, REDIS_PREFIX).
+	Redis bool
 	// HTTPS gets a certificate right after the site is online.
 	HTTPS bool
 	TLS   HTTPSOptions
@@ -660,6 +670,9 @@ func (m *Manager) EnsureUser(ctx context.Context, user string) error {
 // Create sets up a new site: user, folders, PHP pool, nginx config and
 // the app. nginx and PHP configs are rolled back when their test fails.
 func (m *Manager) Create(ctx context.Context, s Site, o CreateOptions) error {
+	if o.DB && o.PG {
+		return errors.New("one database per site: MariaDB or PostgreSQL")
+	}
 	s.Domain = strings.ToLower(strings.TrimSpace(s.Domain))
 	if err := s.Validate(); err != nil {
 		return err
@@ -696,18 +709,18 @@ func (m *Manager) Create(ctx context.Context, s Site, o CreateOptions) error {
 		return err
 	}
 	env := ""
-	if o.DB {
-		if m.DB == nil {
-			return errors.New("MariaDB isn't available")
+	for _, what := range []struct {
+		on   bool
+		kind string
+	}{{o.DB, "mariadb"}, {o.PG, "postgres"}, {o.Redis, "redis"}} {
+		if !what.on {
+			continue
 		}
-		name := mariadb.NameFromDomain(s.Domain)
-		pw, err := m.DB.SetupForSite(ctx, name)
+		e, err := m.makeService(ctx, &s, what.kind)
 		if err != nil {
-			return fmt.Errorf("database: %w", err)
+			return err
 		}
-		s.DB = name
-		env = "DATABASE_URL=" + mariadb.DatabaseURL(name, pw, name) + "\n"
-		m.log("database %s with user %s@localhost; DATABASE_URL is in %s", name, name, s.EnvFile())
+		env += e
 	}
 	if err := m.starterFiles(ctx, s, env); err != nil {
 		return err
@@ -765,6 +778,86 @@ func (m *Manager) vhostEnv(ctx context.Context) VhostEnv {
 }
 
 // rewrite writes the vhost of an existing site again (after a change).
+// Services a site can get: mariadb, postgres, redis.
+var Services = []string{"mariadb", "postgres", "redis"}
+
+// makeService makes the database or Redis user of a site, notes it in s
+// and returns the lines for its .env.
+func (m *Manager) makeService(ctx context.Context, s *Site, kind string) (string, error) {
+	name := mariadb.NameFromDomain(s.Domain)
+	switch kind {
+	case "mariadb", "postgres":
+		if s.DB != "" || s.PG != "" {
+			return "", errors.New("the site has a database already (one per site: DATABASE_URL)")
+		}
+	}
+	switch kind {
+	case "mariadb":
+		if m.DB == nil {
+			return "", errors.New("MariaDB isn't available")
+		}
+		pw, err := m.DB.SetupForSite(ctx, name)
+		if err != nil {
+			return "", fmt.Errorf("database: %w", err)
+		}
+		s.DB = name
+		m.log("database %s with user %s@localhost; DATABASE_URL is in %s", name, name, s.EnvFile())
+		return "DATABASE_URL=" + mariadb.DatabaseURL(name, pw, name) + "\n", nil
+	case "postgres":
+		if m.PG == nil || !m.PG.Installed() {
+			return "", errors.New("no PostgreSQL here: install it in Settings (P) or with tuimgmt settings postgres on")
+		}
+		pw, err := m.PG.SetupForSite(ctx, name)
+		if err != nil {
+			return "", fmt.Errorf("PostgreSQL: %w", err)
+		}
+		s.PG = name
+		m.log("PostgreSQL database %s with role %s; DATABASE_URL is in %s", name, name, s.EnvFile())
+		return "DATABASE_URL=" + postgres.DatabaseURL(name, pw, name) + "\n", nil
+	case "redis":
+		if s.Redis != "" {
+			return "", errors.New("the site has a Redis user already")
+		}
+		if m.Redis == nil || !m.Redis.Installed() {
+			return "", errors.New("no Redis here: install it in Settings (K) or with tuimgmt settings redis on")
+		}
+		pw, err := m.Redis.SetupForSite(ctx, name)
+		if err != nil {
+			return "", fmt.Errorf("redis: %w", err)
+		}
+		s.Redis = name
+		m.log("Redis user %s (keys %s:*); REDIS_URL and REDIS_PREFIX are in %s", name, name, s.EnvFile())
+		return "REDIS_URL=" + redis.URL(name, pw) + "\nREDIS_PREFIX=" + name + ":\n", nil
+	}
+	return "", fmt.Errorf("unknown service %q (%s)", kind, strings.Join(Services, ", "))
+}
+
+// Attach gives an existing site a database or a Redis user: the lines go
+// to the end of its .env (written as the site user), and the app restarts.
+func (m *Manager) Attach(ctx context.Context, s Site, kind string) (Site, error) {
+	if !s.Managed {
+		return s, errors.New("tuimgmt didn't make this site")
+	}
+	env, err := m.makeService(ctx, &s, kind)
+	if err != nil {
+		return s, err
+	}
+	m.log("$ as %s: append to %s", s.User, s.EnvFile())
+	if _, err := sys.AsUser(ctx, m.R, s.User, "\n"+env, `umask 077; cat >> "$1"`, s.EnvFile()); err != nil {
+		return s, err
+	}
+	if err := m.rewrite(ctx, s); err != nil {
+		return s, err
+	}
+	if p, ok := m.Sup.Get(s.ProgramName()); ok {
+		st, _ := m.Sup.Status(ctx)
+		if ps := st[p.Name]; len(ps) > 0 && ps[0].State == "RUNNING" {
+			return s, m.Sup.Control(ctx, "restart", p.Name)
+		}
+	}
+	return s, nil
+}
+
 func (m *Manager) rewrite(ctx context.Context, s Site) error {
 	conf, err := RenderVhost(s, m.vhostEnv(ctx))
 	if err != nil {
@@ -1128,6 +1221,16 @@ func (m *Manager) Delete(ctx context.Context, s Site, o DeleteOptions) error {
 			return err
 		}
 		if err := m.DB.DropUser(ctx, mariadb.User{Name: s.DB, Host: "localhost"}); err != nil {
+			return err
+		}
+	}
+	if o.DB && s.PG != "" && m.PG != nil && m.PG.Installed() {
+		if err := m.PG.DropForSite(ctx, s.PG); err != nil {
+			return err
+		}
+	}
+	if o.DB && s.Redis != "" && m.Redis != nil && m.Redis.Installed() {
+		if err := m.Redis.DropForSite(ctx, s.Redis); err != nil {
 			return err
 		}
 	}

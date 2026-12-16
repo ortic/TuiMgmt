@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"tuimgmt/internal/bootstrap"
+	"tuimgmt/internal/postgres"
+	"tuimgmt/internal/redis"
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/sys"
 )
@@ -103,7 +105,9 @@ func runSettings(args []string) error {
   email <address|"">          Let's Encrypt email
   ports <from> <to>           range for new apps' ports
   auto-updates on|off         unattended security updates
-  upgrade                     install all pending updates now`)
+  upgrade                     install all pending updates now
+  postgres on                 install PostgreSQL (sites get a database with --pg)
+  redis on                    install Redis (sites get a user with --redis); again: repair its ACL setup`)
 	if len(args) == 0 {
 		return usage
 	}
@@ -129,6 +133,13 @@ func runSettings(args []string) error {
 		if _, err := os.Stat("/var/run/reboot-required"); err == nil {
 			fmt.Println("reboot        required")
 		}
+		r, f := sys.ExecRunner{}, sys.NewRealFiles("", "")
+		if pg := postgres.NewManager(r, f); pg.Installed() {
+			fmt.Printf("postgres      %s\n", pg.Version(ctx))
+		}
+		if rd := redis.NewManager(r, f); rd.Installed() {
+			fmt.Printf("redis         %s\n", rd.Version(ctx))
+		}
 		return nil
 	}
 	e, d, err := settingsEnv(*dryRun)
@@ -150,6 +161,15 @@ func runSettings(args []string) error {
 			return usage
 		}
 		err = bootstrap.SetAutoUpdates(ctx, e, arg(0) == "on")
+	case "postgres", "redis":
+		if arg(0) != "on" {
+			return usage
+		}
+		if args[0] == "postgres" {
+			err = bootstrap.InstallPostgres(ctx, e)
+		} else {
+			err = bootstrap.InstallRedis(ctx, e)
+		}
 	case "upgrade":
 		err = bootstrap.Upgrade(ctx, e)
 		if _, e := os.Stat("/var/run/reboot-required"); e == nil && err == nil {

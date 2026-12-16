@@ -1,6 +1,6 @@
 // Package backup backs up sites: the site's folder (as a tar.gz made by the
 // site user, so root never reads through a symlink the user planted) and
-// its MariaDB database, into Root/<domain>/<time>/. Old backups are pruned
+// its MariaDB or PostgreSQL database, into Root/<domain>/<time>/. Old backups are pruned
 // by count; a systemd timer runs them daily.
 package backup
 
@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"tuimgmt/internal/mariadb"
+	"tuimgmt/internal/postgres"
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/sys"
 )
@@ -28,6 +29,7 @@ const (
 	stampFormat = "20060102-150405"
 	FilesName   = "files.tar.gz"
 	DBName      = "db.sql.gz"
+	PGName      = "pg.sql.gz" // PostgreSQL dump
 )
 
 var reStamp = regexp.MustCompile(`^\d{8}-\d{6}$`)
@@ -39,7 +41,7 @@ type Backup struct {
 	Time  time.Time
 	Dir   string
 	Files string // path of files.tar.gz, "" if missing
-	DB    string // path of db.sql.gz, "" if none
+	DB    string // path of db.sql.gz or pg.sql.gz, "" if none
 	Size  int64  // bytes of both; -1 unknown
 }
 
@@ -100,7 +102,7 @@ func (m *Manager) List(domain string) ([]Backup, error) {
 		for _, f := range []struct {
 			name string
 			dst  *string
-		}{{FilesName, &b.Files}, {DBName, &b.DB}} {
+		}{{FilesName, &b.Files}, {DBName, &b.DB}, {PGName, &b.DB}} {
 			p := path.Join(b.Dir, f.name)
 			if m.F.Exists(p) {
 				*f.dst = p
@@ -172,6 +174,13 @@ func (m *Manager) Run(ctx context.Context, s sites.Site, keep int) (Backup, erro
 			return fail(fmt.Errorf("database %s: %w", s.DB, err))
 		}
 	}
+	if s.PG != "" {
+		b.DB = path.Join(b.Dir, PGName)
+		m.log("$ pg_dump %s | gzip > %s", s.PG, b.DB)
+		if _, err := m.R.Exec(ctx, "bash", "-c", postgres.DumpScript, "backup", s.PG, b.DB); err != nil {
+			return fail(fmt.Errorf("PostgreSQL database %s: %w", s.PG, err))
+		}
+	}
 	m.log("backup of %s written to %s", s.Domain, b.Dir)
 	return b, m.Prune(ctx, s.Domain, keep)
 }
@@ -225,8 +234,18 @@ func (m *Manager) RestoreFiles(ctx context.Context, s sites.Site, b Backup, repl
 // RestoreDB loads a backup's dump into the site's database (its tables are
 // replaced by those of the backup).
 func (m *Manager) RestoreDB(ctx context.Context, s sites.Site, b Backup) error {
-	if b.DB == "" || s.DB == "" {
+	switch {
+	case b.DB == "":
 		return errors.New("this backup has no database")
+	case strings.HasSuffix(b.DB, "/"+PGName):
+		if s.PG == "" {
+			return errors.New("the backup has a PostgreSQL database, the site has none")
+		}
+		pg := postgres.NewManager(m.R, m.F)
+		pg.Log = m.Log
+		return pg.Restore(ctx, s.PG, b.DB)
+	case s.DB == "":
+		return errors.New("the backup has a MariaDB database, the site has none")
 	}
 	return m.DB.Import(ctx, s.DB, b.DB)
 }

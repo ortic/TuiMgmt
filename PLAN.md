@@ -275,6 +275,15 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Copy backups to another host: rsync over SSH with a key of its own, mirror after each daily run (`o` in Settings, `tuimgmt backup remote set|key|sync|off`); target validated against option injection; tested with sshd in the container
 - [x] Optional restic target (encrypted, deduplicated): local folder, sftp, s3, rest; password and S3 keys in root-only files (never on argv); snapshot after the daily run with daily/weekly/monthly retention; `fetch` brings a backup of a snapshot back for the usual restore; Settings `s`, `tuimgmt backup restic …`; `test/itest-restic.sh` (local + sftp, wrong password, option injection)
 
+## 18. PostgreSQL and Redis (optional, after v1 plan)
+
+- [x] Install from Debian's packages: setup `--postgres` / `--redis`, Settings `P` / `K`, `tuimgmt settings postgres|redis on`; localhost only; Dashboard shows the services when installed
+- [x] PostgreSQL per site: role + database it owns, `REVOKE ALL … FROM PUBLIC`, password only via stdin; `DATABASE_URL`; one database per site (MariaDB or PostgreSQL)
+- [x] Redis per site: ACL user limited to `<name>:*` keys and channels, `-@dangerous`; default user off; tuimgmt owns the ACL file (hashes only), admin password in a root-only file, passed via the environment; `REDIS_URL`, `REDIS_PREFIX`
+- [x] Existing sites: `a` on Sites / `tuimgmt site attach <domain> mariadb|postgres|redis` (appends to `.env` as the site user, restarts a running app)
+- [x] Backups: `pg_dump` into `pg.sql.gz`, restored as the site's role; delete with data drops database, role, Redis user and keys
+- [x] Tests: unit tests, `test/itest-pgredis.sh` (cross-site access refused in both, FLUSHDB refused, no passwords in logs, setup idempotent)
+
 ---
 
 ## Milestones
