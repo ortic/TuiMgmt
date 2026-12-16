@@ -15,6 +15,8 @@ import (
 	"tuimgmt/internal/certs"
 	lg "tuimgmt/internal/logs"
 	"tuimgmt/internal/mariadb"
+	"tuimgmt/internal/postgres"
+	"tuimgmt/internal/redis"
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/supervisor"
 	"tuimgmt/internal/sys"
@@ -46,6 +48,10 @@ func (d Deps) managers(log func(string)) (*sites.Manager, *supervisor.Manager) {
 	sm.Certs.Log = log
 	sm.DB = mariadb.NewManager(d.Runner, d.Files)
 	sm.DB.Log = log
+	sm.PG = postgres.NewManager(d.Runner, d.Files)
+	sm.PG.Log = log
+	sm.Redis = redis.NewManager(d.Runner, d.Files)
+	sm.Redis.Log = log
 	return sm, sup
 }
 

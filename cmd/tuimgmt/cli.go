@@ -15,6 +15,8 @@ import (
 	"tuimgmt/internal/bootstrap"
 	"tuimgmt/internal/certs"
 	"tuimgmt/internal/mariadb"
+	"tuimgmt/internal/postgres"
+	"tuimgmt/internal/redis"
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/supervisor"
 	"tuimgmt/internal/sys"
@@ -44,6 +46,10 @@ func managers(dryRun bool) (*sites.Manager, *supervisor.Manager, *sys.DryRunner)
 	sm.Certs.Log = logf
 	sm.DB = mariadb.NewManager(r, f)
 	sm.DB.Log = logf
+	sm.PG = postgres.NewManager(r, f)
+	sm.PG.Log = logf
+	sm.Redis = redis.NewManager(r, f)
+	sm.Redis.Log = logf
 	return sm, sup, d
 }
 
@@ -75,13 +81,29 @@ func signalCtx() (context.Context, context.CancelFunc) {
 // runSite is `tuimgmt site list|add|rm|enable|disable`.
 func runSite(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: tuimgmt site list|add|rm|enable|disable|https|nohttps [flags]\n       tuimgmt site php <domain> <version> | limits <domain> [--upload MB] [--memory MB]\n       tuimgmt site edit <domain> [--aliases a,b] [--redirect-to name|none] [--port N] [--static-path P]\n       tuimgmt site nginx <domain> [--set file|-]   the site's own nginx directives")
+		return fmt.Errorf("usage: tuimgmt site list|add|rm|enable|disable|https|nohttps [flags]\n       tuimgmt site php <domain> <version> | limits <domain> [--upload MB] [--memory MB]\n       tuimgmt site edit <domain> [--aliases a,b] [--redirect-to name|none] [--port N] [--static-path P]\n       tuimgmt site nginx <domain> [--set file|-]   the site's own nginx directives\n       tuimgmt site attach <domain> mariadb|postgres|redis   a database or Redis user for an existing site")
 	}
 	ctx, cancel := signalCtx()
 	defer cancel()
 	fs := flag.NewFlagSet("site "+args[0], flag.ExitOnError)
 	dryRun := fs.Bool("dry-run", false, "show what would change, change nothing")
 	switch args[0] {
+	case "attach":
+		pos := parseInterspersed(fs, args[1:])
+		sm, _, _ := managers(false)
+		if len(pos) != 2 {
+			return fmt.Errorf("usage: tuimgmt site attach <domain> %s", strings.Join(sites.Services, "|"))
+		}
+		st, ok := sm.Get(pos[0])
+		if !ok {
+			return fmt.Errorf("no site %s", pos[0])
+		}
+		_, err := sm.Attach(ctx, st, pos[1])
+		audit(false, "site attach "+st.Domain+" "+pos[1], err)
+		if err == nil {
+			fmt.Println(pos[1], "is set up for", st.Domain, "; the values are at the end of", st.EnvFile())
+		}
+		return err
 	case "list":
 		_ = fs.Parse(args[1:])
 		sm, _, _ := managers(false)
@@ -106,6 +128,8 @@ func runSite(args []string) error {
 			php     = fs.String("php", "", "php: PHP version (default: the newest installed)")
 			noApp   = fs.Bool("no-app", false, "proxy: don't create the Supervisor program")
 			db      = fs.Bool("db", false, "create a MariaDB database + user and put DATABASE_URL into .env")
+			pg      = fs.Bool("pg", false, "create a PostgreSQL database + role instead (DATABASE_URL)")
+			rds     = fs.Bool("redis", false, "create a Redis user (REDIS_URL, REDIS_PREFIX; keys <prefix>*)")
 			https   = fs.Bool("https", false, "get a Let's Encrypt certificate right away")
 			hsts    = fs.Bool("hsts", false, "with --https: send HSTS")
 			skipDNS = fs.Bool("skip-dns-check", false, "with --https: don't check the DNS records first")
@@ -139,7 +163,7 @@ func runSite(args []string) error {
 				s.PHPVersion = vs[len(vs)-1]
 			}
 		}
-		err := sm.Create(ctx, s, sites.CreateOptions{App: !*noApp, Binary: *binary, Node: *node, Health: *health, DB: *db,
+		err := sm.Create(ctx, s, sites.CreateOptions{App: !*noApp, Binary: *binary, Node: *node, Health: *health, DB: *db, PG: *pg, Redis: *rds,
 			HTTPS: *https, TLS: sites.HTTPSOptions{HSTS: *hsts, SkipDNS: *skipDNS}})
 		audit(*dryRun, "site add "+s.Domain, err)
 		if err != nil {

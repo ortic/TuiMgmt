@@ -1,5 +1,6 @@
 // Package bootstrap installs and configures the web stack on the first start:
-// nginx, Supervisor, MariaDB, certbot, ufw, fail2ban and optionally PHP.
+// nginx, Supervisor, MariaDB, certbot, ufw, fail2ban and optionally PHP,
+// PostgreSQL and Redis.
 // Every step can run again; on a server that is already set up it changes
 // nothing.
 package bootstrap
@@ -18,6 +19,8 @@ import (
 
 	"tuimgmt/internal/certs"
 	"tuimgmt/internal/fail2ban"
+	"tuimgmt/internal/postgres"
+	"tuimgmt/internal/redis"
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/supervisor"
 	"tuimgmt/internal/sys"
@@ -26,6 +29,8 @@ import (
 // Options are the choices of the setup wizard.
 type Options struct {
 	PHP         bool
+	Postgres    bool // install PostgreSQL (Debian's)
+	Redis       bool // install Redis (Debian's), with ACL users per site
 	Firewall    bool
 	AutoUpdates bool
 	Email       string // for Let's Encrypt; may be empty
@@ -125,6 +130,12 @@ func Steps(o Options) []Step {
 	}
 	if o.PHP {
 		s = append(s, Step{"Add PHP repository (sury.org)", stepSuryRepo}, Step{"Install PHP", stepPHP})
+	}
+	if o.Postgres {
+		s = append(s, Step{"Install PostgreSQL", stepPostgres})
+	}
+	if o.Redis {
+		s = append(s, Step{"Install Redis", stepRedis})
 	}
 	s = append(s,
 		Step{"Configure nginx", stepNginx},
@@ -531,6 +542,38 @@ func stepCertbot(ctx context.Context, e *Env, _ Options) (bool, error) {
 	}
 	_, err = e.exec(ctx, "systemctl", "enable", "--now", "certbot.timer")
 	return changed, err
+}
+
+// InstallPostgres installs PostgreSQL (Settings).
+func InstallPostgres(ctx context.Context, e *Env) error {
+	_, err := stepPostgres(ctx, e, Options{})
+	return err
+}
+
+// InstallRedis installs Redis and sets up its ACL file (Settings); run
+// again, it puts tuimgmt's settings back.
+func InstallRedis(ctx context.Context, e *Env) error {
+	rd := redis.NewManager(e.Runner, e.Files)
+	rd.Log = e.Log
+	return rd.Install(ctx)
+}
+
+func stepPostgres(ctx context.Context, e *Env, _ Options) (bool, error) {
+	pg := postgres.NewManager(e.Runner, e.Files)
+	pg.Log = e.Log
+	if pg.Installed() {
+		return false, nil
+	}
+	return true, pg.Install(ctx)
+}
+
+func stepRedis(ctx context.Context, e *Env, _ Options) (bool, error) {
+	rd := redis.NewManager(e.Runner, e.Files)
+	rd.Log = e.Log
+	if rd.Installed() && e.Files.Exists(redis.ACLFile) {
+		return false, nil
+	}
+	return true, rd.Install(ctx)
 }
 
 func stepAutoUpdates(ctx context.Context, e *Env, _ Options) (bool, error) {

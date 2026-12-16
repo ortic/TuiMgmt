@@ -12,6 +12,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"tuimgmt/internal/certs"
+	"tuimgmt/internal/postgres"
+	"tuimgmt/internal/redis"
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/supervisor"
 	"tuimgmt/internal/validate"
@@ -42,6 +44,7 @@ var (
 	kHTTPS   = key.NewBinding(key.WithKeys("h"), key.WithHelp("h", "HTTPS"))
 	kEdit    = key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "change"))
 	kLimits  = key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "limits"))
+	kAttach  = key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "add database/Redis"))
 	kSitePHP = key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "PHP version"))
 	kSiteLog = key.NewBinding(key.WithKeys("l", "L"), key.WithHelp("l/L", "access/error log"))
 	kMove    = key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑↓", "select"))
@@ -102,7 +105,7 @@ func (s *sitesScreen) Keys() []key.Binding {
 	if s.bk != nil {
 		return []key.Binding{kMove, kBackupNow, kRestFiles, kRestDB, kBack}
 	}
-	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kEdit, kSiteLog, kSitePHP, kLimits, kNginx, kBackups, kListFilter, kDelete, kRefresh}
+	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kEdit, kSiteLog, kSitePHP, kAttach, kLimits, kNginx, kBackups, kListFilter, kDelete, kRefresh}
 }
 
 func (s *sitesScreen) load() tea.Cmd {
@@ -194,6 +197,14 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 					return sm.SetLimits(ctx, site, up, mem)
 				})
 			}
+			if strings.HasPrefix(s.form.title, "Add to ") {
+				site, what := s.target, s.form.val("what")
+				kind := map[string]string{"MariaDB": "mariadb", "PostgreSQL": "postgres", "Redis": "redis"}[what]
+				return s.start(what+" for "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
+					_, err := sm.Attach(ctx, site, kind)
+					return err
+				})
+			}
 			if strings.HasPrefix(s.form.title, "PHP version of ") {
 				site, v := s.target, s.form.val("version")
 				return s.start("PHP "+v+" for "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
@@ -248,6 +259,33 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 			f.choice("version", "Version", others, 0, "")
 			s.form, s.target, s.mode = f, site, modeForm
 		}
+	case "a":
+		site, ok := s.selected()
+		if !ok {
+			return nil
+		}
+		if !site.Managed || site.Type == sites.Static {
+			s.msg, s.msgErr, s.logs = "only proxy and PHP sites made by tuimgmt get a database or Redis", true, nil
+			return nil
+		}
+		var opts []string
+		if site.DB == "" && site.PG == "" {
+			opts = append(opts, "MariaDB")
+			if s.deps.Files.Exists(postgres.Marker) {
+				opts = append(opts, "PostgreSQL")
+			}
+		}
+		if site.Redis == "" && s.deps.Files.Exists(redis.Binary) {
+			opts = append(opts, "Redis")
+		}
+		if len(opts) == 0 {
+			s.msg, s.msgErr, s.logs = "nothing to add (PostgreSQL and Redis are installed in Settings)", true, nil
+			return nil
+		}
+		f := newForm("Add to "+site.Domain, "Add")
+		f.intro = "Makes it for the site and appends its URL to " + site.EnvFile() + "; a running app restarts to read it."
+		f.choice("what", "Add", opts, 0, "")
+		s.form, s.target, s.mode = f, site, modeForm
 	case "c":
 		if site, ok := s.selected(); ok {
 			if !site.Managed {
@@ -356,8 +394,14 @@ func (s *sitesScreen) openNew() {
 	kind.show = withApp
 	f.text("binary", "File name", "", "in app/; empty: the user name (Rust) or server.js (Node)").show = withApp
 	f.text("health", "Health check", "/", "path that must answer below 500 after a deploy").show = withApp
-	f.check("db", "Database", false, "MariaDB database + user named after the domain; DATABASE_URL goes into .env").show = func() bool {
-		return typ.options[typ.sel] != string(sites.Static)
+	notStatic := func() bool { return typ.options[typ.sel] != string(sites.Static) }
+	dbs := []string{"none", "MariaDB"}
+	if s.deps.Files.Exists(postgres.Marker) {
+		dbs = append(dbs, "PostgreSQL")
+	}
+	f.choice("db", "Database", dbs, 0, "a database + user named after the domain; DATABASE_URL goes into .env").show = notStatic
+	if s.deps.Files.Exists(redis.Binary) {
+		f.check("redis", "Redis", false, "a Redis user for keys <name>:*; REDIS_URL and REDIS_PREFIX go into .env").show = notStatic
 	}
 	https := f.check("https", "HTTPS", false, "get a Let's Encrypt certificate right away (the DNS must point here)")
 	f.check("skipdns", "Skip DNS check", false, "if the server is behind NAT or a proxy like Cloudflare").show = func() bool { return https.on }
@@ -383,7 +427,9 @@ func (s *sitesScreen) submitNew() tea.Cmd {
 	if site.User == "" && site.Domain != "" {
 		site.User = validate.UserFromDomain(site.Domain)
 	}
-	opts := sites.CreateOptions{DB: f.on("db") && site.Type != sites.Static, HTTPS: f.on("https"), TLS: sites.HTTPSOptions{SkipDNS: f.on("skipdns")}}
+	dyn := site.Type != sites.Static
+	opts := sites.CreateOptions{DB: dyn && f.val("db") == "MariaDB", PG: dyn && f.val("db") == "PostgreSQL",
+		Redis: dyn && f.has("redis") && f.on("redis"), HTTPS: f.on("https"), TLS: sites.HTTPSOptions{SkipDNS: f.on("skipdns")}}
 	switch site.Type {
 	case sites.Proxy:
 		p, err := strconv.Atoi(f.val("port"))
@@ -452,8 +498,18 @@ func (s *sitesScreen) openDelete(site sites.Site) {
 	f.intro = "Removes the nginx config, the app (Supervisor program), the PHP pool and the certificate of the site."
 	f.check("files", "Delete the files", false, site.Dir())
 	f.check("user", "Delete the user", false, "the Linux user "+site.User+" with its whole home, if no other site uses it")
+	var drop []string
 	if site.DB != "" {
-		f.check("db", "Drop the database", false, "the database "+site.DB+" with all its tables, and its user")
+		drop = append(drop, "the MariaDB database "+site.DB+" with its user")
+	}
+	if site.PG != "" {
+		drop = append(drop, "the PostgreSQL database "+site.PG+" with its role")
+	}
+	if site.Redis != "" {
+		drop = append(drop, "the Redis user "+site.Redis+" with its keys")
+	}
+	if len(drop) > 0 {
+		f.check("db", "Drop the data", false, strings.Join(drop, "; "))
 	}
 	f.text("confirm", "Type the domain", "", "to confirm: "+site.Domain)
 	s.form, s.target, s.mode = f, site, modeConfirm
@@ -465,7 +521,7 @@ func (s *sitesScreen) submitDelete() tea.Cmd {
 		f.err = "type " + site.Domain + " to confirm"
 		return nil
 	}
-	o := sites.DeleteOptions{Files: f.on("files"), User: f.on("user"), DB: site.DB != "" && f.on("db")}
+	o := sites.DeleteOptions{Files: f.on("files"), User: f.on("user"), DB: f.has("db") && f.on("db")}
 	return s.start("delete "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
 		return sm.Delete(ctx, site, o)
 	})
@@ -579,6 +635,12 @@ func (s *sitesScreen) detailView(width int) string {
 	}
 	if site.DB != "" {
 		b.WriteString(row("Database", site.DB+" (user "+site.DB+"@localhost, DATABASE_URL in .env)"))
+	}
+	if site.PG != "" {
+		b.WriteString(row("Postgres", site.PG+" (role "+site.PG+", DATABASE_URL in .env)"))
+	}
+	if site.Redis != "" {
+		b.WriteString(row("Redis", "user "+site.Redis+", keys "+site.Redis+":* (REDIS_URL, REDIS_PREFIX in .env)"))
 	}
 	b.WriteString(row("Logs", "/var/log/nginx/"+site.Domain+".{access,error}.log"))
 	return b.String()

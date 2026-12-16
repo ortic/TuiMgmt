@@ -98,6 +98,16 @@ func (f *form) val(key string) string {
 
 func (f *form) on(key string) bool { return f.get(key).on }
 
+// has tells whether the form has a field (some are only added sometimes).
+func (f *form) has(key string) bool {
+	for _, fl := range f.fields {
+		if fl.key == key {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *form) visible(i int) bool {
 	return i >= len(f.fields) || f.fields[i].show == nil || f.fields[i].show()
 }

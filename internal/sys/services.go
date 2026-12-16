@@ -2,6 +2,7 @@ package sys
 
 import (
 	"context"
+	"slices"
 	"strings"
 )
 
@@ -23,9 +24,28 @@ var CoreServices = []ServiceState{
 	{Unit: "certbot.timer", Label: "certbot renewal"},
 }
 
-// ServiceStates asks systemd about the core services and every PHP-FPM version.
+// OptionalServices are shown when they are installed.
+var OptionalServices = []ServiceState{
+	{Unit: "postgresql.service", Label: "PostgreSQL"},
+	{Unit: "redis-server.service", Label: "Redis"},
+}
+
+// ServiceStates asks systemd about the core services, the optional ones
+// that are installed and every PHP-FPM version.
 func ServiceStates(ctx context.Context, r Runner) ([]ServiceState, error) {
-	units := append([]ServiceState(nil), CoreServices...)
+	units, err := serviceStates(ctx, r)
+	n := len(CoreServices)
+	out := units[:n:n]
+	for _, u := range units[n:] {
+		if u.Installed || !slices.ContainsFunc(OptionalServices, func(o ServiceState) bool { return o.Unit == u.Unit }) {
+			out = append(out, u)
+		}
+	}
+	return out, err
+}
+
+func serviceStates(ctx context.Context, r Runner) ([]ServiceState, error) {
+	units := append(append([]ServiceState(nil), CoreServices...), OptionalServices...)
 	if res, err := r.Query(ctx, "systemctl", "list-units", "--all", "--type=service",
 		"--no-legend", "--plain", "php*-fpm.service"); err == nil {
 		units = append(units, ParsePHPFPMUnits(res.Stdout)...)

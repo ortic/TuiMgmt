@@ -86,7 +86,7 @@ On a server that isn't set up yet, tuimgmt opens a setup wizard. It checks the s
 Without the TUI, e.g. from a script:
 
 ```
-sudo tuimgmt setup --yes [--php] [--no-firewall] [--no-auto-updates] [--email you@example.com]
+sudo tuimgmt setup --yes [--php] [--postgres] [--redis] [--no-firewall] [--no-auto-updates] [--email you@example.com]
 sudo tuimgmt setup --dry-run      # list the changes only
 ```
 
@@ -216,6 +216,21 @@ tuimgmt db query shop "update orders set state='done' where id=7" --write
 
 **SQL console**: `c` opens it for the selected database (or for none, in the users view). It is read-only by default: one `SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN` or `WITH` statement at a time, in a read-only transaction that is rolled back, for at most 30 s. `ctrl+t` switches to write mode; statements in write mode go into the audit log, with passwords masked. `↑↓` browse the history, `pgup`/`pgdn` and `shift+←→` scroll the result (at most 5000 lines). The client runs with `--sandbox`, so client commands such as `\!` are refused.
 
+## PostgreSQL and Redis
+
+Both are optional and come from Debian's own packages (PostgreSQL 15 on Debian 12, 17 on Debian 13; Redis 7.0 and 8.0). They listen on localhost only. Install them with `--postgres` and `--redis` in the setup, or later in Settings (`P`, `K`) or with `tuimgmt settings postgres on` / `tuimgmt settings redis on`.
+
+**PostgreSQL**: a site gets a database instead of a MariaDB one (one database per site). It gets a role of the same name with a random password, owns the database, and no other role may connect to it. `DATABASE_URL=postgres://…@127.0.0.1:5432/<name>` goes into `.env`. Site backups include it (`pg.sql.gz`, made with `pg_dump`). A restore loads it as the site's role, so the tables keep belonging to the site. Deleting the site with its data drops the database and the role.
+
+**Redis**: the passwordless default user is turned off. Each site gets an ACL user that may only use keys and channels starting with its prefix. `REDIS_URL=redis://<name>:…@127.0.0.1:6379/0` and `REDIS_PREFIX=<name>:` go into `.env`; Laravel uses `REDIS_PREFIX` as it is, and other apps put it in front of their keys. Commands that reach all keys (`FLUSHDB`, `FLUSHALL`, `KEYS`, `CONFIG`, …) are refused for site users, so clear a cache by deleting its keys, not with `FLUSHDB`. Redis data isn't in the backups: use it for caches, sessions and queues. tuimgmt keeps the ACL file (`/etc/redis/users.acl`, password hashes only) and administers Redis as the user `tuimgmt`, whose password is in `/etc/tuimgmt/redis.pass`.
+
+```sh
+tuimgmt site add --domain shop.example.com --pg --redis       # or --db for MariaDB
+tuimgmt site attach blog.example.com postgres                  # or mariadb, redis: for an existing site (a in Sites)
+REDISCLI_AUTH=$(cat /etc/tuimgmt/redis.pass) redis-cli --user tuimgmt info keyspace   # as root, by hand
+sudo -u postgres psql shop_example_com                                                # likewise
+```
+
 ## Logs
 
 The **Logs** screen (4) lists the logs this server has: nginx (global and per site), the apps' stdout/stderr, Supervisor, MariaDB, PHP-FPM, fail2ban, certbot, the firewall, SSH logins, the tuimgmt audit log and the journal. `l`/`L` on a site and `l`/`o` on an app open its log directly.
@@ -273,6 +288,7 @@ test/itest-edit.sh 13            # change names, www redirect, port (with Pebble
 test/itest-acme.sh 13            # upgrade from an older build: challenges move to /var/www/acme
 test/itest-backup.sh 13          # backups, restore, schedule, rsync copy (after itest.sh)
 test/itest-restic.sh 13          # restic: local and sftp repository, fetch + restore (after itest.sh)
+test/itest-pgredis.sh 13         # PostgreSQL and Redis: isolation between sites, backup, attach (after itest.sh)
 test/itest.sh 12 && test/itest-sites.sh 12 && test/itest-certs.sh 12 && test/itest-fw.sh 12 && test/itest-db.sh 12 && test/itest-users.sh 12 && test/itest-settings.sh 12
 ```
 

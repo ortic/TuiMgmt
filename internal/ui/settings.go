@@ -27,6 +27,8 @@ type (
 		auto     bool
 		backups  bool
 		reboot   bool
+		pg       string // "": not installed; else version and databases
+		redis    string // "": not installed; else version, users, memory
 	}
 	settingsPendingMsg struct {
 		n   int
@@ -54,6 +56,8 @@ var (
 	kBackupSch  = key.NewBinding(key.WithKeys("b"), key.WithHelp("b", "daily backups"))
 	kBackupRem  = key.NewBinding(key.WithKeys("o"), key.WithHelp("o", "copy backups to"))
 	kRestic     = key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "restic"))
+	kPostgres   = key.NewBinding(key.WithKeys("P"), key.WithHelp("P", "PostgreSQL"))
+	kRedis      = key.NewBinding(key.WithKeys("K"), key.WithHelp("K", "Redis"))
 	kUpgrade    = key.NewBinding(key.WithKeys("u"), key.WithHelp("u", "upgrade now"))
 	kReboot     = key.NewBinding(key.WithKeys("R"), key.WithHelp("R", "reboot"))
 )
@@ -114,7 +118,7 @@ func (s *settingsScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kInstallPHP, kRemovePHP, kEmail, kPorts, kAuto, kBackupSch, kBackupRem, kRestic, kUpgrade, kReboot, kRefresh}
+	return []key.Binding{kMove, kInstallPHP, kRemovePHP, kEmail, kPorts, kAuto, kBackupSch, kBackupRem, kRestic, kPostgres, kRedis, kUpgrade, kReboot, kRefresh}
 }
 
 func (s *settingsScreen) env(log func(string)) *bootstrap.Env {
@@ -141,6 +145,20 @@ func (s *settingsScreen) load() tea.Cmd {
 			res, _ := d.Runner.Query(ctx, "systemctl", "is-active", "php"+v+"-fpm")
 			p.active = strings.TrimSpace(res.Stdout)
 			m.php = append(m.php, p)
+		}
+		if sm.PG.Installed() {
+			dbs, err := sm.PG.Databases(ctx)
+			m.pg = sm.PG.Version(ctx) + " · " + plural(len(dbs), "database")
+			if err != nil {
+				m.pg = "not answering: " + firstLine(err.Error())
+			}
+		}
+		if sm.Redis.Installed() {
+			users, err := sm.Redis.Users()
+			m.redis = sm.Redis.Version(ctx) + " · " + plural(len(users), "user") + " · " + sm.Redis.Memory(ctx) + " used"
+			if err != nil {
+				m.redis = "installed, not set up by tuimgmt (K sets it up)"
+			}
 		}
 		m.auto = bootstrap.AutoUpdatesOn(ctx, d.Runner)
 		m.backups = backup.NewManager(d.Runner, d.Files, nil).Scheduled()
@@ -322,6 +340,22 @@ func (s *settingsScreen) key(msg tea.KeyMsg) tea.Cmd {
 		f.get("s3id").show, f.get("s3key").show = isS3, isS3
 		f.check("now", "Snapshot now", true, "")
 		s.form, s.formKind, s.mode = f, "restic", modeForm
+	case "P":
+		if s.data.pg != "" {
+			s.msg, s.msgErr, s.logs = "PostgreSQL is installed; sites get a database with n (new) or a (add) on the Sites screen", false, nil
+			return nil
+		}
+		f := newForm("Install PostgreSQL", "Install")
+		f.intro = "Installs PostgreSQL from Debian's packages. It listens on localhost only. Sites then get a database with a role of their own (Sites: n or a), closed to the other sites; backups include it."
+		s.form, s.formKind, s.mode = f, "postgres", modeForm
+	case "K":
+		f := newForm("Install Redis", "Install")
+		f.intro = "Installs Redis from Debian's packages (localhost only) and turns off its passwordless default user. Each site gets a user of its own that may only use keys starting with its prefix (REDIS_PREFIX); FLUSHDB, KEYS and other commands that reach all keys are refused. Redis isn't in the backups: use it for caches, sessions and queues."
+		if s.data.redis != "" {
+			f.title, f.submit = "Redis set-up", "Repair"
+			f.intro = "Writes tuimgmt's Redis ACL settings again (the site users stay) and restarts Redis."
+		}
+		s.form, s.formKind, s.mode = f, "redis", modeForm
 	case "u":
 		return s.start("install updates", true, func(ctx context.Context, e *bootstrap.Env, note *string) error {
 			err := bootstrap.Upgrade(ctx, e)
@@ -472,6 +506,14 @@ func (s *settingsScreen) submit() tea.Cmd {
 			}
 			return nil
 		})
+	case "postgres":
+		return s.start("install PostgreSQL", true, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
+			return bootstrap.InstallPostgres(ctx, e)
+		})
+	case "redis":
+		return s.start("set up Redis", true, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
+			return bootstrap.InstallRedis(ctx, e)
+		})
 	case "backups":
 		keep, err := strconv.Atoi(f.val("keep"))
 		if err != nil || keep < 1 || keep > 365 {
@@ -592,6 +634,16 @@ func (s *settingsScreen) View(width, height int) string {
 		rs = styleOK.Render(d.state.BackupRestic) + styleDim.Render(" (after each daily run)")
 	}
 	row("restic", rs+styleDim.Render("  s"))
+	pg := styleDim.Render("not installed")
+	if d.pg != "" {
+		pg = styleOK.Render(d.pg)
+	}
+	row("PostgreSQL", pg+styleDim.Render("  P"))
+	rd := styleDim.Render("not installed")
+	if d.redis != "" {
+		rd = styleOK.Render(d.redis)
+	}
+	row("Redis", rd+styleDim.Render("  K"))
 	upd := styleDim.Render("checking…")
 	if p := s.pending; p != nil {
 		switch {
@@ -616,3 +668,11 @@ func (s *settingsScreen) View(width, height int) string {
 
 // Paths names the state file for messages.
 func (m settingsLoadedMsg) Paths() string { return "/etc/tuimgmt/state.json" }
+
+// plural is "1 user", "2 users".
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}
