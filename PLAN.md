@@ -89,8 +89,8 @@ Runs when `/etc/tuimgmt/state.json` is missing (or with `--bootstrap`). A wizard
 
 - [x] Layout: sidebar menu, main panel, status bar with key hints
   - Menu: **Dashboard, Sites, Apps, Logs, Users, MariaDB, Firewall, Fail2ban, Certificates, Settings**
-- [ ] Keys: `↑↓/jk` move, `enter` open, `esc` back, `/` filter, `n` new, `e` edit, `d` delete, `r` refresh, `?` help, `q` quit
-- [ ] Shared components: table with filter, form (text, select, checkbox, password) with validation, confirm dialog (for destructive actions you type the name), messages, spinner, scrollable viewport
+- [x] Keys: `↑↓/jk` move, `enter` open, `esc` back, `/` filter (Sites, Apps, Users, MariaDB, Logs), `n` new, `e`/`c` edit, `d` delete, `r` refresh, `?` help, `q` quit
+- [x] Shared components: table, list filter (`listFilter`), form (text, select, checkbox, password) with validation, confirm dialog (for destructive actions you type the name), messages, spinner, scrollable viewport
 - [x] Works in 80×24 and adapts when the window is resized; works in a plain SSH terminal (16-color fallback, `NO_COLOR`)
 - [x] Long jobs run in a goroutine and report back via `tea.Msg`; the UI never freezes
 - [x] **Dashboard** (read-only): hostname, OS, kernel, uptime, load, RAM, swap, disk; status of the services (nginx, supervisor, mariadb, php-fpm if installed, ufw, fail2ban, certbot timer); pending apt updates, reboot required; refreshes every 5 s; scrolls on small terminals

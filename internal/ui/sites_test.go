@@ -229,3 +229,45 @@ func TestAppsQueuePresetAndEdit(t *testing.T) {
 		t.Fatalf("after edit:\n%s", b)
 	}
 }
+
+func TestListFilter(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"etc/nginx/sites-available", "etc/nginx/sites-enabled", "etc/supervisor/conf.d"} {
+		os.MkdirAll(filepath.Join(root, d), 0o755)
+	}
+	for _, st := range []sites.Site{{Domain: "shop.ch", User: "shop", Type: sites.Static}, {Domain: "blog.ch", User: "blog", Type: sites.Static}, {Domain: "api.ch", User: "api", Type: sites.Static}} {
+		conf, _ := sites.RenderVhost(st, sites.VhostEnv{})
+		os.WriteFile(filepath.Join(root, "etc/nginx/sites-available", st.Domain+".conf"), conf, 0o644)
+	}
+	f := &sys.FakeRunner{}
+	f.Default(sys.Result{})
+	ss := newSitesScreen(Deps{Runner: f, Files: sys.NewRealFiles(root, ""), Paths: sys.PathsUnder(root)})
+	var s Screen = ss
+	s = runCmds(t, s, s.Init())
+	s, _ = s.Update(press("/"))
+	if !ss.CapturesInput() {
+		t.Fatal("typing the filter should capture keys")
+	}
+	s = typeText(t, s, "BLO")
+	v := s.View(90, 20)
+	checkSize(t, fit(v, 90, 20), 90, 20)
+	if !strings.Contains(v, "blog.ch") || strings.Contains(v, "shop.ch") || strings.Contains(v, "api.ch") {
+		t.Fatalf("filtered:\n%s", v)
+	}
+	s, _ = s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if ss.CapturesInput() || !ss.InSubView() || !strings.Contains(s.View(90, 20), "filter “blo”: 1 of 3") {
+		t.Fatalf("kept filter:\n%s", s.View(90, 20))
+	}
+	if site, _ := ss.selected(); site.Domain != "blog.ch" {
+		t.Fatalf("selected %s", site.Domain)
+	}
+	s, _ = s.Update(press("/"))
+	s = typeText(t, s, "x")
+	if !strings.Contains(s.View(90, 20), "nothing matches") {
+		t.Fatalf("no match:\n%s", s.View(90, 20))
+	}
+	_, _ = s.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if ss.InSubView() || len(ss.list) != 3 {
+		t.Fatalf("esc should clear: %d", len(ss.list))
+	}
+}

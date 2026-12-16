@@ -45,6 +45,8 @@ var (
 type usersScreen struct {
 	deps           Deps
 	list           []users.User
+	all            []users.User
+	filter         listFilter
 	sites          map[string][]string
 	loadErr        error
 	loaded         bool
@@ -72,10 +74,22 @@ func newUsersScreen(deps Deps) *usersScreen { return &usersScreen{deps: deps} }
 
 func (s *usersScreen) Title() string       { return "Users" }
 func (s *usersScreen) Init() tea.Cmd       { return s.load() }
-func (s *usersScreen) CapturesInput() bool { return s.mode == modeForm }
-func (s *usersScreen) InSubView() bool     { return s.keysOf != nil && s.mode == modeList }
+func (s *usersScreen) CapturesInput() bool { return s.mode == modeForm || s.filter.typing }
+func (s *usersScreen) InSubView() bool {
+	return s.mode == modeList && (s.keysOf != nil || s.filter.active())
+}
+
+func (s *usersScreen) applyFilter() {
+	s.list = keep(s.all, func(u users.User) bool {
+		return s.filter.match(u.Name, strings.Join(u.Groups, " "), strings.Join(s.sites[u.Name], " "))
+	})
+	s.cursor = max(0, min(s.cursor, len(s.list)-1))
+}
 
 func (s *usersScreen) Keys() []key.Binding {
+	if s.filter.typing {
+		return []key.Binding{kFilterIn}
+	}
 	switch {
 	case s.mode == modeForm:
 		return formKeys
@@ -84,7 +98,7 @@ func (s *usersScreen) Keys() []key.Binding {
 	case s.keysOf != nil:
 		return []key.Binding{kMove, kAddKey, kRmKey, kBack}
 	}
-	return []key.Binding{kMove, kKeys, kNew, kShell, kSudo, kGroups, kPasswd, kLock, kSFTP, kDelete}
+	return []key.Binding{kMove, kKeys, kNew, kShell, kSudo, kGroups, kPasswd, kLock, kSFTP, kListFilter, kDelete}
 }
 
 func (s *usersScreen) manager(log func(string)) *users.Manager {
@@ -131,10 +145,11 @@ func (s *usersScreen) start(title string, fn func(ctx context.Context, m *users.
 func (s *usersScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 	switch msg := msg.(type) {
 	case usersLoadedMsg:
-		s.list, s.sites, s.loadErr, s.loaded = msg.list, msg.sites, msg.err, true
+		s.all, s.sites, s.loadErr, s.loaded = msg.list, msg.sites, msg.err, true
+		s.applyFilter()
 		s.cursor = max(0, min(s.cursor, len(s.list)-1))
 		if s.keysOf != nil {
-			for _, u := range s.list {
+			for _, u := range s.all {
 				if u.Name == s.keysOf.Name {
 					u := u
 					s.keysOf = &u
@@ -175,6 +190,14 @@ func (s *usersScreen) selected() (users.User, bool) {
 }
 
 func (s *usersScreen) key(msg tea.KeyMsg) tea.Cmd {
+	if s.mode == modeList && s.keysOf == nil {
+		if h, ch, cmd := s.filter.key(msg); h {
+			if ch {
+				s.applyFilter()
+			}
+			return cmd
+		}
+	}
 	switch s.mode {
 	case modeForm:
 		act, cmd := s.form.Update(msg)
@@ -412,11 +435,17 @@ func (s *usersScreen) View(width, height int) string {
 		b.WriteString(styleErr.Render(wrap("Can't read /etc/passwd: "+s.loadErr.Error(), width)) + "\n")
 	}
 	result := resultView(s.msg, s.msgErr, s.logs, width)
-	if len(s.list) == 0 {
+	if fl := s.filter.line(width, len(s.list), len(s.all)); fl != "" {
+		b.WriteString(fl + "\n")
+	}
+	if len(s.all) == 0 {
 		b.WriteString("\nNo users yet. Press " + styleBold.Render("n") + " to create one.\n" + result)
 		return b.String()
 	}
 	me := users.Current()
+	if len(s.list) == 0 {
+		return b.String() + styleDim.Render("nothing matches")
+	}
 	rows := make([][]string, len(s.list))
 	for i, u := range s.list {
 		name := u.Name

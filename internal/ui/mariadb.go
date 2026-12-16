@@ -35,15 +35,18 @@ const (
 )
 
 type mariadbScreen struct {
-	deps    Deps
-	dbs     []mariadb.DB
-	users   []mariadb.User
-	grants  []mariadb.Grant
-	loadErr error
-	loaded  bool
-	view    int
-	cur     [2]int
-	off     [2]int
+	allDBs   []mariadb.DB
+	allUsers []mariadb.User
+	filter   listFilter
+	deps     Deps
+	dbs      []mariadb.DB
+	users    []mariadb.User
+	grants   []mariadb.Grant
+	loadErr  error
+	loaded   bool
+	view     int
+	cur      [2]int
+	off      [2]int
 
 	mode     screenMode
 	form     *form
@@ -61,12 +64,26 @@ type mariadbScreen struct {
 
 func newMariaDBScreen(deps Deps) *mariadbScreen { return &mariadbScreen{deps: deps} }
 
-func (s *mariadbScreen) Title() string       { return "MariaDB" }
-func (s *mariadbScreen) Init() tea.Cmd       { return s.load() }
-func (s *mariadbScreen) CapturesInput() bool { return s.mode == modeForm || s.console != nil }
-func (s *mariadbScreen) InSubView() bool     { return s.console != nil }
+func (s *mariadbScreen) Title() string { return "MariaDB" }
+func (s *mariadbScreen) Init() tea.Cmd { return s.load() }
+func (s *mariadbScreen) CapturesInput() bool {
+	return s.mode == modeForm || s.console != nil || s.filter.typing
+}
+func (s *mariadbScreen) InSubView() bool {
+	return s.console != nil || (s.mode == modeList && s.filter.active())
+}
+
+func (s *mariadbScreen) applyFilter() {
+	s.dbs = keep(s.allDBs, func(d mariadb.DB) bool { return s.filter.match(d.Name) })
+	s.users = keep(s.allUsers, func(u mariadb.User) bool { return s.filter.match(u.String()) })
+	s.cur[viewDBs] = max(0, min(s.cur[viewDBs], len(s.dbs)-1))
+	s.cur[viewUsers] = max(0, min(s.cur[viewUsers], len(s.users)-1))
+}
 
 func (s *mariadbScreen) Keys() []key.Binding {
+	if s.filter.typing {
+		return []key.Binding{kFilterIn}
+	}
 	if s.console != nil {
 		return []key.Binding{kSQLRun, kSQLHist, kSQLScroll, kSQLWrite, kSQLClose}
 	}
@@ -77,9 +94,9 @@ func (s *mariadbScreen) Keys() []key.Binding {
 		return nil
 	}
 	if s.view == viewUsers {
-		return []key.Binding{kMove, kView, kNew, kGrant, kRevoke, kPasswd, kDelete, kConsole}
+		return []key.Binding{kMove, kView, kNew, kGrant, kRevoke, kPasswd, kDelete, kConsole, kListFilter}
 	}
-	return []key.Binding{kMove, kView, kNew, kConsole, kDump, kImport, kDelete, kRefresh}
+	return []key.Binding{kMove, kView, kNew, kConsole, kDump, kImport, kListFilter, kDelete, kRefresh}
 }
 
 func (s *mariadbScreen) manager(log func(string)) *mariadb.Manager {
@@ -113,7 +130,8 @@ func (s *mariadbScreen) start(title string, fn func(ctx context.Context, m *mari
 func (s *mariadbScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 	switch msg := msg.(type) {
 	case dbLoadedMsg:
-		s.dbs, s.users, s.grants, s.loadErr, s.loaded = msg.dbs, msg.users, msg.grants, msg.err, true
+		s.allDBs, s.allUsers, s.grants, s.loadErr, s.loaded = msg.dbs, msg.users, msg.grants, msg.err, true
+		s.applyFilter()
 		s.cur[viewDBs] = max(0, min(s.cur[viewDBs], len(s.dbs)-1))
 		s.cur[viewUsers] = max(0, min(s.cur[viewUsers], len(s.users)-1))
 	case dataChangedMsg:
@@ -163,14 +181,22 @@ func (s *mariadbScreen) selUser() (mariadb.User, bool) {
 }
 
 func (s *mariadbScreen) dbNames() []string {
-	n := make([]string, len(s.dbs))
-	for i, d := range s.dbs {
+	n := make([]string, len(s.allDBs))
+	for i, d := range s.allDBs {
 		n[i] = d.Name
 	}
 	return n
 }
 
 func (s *mariadbScreen) key(msg tea.KeyMsg) tea.Cmd {
+	if s.mode == modeList {
+		if h, ch, cmd := s.filter.key(msg); h {
+			if ch {
+				s.applyFilter()
+			}
+			return cmd
+		}
+	}
 	switch s.mode {
 	case modeForm:
 		act, cmd := s.form.Update(msg)
@@ -434,6 +460,9 @@ func (s *mariadbScreen) View(width, height int) string {
 	if s.loadErr != nil {
 		b.WriteString(styleErr.Render(wrap("mariadb: "+firstLine(s.loadErr.Error()), width)) + "\n")
 	}
+	if fl := s.filter.line(width, len(s.dbs)+len(s.users), len(s.allDBs)+len(s.allUsers)); fl != "" {
+		b.WriteString(fl + "\n")
+	}
 	result := resultView(s.msg, s.msgErr, s.logs, width)
 	var rows [][]string
 	var cols []column
@@ -467,6 +496,9 @@ func (s *mariadbScreen) View(width, height int) string {
 			rows = append(rows, []string{u.Name, u.Host, strings.Join(ds, " ")})
 		}
 		empty = "No users yet. Press " + styleBold.Render("n") + " to create one."
+	}
+	if len(rows) == 0 && s.filter.text != "" {
+		empty = styleDim.Render("nothing matches")
 	}
 	if len(rows) == 0 {
 		b.WriteString("\n" + empty + "\n" + result)

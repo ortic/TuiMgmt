@@ -240,3 +240,5 @@ test/itest.sh 12 && test/itest-sites.sh 12 && test/itest-certs.sh 12 && test/ite
 ## Keys
 
 `↑↓`/`jk` move · `enter` open · `esc` back to the menu · `tab` switch panel · `1`…`9`, `0` jump to a screen · `r` refresh · `?` help · `q` quit
+
+In the lists of Sites, Apps, Users, MariaDB and Logs, `/` filters: the list narrows with each key you type, `enter` keeps the filter, and `esc` clears it (a second `esc` goes back to the menu).
