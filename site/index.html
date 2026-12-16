@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TuiMgmt — Run a Debian Web Server From a Terminal UI, Over SSH</title>
+<meta name="description" content="TuiMgmt is a terminal UI for one Debian 12/13 web server, started over SSH: nginx as a reverse proxy for your Rust, Node.js or PHP apps, Supervisor, MariaDB, PostgreSQL, Redis, Let's Encrypt, ufw, fail2ban, backups and alerts. No web panel, no agent, no extra port.">
+<link rel="canonical" href="{{ base_url }}">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#0f8a5f">
+<meta property="og:type" content="website">
+<meta property="og:title" content="TuiMgmt — run a Debian web server from a terminal UI">
+<meta property="og:description" content="ssh -t server sudo tuimgmt: sites, apps, certificates, databases, firewall, logs and backups in one TUI.">
+<meta property="og:url" content="{{ base_url }}">
+<meta property="og:image" content="{{ base_url }}img/dashboard.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap top-inner">
+    <a class="brand" href="#" aria-label="TuiMgmt home">
+      <img src="icon.svg" alt="" width="28" height="28">
+      <span>TuiMgmt</span>
+    </a>
+    <nav aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="#screens">Screens</a>
+      <a href="#faq">FAQ</a>
+      <a href="https://github.com/ortic/TuiMgmt">GitHub</a>
+      <a class="btn btn-primary btn-small" href="#install">Install</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="hero">
+  <div class="wrap hero-text">
+    <p class="eyebrow">A server panel that lives in your terminal</p>
+    <h1>Your web server, <span class="accent">one SSH command away.</span></h1>
+    <p class="lead">TuiMgmt sets up a Debian 12 or 13 server and runs it from a terminal UI: sites behind nginx, your Rust, Node.js or PHP apps under Supervisor, Let's Encrypt certificates, MariaDB, PostgreSQL and Redis, the firewall, fail2ban, logs, users and backups. No web panel to expose, no agent, no extra port.</p>
+    <div class="terminal" aria-label="Starting it">
+      <span class="prompt">$</span> <code>ssh -t server sudo tuimgmt</code>
+      <button class="copy" type="button" data-copy="ssh -t server sudo tuimgmt" aria-label="Copy the command">Copy</button>
+    </div>
+    <div class="actions">
+      <a class="btn btn-primary btn-large" href="#install">Install it</a>
+      <a class="btn btn-secondary btn-large" href="https://github.com/ortic/TuiMgmt">Source on GitHub</a>
+    </div>
+    <p class="hero-note">{{ version_note }} · Debian 12 and 13 · amd64 and arm64</p>
+    <ul class="chips" aria-label="At a glance">
+      <li>Single static binary</li>
+      <li>Every command also without the TUI</li>
+      <li>Dry run for everything</li>
+      <li>Audit log of every change</li>
+    </ul>
+  </div>
+  <div class="wrap">
+    <figure class="hero-shot">
+      <img src="img/dashboard.png" width="1672" height="1080"
+           alt="The dashboard in a terminal: system load, disk and memory, the services with their state, the managed sites and apps, and pending updates">
+    </figure>
+  </div>
+</section>
+
+<section class="stack">
+  <div class="wrap">
+    <h2 class="small-title">What it sets up and manages</h2>
+    <ul class="pills">
+      <li>nginx</li><li>Supervisor</li><li>MariaDB</li><li>PostgreSQL</li><li>Redis</li><li>certbot</li>
+      <li>ufw</li><li>fail2ban</li><li>PHP-FPM (sury)</li><li>Node.js</li><li>systemd timers</li><li>restic</li><li>rsync</li>
+    </ul>
+  </div>
+</section>
+
+<section id="features" class="section">
+  <div class="wrap">
+    <h2>Everything a web server needs, without a web panel</h2>
+    <p class="section-lead">Log in with SSH as you always do. TuiMgmt changes the same configuration files you would edit by hand, tests them before they go live, and logs who changed what.</p>
+    <div class="grid cards">
+      <article class="card">
+        <h3>Setup in one run</h3>
+        <p>On a fresh server a wizard checks the machine, then installs nginx, Supervisor, MariaDB, certbot, ufw and fail2ban, plus PHP, PostgreSQL and Redis if you want them. Running it again only fixes what's missing.</p>
+      </article>
+      <article class="card">
+        <h3>Sites and apps</h3>
+        <p>Each site gets its own Linux user and folder. nginx proxies to your app on a local port; Supervisor runs it with <code>PORT</code> and the <code>.env</code> values. Static, PHP and redirect sites, Node.js apps and Laravel queue workers too.</p>
+      </article>
+      <article class="card">
+        <h3>Deploys with a way back</h3>
+        <p><code>tuimgmt app deploy shop - &lt; target/release/shop</code> puts the new binary in place, restarts the app and checks its health path. If it doesn't come up, the previous one goes back. <kbd>b</kbd> rolls back by hand.</p>
+      </article>
+      <article class="card">
+        <h3>HTTPS</h3>
+        <p>Let's Encrypt for all of a site's names, after checking that they point to this server. Renewal by certbot's timer, nginx reloaded afterwards, and a warning on the dashboard when a renewal fails.</p>
+      </article>
+      <article class="card">
+        <h3>Databases</h3>
+        <p>MariaDB databases and users, grants, dumps and imports, and a read-only SQL console. PostgreSQL databases and Redis ACL users per site, isolated from each other, with the URLs written into the site's <code>.env</code>.</p>
+      </article>
+      <article class="card">
+        <h3>Firewall and fail2ban</h3>
+        <p>ufw rules next to the ports that actually listen. Ban and unban, jails and ban settings. TuiMgmt refuses rules that would lock out the SSH session you're using.</p>
+      </article>
+      <article class="card">
+        <h3>Logs</h3>
+        <p>nginx, apps, Supervisor, MariaDB, PHP-FPM, fail2ban, certbot, SSH and the journal in one viewer: follow, search, filter by time, errors only, rotated files, and statistics of an access log.</p>
+      </article>
+      <article class="card">
+        <h3>Backups</h3>
+        <p>Daily backups of each site's files and database, restored with a key. Copies to another host with rsync, or into an encrypted restic repository on SFTP, S3 or a REST server.</p>
+      </article>
+      <article class="card">
+        <h3>Users, tasks and alerts</h3>
+        <p>Users, sudo and SSH keys, SFTP-only accounts locked into their sites. Scheduled tasks as systemd timers. Alerts to Slack, Discord, Mattermost or ntfy when a service, app, certificate or backup fails.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="screens" class="section section-tight" aria-label="Screens">
+  <div class="wrap grid shots">
+    <figure>
+      <a href="img/sites.png"><img src="img/sites.png" width="1672" height="1080" loading="lazy"
+         alt="The Sites screen: domains with HTTPS, type, user, app port and state, and the details of the selected site"></a>
+      <figcaption><strong>Sites.</strong> Domains, HTTPS, app port, database and Redis of each site.</figcaption>
+    </figure>
+    <figure>
+      <a href="img/apps.png"><img src="img/apps.png" width="1672" height="1080" loading="lazy"
+         alt="The Apps screen: Supervisor programs with their state, port and site"></a>
+      <figcaption><strong>Apps.</strong> Deploy a new build, roll back, edit the <code>.env</code>.</figcaption>
+    </figure>
+    <figure>
+      <a href="img/mariadb.png"><img src="img/mariadb.png" width="1672" height="1080" loading="lazy"
+         alt="The MariaDB screen: databases with the users that may use them"></a>
+      <figcaption><strong>MariaDB.</strong> Databases, users and grants; <kbd>c</kbd> opens the SQL console.</figcaption>
+    </figure>
+    <figure>
+      <a href="img/accesslog.png"><img src="img/accesslog.png" width="1672" height="1080" loading="lazy"
+         alt="Following the access log of a site in the log viewer"></a>
+      <figcaption><strong>Logs.</strong> Follow, search and filter any log of the server.</figcaption>
+    </figure>
+    <figure>
+      <a href="img/stats.png"><img src="img/stats.png" width="1672" height="1080" loading="lazy"
+         alt="Statistics of an access log: status codes, top IP addresses and paths of the last hour"></a>
+      <figcaption><strong>Statistics.</strong> Status codes, IPs and paths of the last hour.</figcaption>
+    </figure>
+    <figure>
+      <a href="img/firewall.png"><img src="img/firewall.png" width="1672" height="1080" loading="lazy"
+         alt="The Firewall screen: ufw rules and the listening ports"></a>
+      <figcaption><strong>Firewall.</strong> ufw rules and what the internet can reach.</figcaption>
+    </figure>
+    <figure>
+      <a href="img/backups.png"><img src="img/backups.png" width="1672" height="1080" loading="lazy"
+         alt="The backups of a site, with their files and database"></a>
+      <figcaption><strong>Backups.</strong> Back up now, restore files or the database.</figcaption>
+    </figure>
+    <figure>
+      <a href="img/settings.png"><img src="img/settings.png" width="1672" height="1080" loading="lazy"
+         alt="The Settings screen: PHP versions, email, app ports, updates, backups, PostgreSQL and Redis"></a>
+      <figcaption><strong>Settings.</strong> PHP versions, updates, backup targets, PostgreSQL, Redis.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="section section-soft">
+  <div class="wrap narrow">
+    <h2>Careful with your server</h2>
+    <p class="section-lead">A panel with root rights must not be the thing that breaks the server. These rules hold for every change.</p>
+    <ul class="checks">
+      <li><strong>Tested before it goes live.</strong> nginx and PHP-FPM configurations are checked (<code>nginx -t</code>, <code>php-fpm -t</code>); if a check fails, the previous files come back.</li>
+      <li><strong>Backups of what it replaces.</strong> Files it changes are copied to <code>/var/backups/tuimgmt/</code> first and written atomically.</li>
+      <li><strong>You can't lock yourself out.</strong> It knows you from <code>SUDO_USER</code> and protects your SSH port, your account, your sudo and your last key.</li>
+      <li><strong>Root stays out of the sites' folders.</strong> Everything inside a user's folder is done as that user, so a planted symlink can't turn root against the system.</li>
+      <li><strong>Secrets never on a command line.</strong> Passwords and keys go through stdin and root-only files, not through <code>ps</code>.</li>
+      <li><strong>Dry run and audit log.</strong> <code>--dry-run</code> shows what would change; every change goes to <code>/var/log/tuimgmt.log</code> with who made it and from where.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- highlights -->
+<section class="section" aria-labelledby="new-title">
+  <div class="wrap narrow">
+    <h2 id="new-title">New in {{ version }}</h2>
+    <ul class="highlights">
+{{ highlights }}
+    </ul>
+    <p><a href="{{ release_url }}">Release notes for {{ version }}</a></p>
+  </div>
+</section>
+<!-- /highlights -->
+
+<section id="install" class="section">
+  <div class="wrap narrow">
+    <h2>Install</h2>
+<!-- release -->
+    <p class="section-lead">Version {{ version }}, released {{ date }}. On the server, as root (checks the SHA-256 sum; amd64 or arm64):</p>
+    <div class="terminal block">
+      <code>curl -fsSL https://github.com/ortic/TuiMgmt/releases/latest/download/install.sh | sudo sh</code>
+      <button class="copy" type="button" data-copy="curl -fsSL https://github.com/ortic/TuiMgmt/releases/latest/download/install.sh | sudo sh" aria-label="Copy the command">Copy</button>
+    </div>
+    <p>Or the Debian package: download <a href="{{ deb_url }}">{{ deb_name }}</a>, then <code>sudo apt install ./{{ deb_name }}</code>. Installed with <code>install.sh</code>, it updates itself with <code>sudo tuimgmt update</code>.</p>
+    <ul class="files">
+{{ links }}
+    </ul>
+    <p class="download-foot">Every file's SHA-256 is in <a href="{{ checksums_url }}">SHA256SUMS</a>. Older versions are on the <a href="https://github.com/ortic/TuiMgmt/releases">releases page</a>.</p>
+<!-- /release -->
+<!-- unreleased -->
+    <p class="section-lead">There's no release yet. Build it with Go 1.26 or later and copy the static binary to the server:</p>
+    <div class="terminal block">
+      <code>git clone https://github.com/ortic/TuiMgmt<br>cd TuiMgmt &amp;&amp; make build-all<br>scp bin/tuimgmt-linux-amd64 server:/tmp/tuimgmt<br>ssh server sudo install -m 755 /tmp/tuimgmt /usr/local/bin/tuimgmt</code>
+    </div>
+    <p class="download-foot">Once there's a release, a one-line <code>install.sh</code> and a Debian package will be here, and <code>sudo tuimgmt update</code> keeps it current.</p>
+<!-- /unreleased -->
+
+    <h3 class="then">Then</h3>
+    <div class="terminal block">
+      <code>ssh -t server sudo tuimgmt</code>
+    </div>
+    <p>On a server that isn't set up yet, the setup wizard opens. From a script: <code>sudo tuimgmt setup --yes [--php] [--postgres] [--redis]</code>. To start it with a plain <code>ssh myserver-admin</code>, put <code>RequestTTY yes</code> and <code>RemoteCommand sudo tuimgmt</code> in your <code>~/.ssh/config</code>.</p>
+  </div>
+</section>
+
+<section class="section section-soft">
+  <div class="wrap medium">
+    <h2>Also without the TUI</h2>
+    <p class="section-lead">Every screen has a command, for scripts, CI and deploys. All of them take <code class="nowrap">--dry-run</code>.</p>
+<pre class="terminal block"><code><span class="c"># a site for a Rust app, with PostgreSQL, Redis and HTTPS</span>
+tuimgmt site add --domain shop.example.com --aliases www.shop.example.com --pg --redis
+tuimgmt site https shop.example.com
+
+<span class="c"># deploy a new build from your machine</span>
+ssh server sudo tuimgmt app deploy shop-example-com - &lt; target/release/shop
+
+<span class="c"># the Laravel scheduler, every minute, as the site's user</span>
+tuimgmt task add blog.example.com scheduler --laravel
+
+<span class="c"># daily backups, kept 14 days, copied into restic over SFTP</span>
+tuimgmt backup schedule on --keep 14
+tuimgmt backup restic set sftp:backup@nas.example.com:/srv/restic/web1
+
+<span class="c"># tell me when something breaks</span>
+tuimgmt alerts set https://ntfy.sh/my-topic --format text</code></pre>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap callout">
+    <div>
+      <h2>Help make it better</h2>
+      <p>Found a bug, or missing something your server needs? Tell us on GitHub.</p>
+    </div>
+    <div class="callout-actions">
+      <a class="btn btn-primary" href="https://github.com/ortic/TuiMgmt/issues/new">Report a problem</a>
+      <a class="btn btn-secondary" href="https://github.com/ortic/TuiMgmt/blob/master/PLAN.md">See what's planned</a>
+    </div>
+  </div>
+</section>
+
+<section id="faq" class="section">
+  <div class="wrap narrow">
+    <h2>Questions</h2>
+    <details>
+      <summary>Why a terminal UI and not a web panel?</summary>
+      <p>A web panel is one more service with root rights that listens on the internet, needs its own login and its own updates. TuiMgmt runs only while you use it, through the SSH access you already have, and uses SSH's authentication. Nothing listens, nothing runs in the background except the timers you turn on.</p>
+    </details>
+    <details>
+      <summary>Which systems does it run on?</summary>
+      <p>Debian 12 and 13, on amd64 and arm64. It manages the one server it runs on. It works in a terminal of 80×24 and up.</p>
+    </details>
+    <details>
+      <summary>Can I use it on a server I set up by hand?</summary>
+      <p>The setup installs what's missing and leaves the rest. TuiMgmt manages the sites and apps it created: their configuration carries a marker it recognizes. Your own vhosts and programs stay as they are and keep working.</p>
+    </details>
+    <details>
+      <summary>Can I still edit the configuration by hand?</summary>
+      <p>Yes. It writes ordinary nginx, Supervisor and systemd files. For your own nginx directives in a managed site there's a file per site (<kbd>x</kbd> in Sites) that TuiMgmt includes and never overwrites.</p>
+    </details>
+    <details>
+      <summary>Why Rust apps in particular?</summary>
+      <p>It's built for apps that are one binary listening on a port: Rust, but Go and others work the same way. Node.js apps, PHP sites (with the latest PHP from packages.sury.org), static sites and redirects are supported too.</p>
+    </details>
+    <details>
+      <summary>How is it tested?</summary>
+      <p>Unit tests for the logic and the screens, and integration tests that set up real Debian 12 and 13 containers with systemd: sites, certificates against a test CA, firewall, databases, users, backups, restic, alerts, and attacks by a site user on root.</p>
+    </details>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap final">
+    <h2>One server, one command.</h2>
+    <p>Set it up, run your apps, sleep at night.</p>
+    <div class="actions">
+      <a class="btn btn-light" href="#install">Install TuiMgmt</a>
+      <a class="btn btn-ghost" href="https://github.com/ortic/TuiMgmt">Star it on GitHub</a>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-top">
+      <a class="brand" href="#">
+        <img src="icon.svg" alt="" width="24" height="24">
+        <span>TuiMgmt</span>
+      </a>
+      <nav aria-label="Footer">
+        <a href="https://github.com/ortic/TuiMgmt">Source code</a>
+        <a href="https://github.com/ortic/TuiMgmt/releases">Releases</a>
+        <a href="https://github.com/ortic/TuiMgmt/issues">Issues</a>
+        <a href="https://github.com/ortic/TuiMgmt#readme">Documentation</a>
+      </nav>
+    </div>
+    <p>Made by <a href="https://github.com/ortic">Ortic</a>.</p>
+    <p class="legal">Debian is a registered trademark of Software in the Public Interest, Inc. nginx is a trademark of F5, Inc. TuiMgmt is an independent project, not affiliated with or endorsed by them.</p>
+  </div>
+</footer>
+</body>
+</html>
