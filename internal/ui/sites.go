@@ -48,6 +48,8 @@ var (
 )
 
 type sitesScreen struct {
+	all            []sites.Site
+	filter         listFilter
 	deps           Deps
 	list           []sites.Site
 	status         map[string][]supervisor.Status
@@ -68,18 +70,31 @@ type sitesScreen struct {
 
 func newSitesScreen(deps Deps) *sitesScreen { return &sitesScreen{deps: deps} }
 
-func (s *sitesScreen) Title() string       { return "Sites" }
-func (s *sitesScreen) Init() tea.Cmd       { return s.load() }
-func (s *sitesScreen) CapturesInput() bool { return s.mode == modeForm || s.mode == modeConfirm }
+func (s *sitesScreen) Title() string { return "Sites" }
+func (s *sitesScreen) Init() tea.Cmd { return s.load() }
+func (s *sitesScreen) CapturesInput() bool {
+	return s.mode == modeForm || s.mode == modeConfirm || s.filter.typing
+}
+func (s *sitesScreen) InSubView() bool { return s.mode == modeList && s.filter.active() }
+
+func (s *sitesScreen) applyFilter() {
+	s.list = keep(s.all, func(x sites.Site) bool {
+		return s.filter.match(x.Domain, strings.Join(x.Aliases, " "), x.User, string(x.Type))
+	})
+	s.cursor = max(0, min(s.cursor, len(s.list)-1))
+}
 
 func (s *sitesScreen) Keys() []key.Binding {
+	if s.filter.typing {
+		return []key.Binding{kFilterIn}
+	}
 	switch s.mode {
 	case modeForm, modeConfirm:
 		return formKeys
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kEdit, kSiteLog, kSitePHP, kLimits, kNginx, kDelete, kRefresh}
+	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kEdit, kSiteLog, kSitePHP, kLimits, kNginx, kListFilter, kDelete, kRefresh}
 }
 
 func (s *sitesScreen) load() tea.Cmd {
@@ -105,7 +120,8 @@ func (s *sitesScreen) selected() (sites.Site, bool) {
 func (s *sitesScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 	switch msg := msg.(type) {
 	case sitesLoadedMsg:
-		s.list, s.status, s.php, s.certs, s.loadErr, s.loaded = msg.list, msg.status, msg.php, msg.certs, msg.err, true
+		s.all, s.status, s.php, s.certs, s.loadErr, s.loaded = msg.list, msg.status, msg.php, msg.certs, msg.err, true
+		s.applyFilter()
 		s.cursor = max(0, min(s.cursor, len(s.list)-1))
 	case dataChangedMsg:
 		return s, s.load()
@@ -129,6 +145,14 @@ func (s *sitesScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 }
 
 func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
+	if s.mode == modeList {
+		if h, ch, cmd := s.filter.key(msg); h {
+			if ch {
+				s.applyFilter()
+			}
+			return cmd
+		}
+	}
 	switch s.mode {
 	case modeForm:
 		act, cmd := s.form.Update(msg)
@@ -353,7 +377,7 @@ func (s *sitesScreen) submitNew() tea.Cmd {
 		f.err = err.Error()
 		return nil
 	}
-	for _, e := range s.list {
+	for _, e := range s.all {
 		for _, n := range site.Names() {
 			for _, en := range e.Names() {
 				if n == en {
@@ -448,10 +472,16 @@ func (s *sitesScreen) View(width, height int) string {
 	if s.loadErr != nil {
 		b.WriteString(styleErr.Render(wrap("Can't read the nginx sites: "+s.loadErr.Error(), width)) + "\n")
 	}
-	if len(s.list) == 0 {
+	if fl := s.filter.line(width, len(s.list), len(s.all)); fl != "" {
+		b.WriteString(fl + "\n")
+	}
+	if len(s.all) == 0 {
 		b.WriteString("\nNo sites yet. Press " + styleBold.Render("n") + " to create one.\n")
 		b.WriteString(resultView(s.msg, s.msgErr, s.logs, width))
 		return b.String()
+	}
+	if len(s.list) == 0 {
+		return b.String() + styleDim.Render("nothing matches")
 	}
 	rows := make([][]string, len(s.list))
 	for i, site := range s.list {

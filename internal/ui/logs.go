@@ -68,6 +68,8 @@ type logsScreen struct {
 	deps           Deps
 	lg             *logs.Logs
 	sources        []logs.Source
+	allSources     []logs.Source
+	filter         listFilter
 	cursor, offset int
 	v              *logView
 	height         int
@@ -114,12 +116,13 @@ func (s *logsScreen) Init() tea.Cmd {
 	return nil
 }
 func (s *logsScreen) CapturesInput() bool {
-	return s.unitInput != nil || (s.v != nil && s.v.inputKind != "")
+	return s.unitInput != nil || (s.v != nil && s.v.inputKind != "") || (s.v == nil && s.filter.typing)
 }
-func (s *logsScreen) InSubView() bool { return s.v != nil }
+func (s *logsScreen) InSubView() bool { return s.v != nil || s.filter.active() }
 
 func (s *logsScreen) discover() {
-	s.sources = s.lg.Discover(s.deps.Paths.AuditLog)
+	s.allSources = s.lg.Discover(s.deps.Paths.AuditLog)
+	s.sources = keep(s.allSources, func(x logs.Source) bool { return s.filter.match(x.Group, x.Name, x.Where()) })
 	s.cursor = max(0, min(s.cursor, len(s.sources)-1))
 }
 
@@ -129,7 +132,10 @@ func (s *logsScreen) Keys() []key.Binding {
 		if s.unitInput != nil {
 			return []key.Binding{kInput}
 		}
-		return []key.Binding{kMove, kOpenLog, kUnit, kRefresh}
+		if s.filter.typing {
+			return []key.Binding{kFilterIn}
+		}
+		return []key.Binding{kMove, kOpenLog, kUnit, kListFilter, kRefresh}
 	case s.v.inputKind != "":
 		return []key.Binding{kInput}
 	case s.v.stats:
@@ -150,7 +156,7 @@ func (s *logsScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 	case openLogMsg:
 		s.discover()
 		src := logs.Source{Group: "", Name: msg.title, Path: msg.path, Access: strings.HasSuffix(msg.path, ".access.log")}
-		for _, x := range s.sources {
+		for _, x := range s.allSources {
 			if x.Path == msg.path {
 				src = x
 			}
@@ -196,6 +202,12 @@ func (s *logsScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 		}
 		if s.v != nil {
 			return s, s.viewKey(msg)
+		}
+		if h, ch, cmd := s.filter.key(msg); h {
+			if ch {
+				s.discover()
+			}
+			return s, cmd
 		}
 		switch {
 		case key.Matches(msg, keys.Up):
@@ -520,6 +532,10 @@ func (s *logsScreen) View(width, height int) string {
 	}
 	var b strings.Builder
 	b.WriteString(styleSection.Render("Logs") + "\n")
+	if fl := s.filter.line(width, len(s.sources), len(s.allSources)); fl != "" {
+		b.WriteString(fl + "\n")
+		height--
+	}
 	rows := make([][]string, len(s.sources))
 	for i, x := range s.sources {
 		size := styleDim.Render("journal")

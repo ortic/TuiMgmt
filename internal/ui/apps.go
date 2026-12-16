@@ -53,6 +53,8 @@ type appsScreen struct {
 	deps           Deps
 	gen            int
 	list           []supervisor.Program
+	all            []supervisor.Program
+	filter         listFilter
 	status         map[string][]supervisor.Status
 	loadErr, stErr error
 	loaded         bool
@@ -71,18 +73,31 @@ type appsScreen struct {
 
 func newAppsScreen(deps Deps) *appsScreen { return &appsScreen{deps: deps} }
 
-func (a *appsScreen) Title() string       { return "Apps" }
-func (a *appsScreen) Init() tea.Cmd       { return a.load() }
-func (a *appsScreen) CapturesInput() bool { return a.mode == modeForm || a.mode == modeConfirm }
+func (a *appsScreen) Title() string { return "Apps" }
+func (a *appsScreen) Init() tea.Cmd { return a.load() }
+func (a *appsScreen) CapturesInput() bool {
+	return a.mode == modeForm || a.mode == modeConfirm || a.filter.typing
+}
+func (a *appsScreen) InSubView() bool { return a.mode == modeList && a.filter.active() }
+
+func (a *appsScreen) applyFilter() {
+	a.list = keep(a.all, func(p supervisor.Program) bool {
+		return a.filter.match(p.Name, p.Site, p.User, p.Command)
+	})
+	a.cursor = max(0, min(a.cursor, len(a.list)-1))
+}
 
 func (a *appsScreen) Keys() []key.Binding {
+	if a.filter.typing {
+		return []key.Binding{kFilterIn}
+	}
 	switch a.mode {
 	case modeForm, modeConfirm:
 		return formKeys
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kStart, kStop, kRestart, kDeploy, kEnv, kLog, kRestartAll, kNew, kAppEdit, kDelete}
+	return []key.Binding{kMove, kStart, kStop, kRestart, kDeploy, kEnv, kLog, kRestartAll, kNew, kAppEdit, kListFilter, kDelete}
 }
 
 func (a *appsScreen) load() tea.Cmd {
@@ -127,7 +142,8 @@ func (a *appsScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 		if msg.gen != a.gen {
 			return a, nil
 		}
-		a.list, a.status, a.loadErr, a.stErr, a.loaded = msg.list, msg.status, msg.err, msg.stErr, true
+		a.all, a.status, a.loadErr, a.stErr, a.loaded = msg.list, msg.status, msg.err, msg.stErr, true
+		a.applyFilter()
 		a.cursor = max(0, min(a.cursor, len(a.list)-1))
 		gen := a.gen
 		return a, tea.Tick(appsInterval, func(time.Time) tea.Msg { return appsTickMsg{gen: gen} })
@@ -175,6 +191,14 @@ func (a *appsScreen) start(title string, fn func(context.Context, *sites.Manager
 }
 
 func (a *appsScreen) key(msg tea.KeyMsg) tea.Cmd {
+	if a.mode == modeList {
+		if h, ch, cmd := a.filter.key(msg); h {
+			if ch {
+				a.applyFilter()
+			}
+			return cmd
+		}
+	}
 	switch a.mode {
 	case modeForm, modeConfirm:
 		act, cmd := a.form.Update(msg)
@@ -481,7 +505,7 @@ func (a *appsScreen) submit() tea.Cmd {
 			f.err = err.Error()
 			return nil
 		}
-		for _, e := range a.list {
+		for _, e := range a.all {
 			if e.Name == np.Name {
 				f.err = "a program " + np.Name + " exists already"
 				return nil
@@ -516,10 +540,16 @@ func (a *appsScreen) View(width, height int) string {
 	if a.stErr != nil {
 		b.WriteString(styleErr.Render(wrap("supervisorctl: "+firstLine(a.stErr.Error()), width)) + "\n")
 	}
-	if len(a.list) == 0 {
+	if fl := a.filter.line(width, len(a.list), len(a.all)); fl != "" {
+		b.WriteString(fl + "\n")
+	}
+	if len(a.all) == 0 {
 		b.WriteString("\nNo programs yet. Apps are made with their site (Sites, n); " + styleBold.Render("n") + " here makes a program without a site.\n")
 		b.WriteString(resultView(a.msg, a.msgErr, a.logs, width))
 		return b.String()
+	}
+	if len(a.list) == 0 {
+		return b.String() + styleDim.Render("nothing matches")
 	}
 	rows := make([][]string, len(a.list))
 	for i, p := range a.list {
