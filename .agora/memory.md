@@ -35,3 +35,4 @@
 - Alerts (section 19): `internal/alerts` (Problems() is pure → unit tests; Gather() reads the server). `test/itest-alerts.sh V` after itest.sh builds test/hookrecv as the webhook (127.0.0.1:18080 in the container, /root/hook-fail makes it answer 500).
 - Scheduled tasks (section 20): `internal/tasks`; systemd units with metadata comment `# tuimgmt-task:`; Last = service's ExecMainStartTimestamp (the timer's LastTrigger misses manual runs). `test/itest-tasks.sh V` after itest.sh (waits up to ~70 s for a minutely timer).
 - Redis ACL: key patterns don't filter SCAN/RANDOMKEY/DBSIZE/PUBSUB CHANNELS (checked on 7.0 and 8.0) → denied per site user. ACL rule changes reach existing servers via the setup step (redis.Refresh).
+- Text a site user controls (task/app output, key comments, SQL results, logs) must go through lg.Clean / cleanLines before it is shown: escape sequences would reach the admin's terminal.
