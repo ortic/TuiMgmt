@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"tuimgmt/internal/mariadb"
 	"tuimgmt/internal/sys"
@@ -186,8 +187,17 @@ func (m *Manager) Restore(ctx context.Context, db, file string) error {
 	case !strings.HasSuffix(file, ".sql"):
 		return errors.New("file: .sql or .sql.gz")
 	}
+	// Not as postgres with SET ROLE: the dump's own functions (a CHECK
+	// constraint, say) run while its rows are loaded, and RESET ROLE would
+	// make them superuser. This login can only become the site's role.
+	tmp, pw := "tuimgmt_restore_"+strconv.FormatInt(time.Now().UnixNano(), 36), mariadb.Password()
+	if err := m.exec(ctx, "CREATE ROLE "+tmp+" LOGIN PASSWORD '…' IN ROLE "+db,
+		"CREATE ROLE "+ident(tmp)+" LOGIN NOSUPERUSER PASSWORD "+lit(pw)+" VALID UNTIL "+lit(time.Now().Add(24*time.Hour).UTC().Format("2006-01-02 15:04:05+00"))+" IN ROLE "+ident(db)+";\n"); err != nil {
+		return err
+	}
 	m.log("$ psql %s < %s (as role %s)", db, file, db)
-	_, err := m.R.Exec(ctx, "bash", "-c", `set -o pipefail; { printf 'SET ROLE "%s";\n' "$2"; `+cat+` -- "$1"; } | runuser -u postgres -- env -C / psql -X -q -v ON_ERROR_STOP=1 -d "$2" >/dev/null`,
-		"restore", file, db)
-	return err
+	_, err := m.R.ExecStdin(ctx, pw+"\n", "bash", "-c", `set -o pipefail; IFS= read -r PGPASSWORD; export PGPASSWORD; { printf 'SET ROLE "%s";\n' "$2"; `+cat+` -- "$1"; } | runuser -u nobody -- env -C / psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$3" -d "$2" >/dev/null`,
+		"restore", file, db, tmp)
+	drop := "REASSIGN OWNED BY " + ident(tmp) + " TO " + ident(db) + "; DROP OWNED BY " + ident(tmp) + "; DROP ROLE " + ident(tmp) + ";"
+	return errors.Join(err, m.exec(context.WithoutCancel(ctx), drop, "\\connect "+ident(db)+"\n"+drop+"\n"))
 }

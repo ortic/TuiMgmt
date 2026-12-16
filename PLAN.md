@@ -322,6 +322,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] A site made again on its old folder gets the new DATABASE_URL; a removed name leaves the certificate; `site nginx --dry-run` writes nothing
 - [x] `tuimgmt repair` (also part of the setup) brings older servers up to date: `test/itest-upgrade.sh 12|13`
 - [x] `tuimgmt update` checks an Ed25519 signature of SHA256SUMS when `internal/selfupdate/release.pub` has a key
+- [x] A PostgreSQL restore logs in with a temporary role that can only become the site's: functions in the dump could make themselves superuser before
 - [ ] Make the release key and set the secret (`cmd/relsign`, see README)
 
 ---
