@@ -10,7 +10,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"tuimgmt/internal/sites"
 	"tuimgmt/internal/sys"
+	"tuimgmt/internal/tasks"
 )
 
 func pressAll(m tea.Model, keys ...string) (tea.Model, tea.Cmd) {
@@ -120,5 +122,29 @@ func TestKeysOnEmptyTaskList(t *testing.T) {
 		s.tasksKey("down")
 		s.tasksKey(k)
 		s.tasksKey("up")
+	}
+}
+
+func TestDeletingATaskAsks(t *testing.T) {
+	m := testModel(t, 100, 30)
+	s := newSitesScreen(m.deps)
+	s.tk = &siteTasks{site: sites.Site{Domain: "shop.ch", User: "shop", Managed: true},
+		list: []tasks.Task{{Site: "shop.ch", Name: "x", Schedule: "hourly", Command: "true"}}}
+	s.tasksKey("d")
+	if s.mode != modeForm || s.busy != "" || !strings.Contains(s.View(100, 30), "Delete task x") {
+		t.Fatalf("no question:\n%s", s.View(100, 30))
+	}
+	if s.key(tea.KeyMsg{Type: tea.KeyEsc}); s.mode != modeList || s.tk == nil {
+		t.Error("esc should go back to the tasks")
+	}
+	s.tasksKey("d")
+	var c tea.Cmd
+	for range 3 {
+		if c = s.key(tea.KeyMsg{Type: tea.KeyEnter}); s.mode == modeBusy {
+			break
+		}
+	}
+	if s.mode != modeBusy || c == nil || s.busy != "delete task x" {
+		t.Errorf("not deleted: %v %q", s.mode, s.busy)
 	}
 }
