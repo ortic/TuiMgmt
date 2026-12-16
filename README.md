@@ -10,38 +10,12 @@ Status: **all milestones M1–M10 done** (setup, dashboard, sites, apps, certifi
 
 ## What it looks like
 
-```
- TuiMgmt c9a4e1e-dirty · Debian GNU/Linux 13 (trixie)
-╭──────────────────╮╭──────────────────────────────────────────────────────────────────────────────╮
-│ 1 Dashboard      ││ System                                                                       │
-│ 2 Sites          ││   Host      web1                                                             │
-│ 3 Apps           ││   OS        Debian GNU/Linux 13 (trixie)                                     │
-│ 4 Logs           ││   Kernel    7.0.0-48-generic                                                 │
-│ 5 Users          ││   Uptime    3h 10m                                                           │
-│ 6 MariaDB        ││   Load      1.16 1.00 0.94 (4 CPUs)                                          │
-│ 7 Firewall       ││   Memory    █░░░░░░░░░ 1.6 GiB / 19.5 GiB                                    │
-│ 8 Fail2ban       ││   Disk /    ███████░░░ 318.6 GiB / 483.9 GiB                                 │
-│ 9 Certificates   ││                                                                              │
-│ 0 Settings       ││ Services                                                                     │
-│                  ││   ● nginx            running                                                 │
-│                  ││   ● Supervisor       running                                                 │
-│                  ││   ● MariaDB          running                                                 │
-│                  ││   ● fail2ban         running                                                 │
-│                  ││   ● certbot renewal  waiting                                                 │
-│                  ││   ● php8.6-fpm       running                                                 │
-│                  ││   ● Firewall (ufw)   active                                                  │
-│                  ││                                                                              │
-│                  ││ Managed                                                                      │
-│                  ││   4 sites · 3/3 apps running · 2 databases · 0 banned IPs                    │
-│                  ││                                                                              │
-│                  ││ Updates                                                                      │
-│                  ││   5 packages can be upgraded · updated 10:58:40                              │
-│                  ││                                                                              │
-╰──────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
- ↑/k up • ↓/j down • enter open • tab switch panel • ? help • q quit
-```
+<img src="docs/img/dashboard.png" width="836" alt="Dashboard: system, services, managed sites and apps, updates">
 
-More: [docs/screenshots.md](docs/screenshots.md) (sites, apps, MariaDB, logs).
+<img src="docs/img/sites.png" width="413" alt="Sites: domains, HTTPS, type, user, app port and state"> <img src="docs/img/apps.png" width="413" alt="Apps: Supervisor programs with state, port and site">
+<img src="docs/img/firewall.png" width="413" alt="Firewall: ufw rules and listening ports"> <img src="docs/img/settings.png" width="413" alt="Settings: PHP versions, email, app ports, updates, daily backups">
+
+More, with what each screen does: [docs/screenshots.md](docs/screenshots.md).
 
 ## Build
 
