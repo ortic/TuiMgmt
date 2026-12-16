@@ -96,3 +96,26 @@ func TestStream(t *testing.T) {
 		t.Fatalf("lines %q", lines)
 	}
 }
+
+func TestReadUserFileAndTxnMode(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "home/u/site"), 0o755)
+	os.WriteFile(filepath.Join(root, "home/u/site/.env"), []byte("A=1\n"), 0o600)
+	os.WriteFile(filepath.Join(root, "secret"), []byte("S=1\n"), 0o600)
+	os.Symlink(filepath.Join(root, "secret"), filepath.Join(root, "home/u/site/link.env"))
+	f := NewRealFiles(root, "")
+	if b, err := f.ReadUserFile("/home/u/site/.env", "u"); err != nil || string(b) != "A=1\n" {
+		t.Fatalf("%q %v", b, err)
+	}
+	if _, err := f.ReadUserFile("/home/u/site/link.env", "u"); err == nil {
+		t.Fatal("followed a symlink")
+	}
+	// A rolled back write keeps the old mode.
+	os.WriteFile(filepath.Join(root, "conf"), []byte("old"), 0o600)
+	tx := NewTxn(f)
+	tx.WriteFile("/conf", []byte("new"), 0o600)
+	tx.Rollback()
+	if fi, _ := os.Stat(filepath.Join(root, "conf")); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode after rollback: %v", fi.Mode())
+	}
+}

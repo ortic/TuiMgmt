@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"path"
 	"slices"
@@ -336,7 +337,15 @@ func (m *Manager) environment(p Program) ([][2]string, error) {
 	}
 	env = append(env, [2]string{"HOME", "/home/" + p.User}, [2]string{"USER", p.User})
 	if p.EnvFile != "" {
-		if b, err := m.F.ReadFile(p.EnvFile); err == nil {
+		read := m.F.ReadFile
+		if uf, ok := m.F.(sys.UserFileReader); ok && p.User != "" {
+			read = func(f string) ([]byte, error) { return uf.ReadUserFile(f, p.User) }
+		}
+		b, err := read(p.EnvFile)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		if err == nil {
 			fileEnv, err := ParseEnvFile(string(b))
 			if err != nil {
 				return nil, err
@@ -427,27 +436,30 @@ func (m *Manager) Deploy(ctx context.Context, p Program, src string) error {
 		return fmt.Errorf("%s doesn't exist; upload the new binary there first", src)
 	}
 	newPath, prev := p.Binary+".new", p.Binary+".prev"
-	owner := p.User + ":" + p.User
-	if src != newPath {
-		if _, err := m.exec(ctx, "install", "-o", p.User, "-g", p.User, "-m", "755", src, newPath); err != nil {
-			return err
-		}
-	} else {
-		if _, err := m.exec(ctx, "chown", owner, newPath); err != nil {
-			return err
-		}
-		if _, err := m.exec(ctx, "chmod", "755", newPath); err != nil {
-			return err
-		}
-	}
 	hadOld := m.F.Exists(p.Binary)
-	if hadOld {
-		if _, err := m.exec(ctx, "cp", "-p", p.Binary, prev); err != nil {
+	// The app folder belongs to the user: everything in it is done as the
+	// user, so a symlink planted there can't make root touch other files.
+	from, stdin := src, ""
+	switch {
+	case src == newPath:
+		from = "same"
+		// Uploaded as root perhaps; -h: never follows a symlink.
+		if _, err := m.exec(ctx, "chown", "-h", p.User+":"+p.User, newPath); err != nil {
 			return err
 		}
+	case !strings.HasPrefix(src, "/home/"):
+		// A file the operator put elsewhere: root reads it, the user writes it.
+		data, err := m.F.ReadFile(src)
+		if err != nil {
+			return err
+		}
+		from, stdin = "stdin", string(data)
 	}
 	// rename: the running process keeps its old file.
-	if _, err := m.exec(ctx, "mv", "-f", newPath, p.Binary); err != nil {
+	script := `set -e; if [ "$4" = stdin ]; then rm -f -- "$1"; cat > "$1"; elif [ "$4" != same ]; then install -m 755 -- "$4" "$1"; fi; ` +
+		`chmod 755 -- "$1"; if [ -e "$2" ]; then cp -p -- "$2" "$3"; fi; mv -f -- "$1" "$2"`
+	m.log("$ as %s: put %s in place of %s (previous: %s)", p.User, src, p.Binary, prev)
+	if _, err := sys.AsUser(ctx, m.R, p.User, stdin, script, newPath, p.Binary, prev, from); err != nil {
 		return err
 	}
 	if err := m.restartAfterDeploy(ctx, p); err != nil {
@@ -479,7 +491,8 @@ func (m *Manager) rollback(ctx context.Context, p Program, hadOld bool, cause er
 		return fmt.Errorf("%w; there is no previous binary, the app is stopped", cause)
 	}
 	m.log("deploy failed (%v), putting the previous binary back", cause)
-	if _, err := m.exec(ctx, "mv", "-f", p.Binary+".prev", p.Binary); err != nil {
+	m.log("$ as %s: mv -f %s.prev %s", p.User, p.Binary, p.Binary)
+	if _, err := sys.AsUser(ctx, m.R, p.User, "", `mv -f -- "$1" "$2"`, p.Binary+".prev", p.Binary); err != nil {
 		return errors.Join(cause, err)
 	}
 	if err := m.Control(ctx, "restart", p.Name); err != nil {

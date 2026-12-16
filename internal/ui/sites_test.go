@@ -141,7 +141,7 @@ func TestAppsScreen(t *testing.T) {
 		t.Fatalf("l opens %#v", m)
 	}
 	s, cmd = s.Update(press("t"))
-	s = runCmds(t, s, cmd)
+	_ = runCmds(t, s, cmd)
 	if !strings.Contains(strings.Join(f.Calls(), "\n"), "supervisorctl restart 'old:*'") {
 		t.Fatal("restart not run")
 	}

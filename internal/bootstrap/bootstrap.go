@@ -216,6 +216,14 @@ func aptInstall(ctx context.Context, e *Env, pkgs []string) error {
 }
 
 func stepAptUpdate(ctx context.Context, e *Env, _ Options) (bool, error) {
+	// An earlier run that was cut off (SSH dropped) can leave dpkg half
+	// done; apt refuses to install anything until it is finished.
+	if res, err := e.Runner.Query(ctx, "dpkg", "--audit"); err == nil && strings.TrimSpace(res.Stdout) != "" {
+		e.log("dpkg was interrupted earlier; finishing it")
+		if err := e.stream(ctx, "dpkg", "--configure", "-a", "--force-confdef", "--force-confold"); err != nil {
+			return false, err
+		}
+	}
 	return false, e.stream(ctx, "apt-get", "update", "-o", "DPkg::Lock::Timeout=300")
 }
 

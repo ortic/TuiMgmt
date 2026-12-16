@@ -112,6 +112,8 @@ server {
     listen [::]:80;
 {{- end}}
     server_name {{.Names}};
+    # A symlink a site user planted must not serve another site's files.
+    disable_symlinks if_not_owner from={{.S.Dir}};
 {{- if .S.HTTPS}}
 
     location ^~ /.well-known/acme-challenge/ {
@@ -133,6 +135,8 @@ server {
     http2 on;
 {{- end}}
     server_name {{.Names}};
+    # A symlink a site user planted must not serve another site's files.
+    disable_symlinks if_not_owner from={{.S.Dir}};
 
     ssl_certificate     /etc/letsencrypt/live/{{.S.Domain}}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/{{.S.Domain}}/privkey.pem;
@@ -449,6 +453,16 @@ func (m *Manager) userUID(ctx context.Context, user string) (int, error) {
 // Users is a users manager with the same runner, files and log.
 func (m *Manager) Users() *users.Manager { return &users.Manager{R: m.R, F: m.F, Log: m.Log} }
 
+// isAdmin: user is in the sudo group or the person running tuimgmt.
+// Such users never become site users nor get deleted with a site.
+func (m *Manager) isAdmin(ctx context.Context, user string) bool {
+	if user == users.Current() {
+		return true
+	}
+	res, err := m.R.Query(ctx, "id", "-nG", user)
+	return err == nil && slices.Contains(strings.Fields(res.Stdout), "sudo")
+}
+
 // EnsureUser makes the site user (no login shell) unless it exists, and
 // lets nginx (www-data) into its group so nginx can read public/.
 func (m *Manager) EnsureUser(ctx context.Context, user string) error {
@@ -469,6 +483,8 @@ func (m *Manager) EnsureUser(ctx context.Context, user string) error {
 		if _, err := m.exec(ctx, "useradd", append(args, user)...); err != nil {
 			return err
 		}
+	case m.isAdmin(ctx, user):
+		return fmt.Errorf("%s is an admin (sudo or you); sites get users of their own", user)
 	case uid < 1000:
 		return fmt.Errorf("%s is a system user (uid %d)", user, uid)
 	}
@@ -510,10 +526,12 @@ func (m *Manager) Create(ctx context.Context, s Site, o CreateOptions) error {
 	if err := m.EnsureUser(ctx, s.User); err != nil {
 		return err
 	}
-	for _, d := range []string{"/home/" + s.User + "/htdocs", s.Dir(), s.Public(), s.AppDir()} {
-		if _, err := m.exec(ctx, "install", "-d", "-o", s.User, "-g", s.User, "-m", "750", d); err != nil {
-			return err
-		}
+	// As the user: the home is theirs, and a symlink they planted must not
+	// make root create or chown folders elsewhere.
+	dirs := []string{"/home/" + s.User + "/htdocs", s.Dir(), s.Public(), s.AppDir()}
+	m.log("$ as %s: install -d -m 750 %s", s.User, strings.Join(dirs, " "))
+	if _, err := sys.AsUser(ctx, m.R, s.User, "", `install -d -m 750 -- "$@"`, dirs...); err != nil {
+		return err
 	}
 	env := ""
 	if o.DB {
@@ -631,16 +649,9 @@ func (m *Manager) DisableHTTPS(ctx context.Context, s Site, deleteCert bool) err
 
 func (m *Manager) starterFiles(ctx context.Context, s Site, env string) error {
 	write := func(p, content string, mode string) error {
-		if m.F.Exists(p) {
-			return nil
-		}
-		if _, err := m.F.WriteFile(p, []byte(content), 0o600); err != nil {
-			return err
-		}
-		if _, err := m.exec(ctx, "chown", s.User+":"+s.User, p); err != nil {
-			return err
-		}
-		_, err := m.exec(ctx, "chmod", mode, p)
+		m.log("$ as %s: write %s (mode %s) unless it exists", s.User, p, mode)
+		_, err := sys.AsUser(ctx, m.R, s.User, content,
+			`if [ -e "$1" ] || [ -L "$1" ]; then exit 0; fi; umask 077; cat > "$1"; chmod "$2" -- "$1"`, p, mode)
 		return err
 	}
 	if s.Type == Proxy || env != "" {
@@ -805,6 +816,9 @@ func (m *Manager) Delete(ctx context.Context, s Site, o DeleteOptions) error {
 			return err
 		}
 	}
+	if o.User && m.isAdmin(ctx, s.User) {
+		return fmt.Errorf("%s is an admin (sudo or you); not deleted with the site", s.User)
+	}
 	if o.User {
 		// userdel keeps the group while www-data is in it.
 		_, _ = m.exec(ctx, "gpasswd", "--delete", "www-data", s.User)
@@ -822,7 +836,8 @@ func (m *Manager) Delete(ctx context.Context, s Site, o DeleteOptions) error {
 		if !strings.HasPrefix(dir, "/home/"+s.User+"/htdocs/") || strings.Contains(dir, "..") {
 			return fmt.Errorf("refusing to delete %s", dir)
 		}
-		if _, err := m.exec(ctx, "rm", "-rf", "--", dir); err != nil {
+		m.log("$ as %s: rm -rf -- %s", s.User, dir)
+		if _, err := sys.AsUser(ctx, m.R, s.User, "", `rm -rf -- "$1"`, dir); err != nil {
 			return err
 		}
 	}

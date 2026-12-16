@@ -46,7 +46,7 @@ Most web apps will be **Rust binaries** behind nginx as a **reverse proxy**. PHP
   templates/            embedded text/template files (go:embed)
   ```
 - [x] Makefile: static builds (`CGO_ENABLED=0`) for linux/amd64 and linux/arm64, `make test`, `make lint`
-- [ ] Linting (`go vet`, `golangci-lint`), `go test ./...`
+- [x] Linting (`go vet`, gofmt, staticcheck, govulncheck), `go test ./...`
 - [ ] README: install, usage, screenshots
 
 ## 2. Core / system layer
@@ -224,33 +224,42 @@ An app is a Supervisor program, usually the Rust binary of a site.
 
 ## 14. Security
 
-- [ ] All input validated (see 2). Nothing outside `/home`, `/etc/nginx`, `/etc/supervisor`, `/etc/php`, `/etc/fail2ban`, `/etc/letsencrypt` is changed
-- [ ] Destructive actions need an explicit confirmation; `--dry-run` shows what would be done
-- [ ] Generated passwords use `crypto/rand` and never go into the audit log
-- [ ] Files with secrets (`.env`) get mode 600
-- [ ] Sites are isolated: own user, home 750, apps run as the site user, never as root; apps only listen on 127.0.0.1
+- [x] All input validated (see 2); commands only as argv, never through a shell
+- [x] Destructive actions need an explicit confirmation (type the name); `--dry-run` shows what would be done
+- [x] Generated passwords use `crypto/rand`; passwords go over stdin (never argv) and never into logs or the audit log; `--password -` reads from stdin
+- [x] Files with secrets get mode 600 (`.env`, supervisor confs, state.json); a rollback keeps the old mode
+- [x] Sites are isolated: own user, home 750, apps run as the site user, never as root; apps only listen on 127.0.0.1; nginx `disable_symlinks if_not_owner`
+- [x] **Root never works through a site user's symlinks** (security review, M10): everything inside a user's folders (deploy, new site folders and starter files, deleting files, `.env` write-back, authorized_keys) runs as that user (`runuser`); `.env` is read with O_NOFOLLOW and owner check; the `.env` editor works on a private copy (like sudoedit)
+- [x] SQL imports run with `mariadb --sandbox` (no shell escapes)
+- [x] Admins (sudo members, you) never become site users nor get deleted with a site
+- [x] The SSH client address is found also under `sudo` (parent processes' `SSH_CONNECTION`); with an unknown address the last SSH allow rule can't be deleted
+- [x] Escape sequences from untrusted text (logs, key comments, command output) are neutralised
+- [ ] certbot's webroot is the site's own `public/.well-known` (low risk; a root-owned webroot would be cleaner)
 
 ## 15. Tests
 
-- [ ] Unit tests: validation, templates (golden files), parsers (`supervisorctl status`, `ufw status numbered`, `fail2ban-client status`, `certbot certificates`, `/etc/passwd`, os-release)
+- [x] Unit tests: validation, templates, parsers (`supervisorctl status`, `ufw status numbered`, `fail2ban-client status`, `certbot certificates`, `/etc/passwd`, os-release)
 - [x] Tests with the fake `Runner`: each action produces the expected commands and files
 - [x] UI tests for the main flows (own harness: keys in, view checked against the terminal size)
-- [ ] Integration tests in **Debian 12 and 13 containers with systemd** (Incus or a systemd Docker image): bootstrap from scratch, create a site with a small test app (a tiny Rust/Go HTTP server) and request it with curl, DB + user, ufw rule, fail2ban unban, user with SSH key, delete everything
+- [x] Integration tests in **Debian 12 and 13 containers with systemd** (Incus or a systemd Docker image): bootstrap from scratch, create a site with a small test app (a tiny Rust/Go HTTP server) and request it with curl, DB + user, ufw rule, fail2ban unban, user with SSH key, delete everything
 - [x] Sites + apps: `test/itest-sites.sh 12|13` (proxy site, deploy v1/v2, broken build rolls back, static files, `.env` denied, static site, disable, PHP site, delete with user)
 - [x] PHP + settings: `test/itest-settings.sh 12|13` (install PHP later, two versions, site switches and really runs the other version, removal refused while used, port range used by new apps, email, auto updates, setup keeps settings, upgrade)
 - [x] Users: `test/itest-users.sh 12|13` (SSH login with the key, 700/600, sudo with the generated password, key add/remove, lock stops key logins, nologin, self-protection, symlinked authorized_keys doesn't touch /etc/shadow, users with sites aren't deleted)
 - [x] MariaDB: `test/itest-db.sh 12|13` (grants, read-only can't write, revoke, passwd, dump/import round trip, site with `--db`, password not in `ps` or audit log)
 - [x] Firewall + fail2ban: `test/itest-fw.sh 12|13` (rules, lockout refusals with a faked SSH_CONNECTION, off/on, ban/unban, settings incl. recidive, setup keeps them)
 - [x] Certificates: `test/itest-certs.sh 12|13` against Pebble (Let's Encrypt's test CA) on a Docker network (`$TUIMGMT_ACME_SERVER`)
-- [x] Bootstrap twice (idempotent) — `test/itest.sh 12|13 [--php]`, Debian 12 and 13 pass; an interrupted run: not tested yet and after an interruption
+- [x] Bootstrap twice (idempotent) — `test/itest.sh 12|13 [--php]`
+- [x] Interrupted setup (killed during dpkg), then run again: `test/itest-interrupt.sh 12|13`; the setup finishes a cut-off dpkg run first
+- [x] Attacks by a site user: `test/itest-security.sh 12|13` (deploy and `.prev` symlinks to /etc/shadow and /etc/cron.d, `.env` symlink to another site's, new site folder symlinked to /etc, nginx symlink to another site's file, rm through a symlinked htdocs, SQL file with shell escapes, sudo user as site user)
+- [x] Static checks: `make check` (go vet, gofmt, staticcheck, govulncheck); CI workflow on GitHub
 
 ## 16. Release and distribution
 
-- [ ] Release with binaries + checksums
-- [ ] `install.sh` (downloads the right binary into `/usr/local/bin`)
+- [x] Release with binaries + checksums (`make release`; GitHub workflow on tags `v*`)
+- [x] `install.sh` (downloads the right binary into `/usr/local/bin`, checks SHA256SUMS)
 - [ ] Optional `.deb` package (nfpm)
 - [ ] Optional self-update (`tuimgmt --update`)
-- [ ] Docs: SSH setup (`ssh -t host sudo tuimgmt`, or a host entry in `~/.ssh/config` with `RequestTTY yes` and `RemoteCommand sudo tuimgmt`)
+- [x] Docs: SSH setup (`ssh -t host sudo tuimgmt`, or a host entry in `~/.ssh/config` with `RequestTTY yes` and `RemoteCommand sudo tuimgmt`)
 
 ---
 
@@ -265,4 +274,4 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] **M7 – Logs**: viewer with follow/search
 - [x] **M8 – Users**: Linux users + SSH keys
 - [x] **M9 – PHP (optional) + Settings**
-- [ ] **M10 – Hardening & release**: security review, integration tests, release builds, docs
+- [x] **M10 – Hardening & release**: security review, integration tests, release builds, docs

@@ -358,9 +358,9 @@ func (m *Manager) Import(ctx context.Context, db, file string) error {
 	}
 	switch {
 	case strings.HasSuffix(file, ".sql.gz"):
-		return m.run(ctx, "bash", "-c", `set -o pipefail; gunzip -c -- "$1" | mariadb "$2"`, "import", file, db)
+		return m.run(ctx, "bash", "-c", `set -o pipefail; gunzip -c -- "$1" | mariadb --sandbox "$2"`, "import", file, db)
 	case strings.HasSuffix(file, ".sql"):
-		return m.run(ctx, "bash", "-c", `mariadb "$2" < "$1"`, "import", file, db)
+		return m.run(ctx, "bash", "-c", `mariadb --sandbox "$2" < "$1"`, "import", file, db)
 	}
 	return errors.New("file: .sql or .sql.gz")
 }

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 	"tuimgmt/internal/bootstrap"
 	"tuimgmt/internal/certs"
+	lg "tuimgmt/internal/logs"
 	"tuimgmt/internal/mariadb"
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/supervisor"
@@ -169,10 +171,25 @@ func stateStyle(state string) string {
 	}
 }
 
+// cleanLines neutralises control characters in each line of s.
+func cleanLines(s string) string {
+	ls := strings.Split(s, "\n")
+	for i, l := range ls {
+		ls[i] = lg.Clean(l)
+	}
+	return strings.Join(ls, "\n")
+}
+
 // resultView shows the outcome of the last change.
 func resultView(msg string, isErr bool, logs []string, width int) string {
 	if msg == "" {
 		return ""
+	}
+	// Command output can carry escape sequences (from users' files, apps).
+	msg = cleanLines(msg)
+	logs = slices.Clone(logs)
+	for i, l := range logs {
+		logs[i] = lg.Clean(l)
 	}
 	var b strings.Builder
 	if isErr {
