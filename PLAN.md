@@ -47,7 +47,7 @@ Most web apps will be **Rust binaries** behind nginx as a **reverse proxy**. PHP
   ```
 - [x] Makefile: static builds (`CGO_ENABLED=0`) for linux/amd64 and linux/arm64, `make test`, `make lint`
 - [x] Linting (`go vet`, gofmt, staticcheck, govulncheck), `go test ./...`
-- [ ] README: install, usage, screenshots
+- [x] README: install, usage, screenshots (text captures, `docs/screenshots.md`)
 
 ## 2. Core / system layer
 

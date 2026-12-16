@@ -8,6 +8,41 @@ ssh -t server sudo tuimgmt
 
 Status: **all milestones M1–M10 done** (setup, dashboard, sites, apps, certificates, firewall, fail2ban, MariaDB, logs, users, PHP, settings, release). The plan, with what is still open, is in [PLAN.md](PLAN.md).
 
+## What it looks like
+
+```
+ TuiMgmt c9a4e1e-dirty · Debian GNU/Linux 13 (trixie)
+╭──────────────────╮╭──────────────────────────────────────────────────────────────────────────────╮
+│ 1 Dashboard      ││ System                                                                       │
+│ 2 Sites          ││   Host      web1                                                             │
+│ 3 Apps           ││   OS        Debian GNU/Linux 13 (trixie)                                     │
+│ 4 Logs           ││   Kernel    7.0.0-48-generic                                                 │
+│ 5 Users          ││   Uptime    3h 10m                                                           │
+│ 6 MariaDB        ││   Load      1.16 1.00 0.94 (4 CPUs)                                          │
+│ 7 Firewall       ││   Memory    █░░░░░░░░░ 1.6 GiB / 19.5 GiB                                    │
+│ 8 Fail2ban       ││   Disk /    ███████░░░ 318.6 GiB / 483.9 GiB                                 │
+│ 9 Certificates   ││                                                                              │
+│ 0 Settings       ││ Services                                                                     │
+│                  ││   ● nginx            running                                                 │
+│                  ││   ● Supervisor       running                                                 │
+│                  ││   ● MariaDB          running                                                 │
+│                  ││   ● fail2ban         running                                                 │
+│                  ││   ● certbot renewal  waiting                                                 │
+│                  ││   ● php8.6-fpm       running                                                 │
+│                  ││   ● Firewall (ufw)   active                                                  │
+│                  ││                                                                              │
+│                  ││ Managed                                                                      │
+│                  ││   4 sites · 3/3 apps running · 2 databases · 0 banned IPs                    │
+│                  ││                                                                              │
+│                  ││ Updates                                                                      │
+│                  ││   5 packages can be upgraded · updated 10:58:40                              │
+│                  ││                                                                              │
+╰──────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+ ↑/k up • ↓/j down • enter open • tab switch panel • ? help • q quit
+```
+
+More: [docs/screenshots.md](docs/screenshots.md) (sites, apps, MariaDB, logs).
+
 ## Build
 
 Needs Go 1.26 or later.
