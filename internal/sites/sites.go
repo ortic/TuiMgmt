@@ -402,6 +402,10 @@ type Manager struct {
 	DB               *mariadb.Manager  // nil: no databases
 	PG               *postgres.Manager // nil or not installed: no PostgreSQL
 	Redis            *redis.Manager    // nil or not installed: no Redis
+	// Tasks removes a site's scheduled tasks when it is deleted (nil: none).
+	Tasks interface {
+		RemoveSite(ctx context.Context, domain string) error
+	}
 }
 
 // NewManager uses the Debian paths.
@@ -1205,6 +1209,11 @@ func (m *Manager) Delete(ctx context.Context, s Site, o DeleteOptions) error {
 	if s.HTTPS && m.Certs != nil {
 		if err := m.Certs.Delete(ctx, s.Domain); err != nil {
 			return err
+		}
+	}
+	if m.Tasks != nil {
+		if err := m.Tasks.RemoveSite(ctx, s.Domain); err != nil {
+			return fmt.Errorf("scheduled tasks: %w", err)
 		}
 	}
 	if s.Type == PHP {

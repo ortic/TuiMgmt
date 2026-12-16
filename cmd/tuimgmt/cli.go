@@ -20,6 +20,7 @@ import (
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/supervisor"
 	"tuimgmt/internal/sys"
+	"tuimgmt/internal/tasks"
 )
 
 // managers builds the site and app managers for the CLI.
@@ -50,6 +51,9 @@ func managers(dryRun bool) (*sites.Manager, *supervisor.Manager, *sys.DryRunner)
 	sm.PG.Log = logf
 	sm.Redis = redis.NewManager(r, f)
 	sm.Redis.Log = logf
+	tm := tasks.NewManager(r, f)
+	tm.Log = logf
+	sm.Tasks = tm
 	return sm, sup, d
 }
 
