@@ -28,7 +28,7 @@ func runCmds(t *testing.T, s Screen, cmd tea.Cmd) Screen {
 		case tea.BatchMsg:
 			queue = append(queue, m...)
 			continue
-		case appsTickMsg, dashTickMsg:
+		case appsTickMsg, dashTickMsg, logsTickMsg:
 			continue
 		}
 		var next tea.Cmd
@@ -125,7 +125,6 @@ func TestAppsScreen(t *testing.T) {
 	f := &sys.FakeRunner{}
 	f.Default(sys.Result{})
 	f.On("supervisorctl status", sys.Result{ExitCode: 3, Stdout: "old FATAL Exited too quickly (process log may have details)\n"})
-	f.On("tail -n 200 /var/log/supervisor/old.err.log", sys.Result{Stdout: "boom\n"})
 	var s Screen = newAppsScreen(Deps{Runner: f, Files: sys.NewRealFiles(root, ""), Paths: sys.PathsUnder(root)})
 	s = runCmds(t, s, s.Init())
 	v := s.View(90, 20)
@@ -138,11 +137,9 @@ func TestAppsScreen(t *testing.T) {
 		t.Fatal("unmanaged program must not be deleted")
 	}
 	s, cmd := s.Update(press("l"))
-	s = runCmds(t, s, cmd)
-	if v := s.View(90, 20); !strings.Contains(v, "boom") || !strings.Contains(v, "stderr") {
-		t.Fatalf("log:\n%s", v)
+	if m, ok := cmd().(openLogMsg); !ok || m.path != "/var/log/supervisor/old.err.log" {
+		t.Fatalf("l opens %#v", m)
 	}
-	s, _ = s.Update(press("esc"))
 	s, cmd = s.Update(press("t"))
 	s = runCmds(t, s, cmd)
 	if !strings.Contains(strings.Join(f.Calls(), "\n"), "supervisorctl restart 'old:*'") {

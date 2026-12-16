@@ -23,7 +23,6 @@ const (
 	modeForm
 	modeConfirm
 	modeBusy
-	modeText // apps: log view
 )
 
 type sitesLoadedMsg struct {
@@ -40,6 +39,7 @@ var (
 	kDelete  = key.NewBinding(key.WithKeys("d"), key.WithHelp("d", "delete"))
 	kRefresh = key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "refresh"))
 	kHTTPS   = key.NewBinding(key.WithKeys("h"), key.WithHelp("h", "HTTPS"))
+	kSiteLog = key.NewBinding(key.WithKeys("l", "L"), key.WithHelp("l/L", "access/error log"))
 	kMove    = key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑↓", "select"))
 )
 
@@ -75,7 +75,7 @@ func (s *sitesScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kDelete, kRefresh}
+	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kSiteLog, kDelete, kRefresh}
 }
 
 func (s *sitesScreen) load() tea.Cmd {
@@ -157,6 +157,15 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 		return s.load()
 	case "n":
 		s.openNew()
+	case "l", "L":
+		if site, ok := s.selected(); ok {
+			kind := "access"
+			if msg.String() == "L" {
+				kind = "error"
+			}
+			path := "/var/log/nginx/" + site.Domain + "." + kind + ".log"
+			return func() tea.Msg { return openLogMsg{path: path, title: site.Domain + " " + kind} }
+		}
 	case "e":
 		if site, ok := s.selected(); ok {
 			verb := "enable"

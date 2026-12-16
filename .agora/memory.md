@@ -14,4 +14,5 @@
 - Run long docker test chains with `background: true` and poll: run_command aborts after 300 s without output.
 - Firewall/fail2ban tests: `test/itest-fw.sh V`; lockout logic is tested by passing a fake `SSH_CONNECTION` via `docker exec -e`. Screens with an inner view implement `SubViewer` (esc closes it instead of going to the menu).
 - MariaDB: SQL with passwords goes via `Runner.ExecStdin` (never argv); tests: `test/itest-db.sh V` after itest.sh. CLI subcommands with positional args + flags use `parseInterspersed` (Go's flag stops at the first positional).
-- Status: M1–M6 done (2026-12-16). Next: M7 Logs.
+- Logs (M7): files are read directly in Go (`internal/logs`, `Logs.Root` prefix for tests), the journal via `Runner.Query`. `journalctl --grep` with no match exits 1 and prints only a cursor. Minimal Debian images lack logrotate (setup installs it). tmux: sending Escape and an arrow key back to back gets read as alt+arrow; send them separately.
+- Status: M1–M7 done (2026-12-16). Next: M8 Users.

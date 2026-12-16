@@ -146,11 +146,13 @@ An app is a Supervisor program, usually the Rust binary of a site.
 
 ## 7. Logs
 
-- [ ] Sources: nginx global + per site (access/error), app stdout/stderr per program, Supervisor, MariaDB, PHP-FPM (if installed), fail2ban, ufw (`/var/log/ufw.log`), auth/sshd (`journalctl _COMM=sshd`), `journalctl -u <unit>`, syslog
-- [ ] Viewer: last N lines, **follow** (like `tail -f`, survives log rotation), pause, scroll, search with highlighting, filter, wrap on/off
-- [ ] Reads big files from the end instead of loading them into memory; can open rotated `.gz` files
-- [ ] Highlighting: HTTP 4xx/5xx, `error`/`warn`, banned IPs
-- [ ] Optional: access log statistics (top IPs, URLs, status codes in the last hour)
+- [x] Sources (only those that exist): nginx global + per site (access/error), app stdout/stderr per program, Supervisor, MariaDB (file or `journalctl -u mariadb`), PHP-FPM, fail2ban, certbot, ufw (`/var/log/ufw.log` or the kernel journal), SSH logins (`journalctl _COMM=sshd/sshd-session/sshd-auth`), tuimgmt audit log, syslog, the whole journal
+- [x] Viewer: last 2000 lines, **follow** (polls every second, survives rotation and truncation), pause (space; scrolling pauses, `G` follows again), scroll, search with highlighting (`/`, `n`/`N`), filter (`f`), errors/warnings only (`e`), wrap on/off (`w`)
+- [x] Reads big files from the end instead of loading them into memory (at most 32 MiB back, 4 MiB per poll); older rotated files incl. `.gz` with `[` / `]`
+- [x] Highlighting: HTTP 4xx/5xx, `error`/`warn`, fail2ban bans/unbans, SSH logins; escape sequences and control characters in log lines are neutralised
+- [x] Access log statistics (`s`): top IPs, paths, status codes in the last hour (of the loaded lines)
+- [x] Sites (`l`/`L`) and Apps (`l`/`o`) open their logs in the viewer
+- [ ] `journalctl -u <unit>` for any unit; picking a time range
 
 ## 8. Users
 
@@ -252,7 +254,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] **M4 – Certificates**: certbot screen, HTTPS for sites
 - [x] **M5 – Firewall + Fail2ban**: both screens with lockout protection
 - [x] **M6 – MariaDB**: databases, users, grants, dump/import
-- [ ] **M7 – Logs**: viewer with follow/search
+- [x] **M7 – Logs**: viewer with follow/search
 - [ ] **M8 – Users**: Linux users + SSH keys
 - [ ] **M9 – PHP (optional) + Settings**
 - [ ] **M10 – Hardening & release**: security review, integration tests, release builds, docs
