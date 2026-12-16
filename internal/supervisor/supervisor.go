@@ -1,0 +1,557 @@
+// Package supervisor manages Supervisor programs: the apps (usually Rust
+// binaries) behind the sites.
+package supervisor
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"tuimgmt/internal/sys"
+	"tuimgmt/internal/validate"
+)
+
+const (
+	header   = "# Managed by tuimgmt. Changes made by hand are overwritten.\n"
+	metaLine = "# tuimgmt-app: "
+	// LogDir is where the programs' stdout and stderr go.
+	LogDir = "/var/log/supervisor"
+)
+
+// Program is one Supervisor program.
+type Program struct {
+	Name      string `json:"name"`
+	Command   string `json:"command"`
+	Directory string `json:"directory"`
+	User      string `json:"user"`
+	Numprocs  int    `json:"numprocs,omitempty"`
+	Site      string `json:"site,omitempty"`     // domain of the site it serves
+	Port      int    `json:"port,omitempty"`     // given to the app as PORT
+	Health    string `json:"health,omitempty"`   // path checked after a deploy
+	Binary    string `json:"binary,omitempty"`   // the file a deploy replaces
+	EnvFile   string `json:"env_file,omitempty"` // KEY=value file put into the environment
+
+	Managed bool   `json:"-"` // written by tuimgmt
+	Conf    string `json:"-"` // path of the .conf file
+}
+
+// OutLog and ErrLog are the program's log files.
+func (p Program) OutLog() string { return path.Join(LogDir, p.Name+".out.log") }
+func (p Program) ErrLog() string { return path.Join(LogDir, p.Name+".err.log") }
+
+// Validate checks the fields that go into the config file.
+func (p Program) Validate() error {
+	if err := validate.Program(p.Name); err != nil {
+		return err
+	}
+	if err := validate.User(p.User); err != nil {
+		return err
+	}
+	if strings.TrimSpace(p.Command) == "" {
+		return errors.New("command is empty")
+	}
+	for _, s := range []string{p.Command, p.Directory, p.Health, p.Binary, p.EnvFile} {
+		if err := validate.OneLine(s); err != nil {
+			return err
+		}
+	}
+	if p.Directory != "" && !path.IsAbs(p.Directory) {
+		return errors.New("directory must be an absolute path")
+	}
+	if p.Port != 0 {
+		if err := validate.Port(p.Port); err != nil {
+			return err
+		}
+	}
+	if p.Numprocs < 0 || p.Numprocs > 32 {
+		return errors.New("numprocs must be between 1 and 32")
+	}
+	return nil
+}
+
+// escape makes a value safe for supervisord's config (Python % expansion).
+func escape(s string) string { return strings.ReplaceAll(s, "%", "%%") }
+
+func envValue(v string) string {
+	v = strings.ReplaceAll(v, `\`, `\\`)
+	v = strings.ReplaceAll(v, `"`, `\"`)
+	return `"` + escape(v) + `"`
+}
+
+// Render builds the .conf file. env is the program's environment;
+// autostart is false while the binary isn't there yet.
+func Render(p Program, env [][2]string, autostart bool) ([]byte, error) {
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	meta, _ := json.Marshal(p)
+	var b strings.Builder
+	b.WriteString(header)
+	b.WriteString(metaLine + string(meta) + "\n")
+	fmt.Fprintf(&b, "[program:%s]\n", p.Name)
+	fmt.Fprintf(&b, "command=%s\n", escape(p.Command))
+	if p.Directory != "" {
+		fmt.Fprintf(&b, "directory=%s\n", escape(p.Directory))
+	}
+	fmt.Fprintf(&b, "user=%s\n", p.User)
+	if p.Numprocs > 1 {
+		fmt.Fprintf(&b, "numprocs=%d\nprocess_name=%%(program_name)s_%%(process_num)02d\n", p.Numprocs)
+	}
+	fmt.Fprintf(&b, "autostart=%t\n", autostart)
+	b.WriteString(`autorestart=true
+startsecs=2
+startretries=3
+stopsignal=TERM
+stopwaitsecs=15
+stopasgroup=true
+killasgroup=true
+`)
+	fmt.Fprintf(&b, "stdout_logfile=%s\nstdout_logfile_maxbytes=10MB\nstdout_logfile_backups=5\n", p.OutLog())
+	fmt.Fprintf(&b, "stderr_logfile=%s\nstderr_logfile_maxbytes=10MB\nstderr_logfile_backups=5\n", p.ErrLog())
+	if len(env) > 0 {
+		parts := make([]string, 0, len(env))
+		for _, kv := range env {
+			if err := validate.EnvKey(kv[0]); err != nil {
+				return nil, err
+			}
+			if err := validate.OneLine(kv[1]); err != nil {
+				return nil, fmt.Errorf("%s: %w", kv[0], err)
+			}
+			parts = append(parts, kv[0]+"="+envValue(kv[1]))
+		}
+		b.WriteString("environment=" + strings.Join(parts, ",") + "\n")
+	}
+	return []byte(b.String()), nil
+}
+
+// ParseEnvFile reads KEY=value lines (# comments, optional export and quotes).
+func ParseEnvFile(s string) ([][2]string, error) {
+	var out [][2]string
+	sc := bufio.NewScanner(strings.NewReader(s))
+	n := 0
+	for sc.Scan() {
+		n++
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			return nil, fmt.Errorf(".env line %d: no '='", n)
+		}
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if err := validate.EnvKey(k); err != nil {
+			return nil, fmt.Errorf(".env line %d: %w", n, err)
+		}
+		if len(v) >= 2 && (v[0] == '"' && v[len(v)-1] == '"' || v[0] == '\'' && v[len(v)-1] == '\'') {
+			if v[0] == '"' {
+				if uq, err := strconv.Unquote(v); err == nil {
+					v = uq
+				} else {
+					v = v[1 : len(v)-1]
+				}
+			} else {
+				v = v[1 : len(v)-1]
+			}
+		}
+		out = append(out, [2]string{k, v})
+	}
+	return out, nil
+}
+
+// ParseConf reads the programs of one .conf file.
+func ParseConf(confPath, s string) []Program {
+	var out []Program
+	for line := range strings.SplitSeq(s, "\n") {
+		if j, ok := strings.CutPrefix(line, metaLine); ok {
+			var p Program
+			if json.Unmarshal([]byte(j), &p) == nil && p.Name != "" {
+				p.Managed, p.Conf = true, confPath
+				return []Program{p}
+			}
+		}
+	}
+	var cur *Program
+	for line := range strings.SplitSeq(s, "\n") {
+		line = strings.TrimSpace(line)
+		if n, ok := strings.CutPrefix(line, "[program:"); ok {
+			out = append(out, Program{Name: strings.TrimSuffix(n, "]"), Conf: confPath})
+			cur = &out[len(out)-1]
+			continue
+		}
+		if strings.HasPrefix(line, "[") {
+			cur = nil
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(k) {
+		case "command":
+			cur.Command = strings.TrimSpace(v)
+		case "user":
+			cur.User = strings.TrimSpace(v)
+		case "directory":
+			cur.Directory = strings.TrimSpace(v)
+		}
+	}
+	return out
+}
+
+// Status is one process as `supervisorctl status` reports it.
+type Status struct {
+	Name   string // group:process or name
+	Group  string
+	State  string // RUNNING, STOPPED, STARTING, BACKOFF, FATAL, EXITED, ...
+	PID    int
+	Uptime string
+	Detail string
+}
+
+// ParseStatus parses `supervisorctl status`.
+func ParseStatus(s string) []Status {
+	var out []Status
+	for line := range strings.SplitSeq(s, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 2 {
+			continue
+		}
+		st := Status{Name: f[0], State: f[1]}
+		st.Group, _, _ = strings.Cut(f[0], ":")
+		rest := strings.TrimSpace(strings.Join(f[2:], " "))
+		if r, ok := strings.CutPrefix(rest, "pid "); ok {
+			pid, up, _ := strings.Cut(r, ",")
+			st.PID, _ = strconv.Atoi(strings.TrimSpace(pid))
+			st.Uptime = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(up), "uptime"))
+		} else {
+			st.Detail = rest
+		}
+		out = append(out, st)
+	}
+	return out
+}
+
+// Manager reads and changes the programs.
+type Manager struct {
+	R   sys.Runner
+	F   sys.Files
+	Dir string // /etc/supervisor/conf.d
+	Log func(string)
+	// HTTPGet checks the health URL after a deploy; nil uses net/http.
+	HTTPGet func(ctx context.Context, url string) (int, error)
+	// Wait is how long a deploy waits for RUNNING and a healthy answer.
+	Wait   time.Duration
+	DryRun bool
+}
+
+// NewManager uses the Debian paths.
+func NewManager(r sys.Runner, f sys.Files, dryRun bool) *Manager {
+	return &Manager{R: r, F: f, Dir: "/etc/supervisor/conf.d", Wait: 20 * time.Second, DryRun: dryRun}
+}
+
+func (m *Manager) log(format string, a ...any) {
+	if m.Log != nil {
+		m.Log(fmt.Sprintf(format, a...))
+	}
+}
+
+func (m *Manager) exec(ctx context.Context, name string, args ...string) (sys.Result, error) {
+	m.log("$ %s", sys.CommandLine(name, args...))
+	res, err := m.R.Exec(ctx, name, args...)
+	if out := strings.TrimSpace(res.Stdout + res.Stderr); out != "" && err == nil {
+		m.log("  %s", out)
+	}
+	return res, err
+}
+
+// ConfPath is where a program's config goes.
+func (m *Manager) ConfPath(name string) string { return path.Join(m.Dir, name+".conf") }
+
+// List reads all programs in conf.d.
+func (m *Manager) List() ([]Program, error) {
+	names, err := m.F.ReadDir(m.Dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []Program
+	for _, n := range names {
+		if !strings.HasSuffix(n, ".conf") {
+			continue
+		}
+		p := path.Join(m.Dir, n)
+		b, err := m.F.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		out = append(out, ParseConf(p, string(b))...)
+	}
+	slices.SortFunc(out, func(a, b Program) int { return strings.Compare(a.Name, b.Name) })
+	return out, nil
+}
+
+// Get finds one program.
+func (m *Manager) Get(name string) (Program, bool) {
+	ps, _ := m.List()
+	for _, p := range ps {
+		if p.Name == name {
+			return p, true
+		}
+	}
+	return Program{}, false
+}
+
+// Status asks supervisord; the result is keyed by program (group) name.
+func (m *Manager) Status(ctx context.Context) (map[string][]Status, error) {
+	res, err := m.R.Query(ctx, "supervisorctl", "status")
+	var ee *sys.ExitError
+	// Exit code 3: some program isn't running, the output is fine.
+	if err != nil && !(errors.As(err, &ee) && ee.Result.ExitCode == 3) {
+		return nil, err
+	}
+	out := map[string][]Status{}
+	for _, s := range ParseStatus(res.Stdout) {
+		out[s.Group] = append(out[s.Group], s)
+	}
+	return out, nil
+}
+
+// environment is PORT/HOME/USER plus the env file.
+func (m *Manager) environment(p Program) ([][2]string, error) {
+	var env [][2]string
+	if p.Port > 0 {
+		env = append(env, [2]string{"PORT", strconv.Itoa(p.Port)})
+	}
+	env = append(env, [2]string{"HOME", "/home/" + p.User}, [2]string{"USER", p.User})
+	if p.EnvFile != "" {
+		if b, err := m.F.ReadFile(p.EnvFile); err == nil {
+			fileEnv, err := ParseEnvFile(string(b))
+			if err != nil {
+				return nil, err
+			}
+			for _, kv := range fileEnv {
+				env = slices.DeleteFunc(env, func(e [2]string) bool { return e[0] == kv[0] })
+				env = append(env, kv)
+			}
+		}
+	}
+	return env, nil
+}
+
+// Apply writes the program's config and tells supervisord. A program whose
+// config changed is restarted; a new one is started (if its binary is there).
+// It returns whether the config changed.
+func (m *Manager) Apply(ctx context.Context, p Program) (bool, error) {
+	env, err := m.environment(p)
+	if err != nil {
+		return false, err
+	}
+	autostart := p.Binary == "" || m.F.Exists(p.Binary)
+	conf, err := Render(p, env, autostart)
+	if err != nil {
+		return false, err
+	}
+	tx := sys.NewTxn(m.F)
+	// mode 600: the environment may hold secrets from .env.
+	changed, err := tx.WriteFile(m.ConfPath(p.Name), conf, 0o600)
+	if err != nil || !changed {
+		return false, err
+	}
+	if _, err := m.exec(ctx, "supervisorctl", "reread"); err != nil {
+		return true, errors.Join(err, tx.Rollback())
+	}
+	if _, err := m.exec(ctx, "supervisorctl", "update", p.Name); err != nil {
+		return true, err
+	}
+	if !autostart {
+		m.log("%s isn't there yet; the app starts after the first deploy", p.Binary)
+	}
+	return true, nil
+}
+
+// Control starts, stops or restarts a program (all of its processes).
+func (m *Manager) Control(ctx context.Context, action, name string) error {
+	if !slices.Contains([]string{"start", "stop", "restart"}, action) {
+		return fmt.Errorf("unknown action %q", action)
+	}
+	if err := validate.Program(name); err != nil {
+		return err
+	}
+	_, err := m.exec(ctx, "supervisorctl", action, name+":*")
+	return err
+}
+
+// Remove stops a program and deletes its config.
+func (m *Manager) Remove(ctx context.Context, p Program) error {
+	_, _ = m.exec(ctx, "supervisorctl", "stop", p.Name+":*") // may not run
+	conf := p.Conf
+	if conf == "" {
+		conf = m.ConfPath(p.Name)
+	}
+	if _, err := m.F.Remove(conf); err != nil {
+		return err
+	}
+	if _, err := m.exec(ctx, "supervisorctl", "reread"); err != nil {
+		return err
+	}
+	_, err := m.exec(ctx, "supervisorctl", "update", p.Name)
+	return err
+}
+
+// Deploy puts a new binary in place and restarts the program. If the app
+// doesn't reach RUNNING or its health URL doesn't answer below 500, the
+// previous binary is put back.
+func (m *Manager) Deploy(ctx context.Context, p Program, src string) error {
+	if !p.Managed || p.Binary == "" {
+		return errors.New("only apps made by tuimgmt with a binary can be deployed")
+	}
+	if src == "" {
+		src = p.Binary + ".new"
+	}
+	if err := validate.OneLine(src); err != nil || !path.IsAbs(src) {
+		return errors.New("the new binary needs an absolute path")
+	}
+	if !m.F.Exists(src) {
+		return fmt.Errorf("%s doesn't exist; upload the new binary there first", src)
+	}
+	newPath, prev := p.Binary+".new", p.Binary+".prev"
+	owner := p.User + ":" + p.User
+	if src != newPath {
+		if _, err := m.exec(ctx, "install", "-o", p.User, "-g", p.User, "-m", "755", src, newPath); err != nil {
+			return err
+		}
+	} else {
+		if _, err := m.exec(ctx, "chown", owner, newPath); err != nil {
+			return err
+		}
+		if _, err := m.exec(ctx, "chmod", "755", newPath); err != nil {
+			return err
+		}
+	}
+	hadOld := m.F.Exists(p.Binary)
+	if hadOld {
+		if _, err := m.exec(ctx, "cp", "-p", p.Binary, prev); err != nil {
+			return err
+		}
+	}
+	// rename: the running process keeps its old file.
+	if _, err := m.exec(ctx, "mv", "-f", newPath, p.Binary); err != nil {
+		return err
+	}
+	if err := m.restartAfterDeploy(ctx, p); err != nil {
+		return m.rollback(ctx, p, hadOld, err)
+	}
+	if m.DryRun {
+		return nil
+	}
+	if err := m.waitHealthy(ctx, p); err != nil {
+		return m.rollback(ctx, p, hadOld, err)
+	}
+	m.log("%s is running the new binary", p.Name)
+	return nil
+}
+
+func (m *Manager) restartAfterDeploy(ctx context.Context, p Program) error {
+	// The first deploy turns autostart on: Apply changes the config,
+	// and supervisorctl update starts the program.
+	changed, err := m.Apply(ctx, p)
+	if err != nil || changed {
+		return err
+	}
+	return m.Control(ctx, "restart", p.Name)
+}
+
+func (m *Manager) rollback(ctx context.Context, p Program, hadOld bool, cause error) error {
+	if !hadOld {
+		_ = m.Control(ctx, "stop", p.Name)
+		return fmt.Errorf("%w; there is no previous binary, the app is stopped", cause)
+	}
+	m.log("deploy failed (%v), putting the previous binary back", cause)
+	if _, err := m.exec(ctx, "mv", "-f", p.Binary+".prev", p.Binary); err != nil {
+		return errors.Join(cause, err)
+	}
+	if err := m.Control(ctx, "restart", p.Name); err != nil {
+		return errors.Join(cause, err)
+	}
+	return fmt.Errorf("%w; rolled back to the previous binary", cause)
+}
+
+func (m *Manager) waitHealthy(ctx context.Context, p Program) error {
+	wait := m.Wait
+	if wait == 0 {
+		wait = 20 * time.Second
+	}
+	deadline := time.Now().Add(wait)
+	state := ""
+	for {
+		st, err := m.Status(ctx)
+		if err == nil {
+			ps := st[p.Name]
+			state = ""
+			if len(ps) > 0 {
+				state = ps[0].State
+			}
+			if state == "RUNNING" {
+				break
+			}
+			if state == "FATAL" || state == "EXITED" {
+				return fmt.Errorf("the app doesn't start (%s); see %s", state, p.ErrLog())
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the app isn't RUNNING after %s (state %s)", wait, state)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if p.Port == 0 || p.Health == "" {
+		return nil
+	}
+	get := m.HTTPGet
+	if get == nil {
+		get = httpGet
+	}
+	url := fmt.Sprintf("http://127.0.0.1:%d%s", p.Port, p.Health)
+	var last error
+	for {
+		code, err := get(ctx, url)
+		if err == nil && code < 500 {
+			m.log("health check %s: %d", url, code)
+			return nil
+		}
+		if err == nil {
+			err = fmt.Errorf("health check %s answered %d", url, code)
+		}
+		last = err
+		if time.Now().After(deadline) {
+			return last
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func httpGet(ctx context.Context, url string) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, err
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	res.Body.Close()
+	return res.StatusCode, nil
+}

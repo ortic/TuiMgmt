@@ -1,0 +1,553 @@
+// Package bootstrap installs and configures the web stack on the first start:
+// nginx, Supervisor, MariaDB, certbot, ufw, fail2ban and optionally PHP.
+// Every step can run again; on a server that is already set up it changes
+// nothing.
+package bootstrap
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"tuimgmt/internal/certs"
+	"tuimgmt/internal/fail2ban"
+	"tuimgmt/internal/sys"
+)
+
+// Options are the choices of the setup wizard.
+type Options struct {
+	PHP         bool
+	Firewall    bool
+	AutoUpdates bool
+	Email       string // for Let's Encrypt; may be empty
+}
+
+// DefaultOptions are what the wizard starts with.
+func DefaultOptions() Options { return Options{Firewall: true, AutoUpdates: true} }
+
+// State is written to /etc/tuimgmt/state.json when the bootstrap completes.
+type State struct {
+	SetupAt     time.Time `json:"setup_at"`
+	ToolVersion string    `json:"tool_version"`
+	OS          string    `json:"os"`
+	PHPVersion  string    `json:"php_version,omitempty"`
+	Firewall    bool      `json:"firewall"`
+	AutoUpdates bool      `json:"auto_updates"`
+	Email       string    `json:"email,omitempty"`
+	SSHPorts    []int     `json:"ssh_ports"`
+}
+
+// LoadState reads state.json.
+func LoadState(f sys.Files, path string) (State, error) {
+	var s State
+	b, err := f.ReadFile(path)
+	if err != nil {
+		return s, err
+	}
+	return s, json.Unmarshal(b, &s)
+}
+
+// Env is what the steps work with.
+type Env struct {
+	Runner  sys.Runner
+	Files   sys.Files
+	Paths   sys.Paths
+	OS      sys.OSRelease
+	DryRun  bool
+	Version string
+	// SSHPorts is filled by PreChecks.
+	SSHPorts []int
+	// Log gets a line for every command and its output.
+	Log func(string)
+
+	// Found while running.
+	PHPVersion string
+}
+
+func (e *Env) log(format string, a ...any) {
+	if e.Log != nil {
+		e.Log(fmt.Sprintf(format, a...))
+	}
+}
+
+// exec runs a command that changes something and logs it.
+func (e *Env) exec(ctx context.Context, name string, args ...string) (sys.Result, error) {
+	e.log("$ %s", sys.CommandLine(name, args...))
+	res, err := e.Runner.Exec(ctx, name, args...)
+	if out := strings.TrimSpace(res.Stdout + res.Stderr); out != "" && !e.DryRun {
+		for l := range strings.SplitSeq(out, "\n") {
+			e.log("  %s", l)
+		}
+	}
+	return res, err
+}
+
+// stream runs a long command and logs its output as it comes.
+func (e *Env) stream(ctx context.Context, name string, args ...string) error {
+	e.log("$ %s", sys.CommandLine(name, args...))
+	_, err := e.Runner.Stream(ctx, func(l string) {
+		if strings.TrimSpace(l) != "" {
+			e.log("  %s", l)
+		}
+	}, name, args...)
+	return err
+}
+
+// Step is one part of the bootstrap. Run tells whether it changed anything.
+type Step struct {
+	Name string
+	Run  func(ctx context.Context, e *Env, o Options) (bool, error)
+}
+
+// Steps lists what the bootstrap does for these options, in order.
+func Steps(o Options) []Step {
+	s := []Step{
+		{"Update package lists", stepAptUpdate},
+		{"Install packages", stepPackages},
+	}
+	if o.PHP {
+		s = append(s, Step{"Add PHP repository (sury.org)", stepSuryRepo}, Step{"Install PHP", stepPHP})
+	}
+	s = append(s,
+		Step{"Configure nginx", stepNginx},
+		Step{"Secure MariaDB", stepMariaDB},
+		Step{"Configure Supervisor", stepSupervisor},
+		Step{"Configure fail2ban", stepFail2ban},
+	)
+	if o.Firewall {
+		s = append(s, Step{"Enable firewall (ufw)", stepUFW})
+	}
+	s = append(s, Step{"Enable certificate renewal", stepCertbot})
+	if o.AutoUpdates {
+		s = append(s, Step{"Enable automatic security updates", stepAutoUpdates})
+	}
+	s = append(s,
+		Step{"Start services", stepServices},
+		Step{"Save state", stepState},
+	)
+	return s
+}
+
+// EventKind says what an Event reports.
+type EventKind int
+
+const (
+	StepStarted EventKind = iota
+	StepDone
+	LogLine
+	Finished
+)
+
+// Event reports progress to the UI.
+type Event struct {
+	Kind    EventKind
+	Step    int
+	Line    string
+	Changed bool
+	Err     error
+}
+
+// Run runs all steps, sends progress to events and closes it at the end.
+// It stops at the first step that fails.
+func Run(ctx context.Context, e *Env, o Options, events chan<- Event) error {
+	defer close(events)
+	e.Log = func(l string) { events <- Event{Kind: LogLine, Line: l} }
+	err := run(ctx, e, o, func(i int, started bool, changed bool, err error) {
+		if started {
+			events <- Event{Kind: StepStarted, Step: i}
+		} else {
+			events <- Event{Kind: StepDone, Step: i, Changed: changed, Err: err}
+		}
+	})
+	events <- Event{Kind: Finished, Err: err}
+	return err
+}
+
+func run(ctx context.Context, e *Env, o Options, report func(i int, started, changed bool, err error)) error {
+	if !e.DryRun {
+		_ = sys.Audit(e.Paths.AuditLog, "bootstrap", fmt.Sprintf("started (%+v)", redact(o)))
+	}
+	for i, st := range Steps(o) {
+		report(i, true, false, nil)
+		changed, err := st.Run(ctx, e, o)
+		report(i, false, changed, err)
+		if err != nil {
+			err = fmt.Errorf("%s: %w", st.Name, err)
+			if !e.DryRun {
+				_ = sys.Audit(e.Paths.AuditLog, "bootstrap", "failed: "+err.Error())
+			}
+			return err
+		}
+	}
+	if !e.DryRun {
+		_ = sys.Audit(e.Paths.AuditLog, "bootstrap", "completed")
+	}
+	return nil
+}
+
+func redact(o Options) Options {
+	if o.Email != "" {
+		o.Email = "(set)"
+	}
+	return o
+}
+
+// --- steps ---------------------------------------------------------------
+
+var aptOpts = []string{
+	"-y", "-o", "DPkg::Lock::Timeout=300",
+	"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
+}
+
+func aptInstall(ctx context.Context, e *Env, pkgs []string) error {
+	return e.stream(ctx, "apt-get", append(append([]string{"install"}, aptOpts...), pkgs...)...)
+}
+
+func stepAptUpdate(ctx context.Context, e *Env, _ Options) (bool, error) {
+	return false, e.stream(ctx, "apt-get", "update", "-o", "DPkg::Lock::Timeout=300")
+}
+
+// BasePackages are installed on every server.
+func BasePackages(o Options) []string {
+	p := []string{
+		"nginx", "supervisor", "mariadb-server", "mariadb-client",
+		"certbot", "python3-certbot-nginx", "ufw", "fail2ban", "python3-systemd",
+		"curl", "ca-certificates", "rsync", "nano",
+	}
+	if o.AutoUpdates {
+		p = append(p, "unattended-upgrades")
+	}
+	return p
+}
+
+// missingPackages asks dpkg which of pkgs aren't installed.
+func missingPackages(ctx context.Context, e *Env, pkgs []string) []string {
+	args := append([]string{"-W", "-f=${Package} ${db:Status-Status}\n"}, pkgs...)
+	res, _ := e.Runner.Query(ctx, "dpkg-query", args...) // exit 1 when some are unknown
+	installed := map[string]bool{}
+	for line := range strings.SplitSeq(res.Stdout, "\n") {
+		if f := strings.Fields(line); len(f) == 2 && f[1] == "installed" {
+			installed[strings.Split(f[0], ":")[0]] = true
+		}
+	}
+	var missing []string
+	for _, p := range pkgs {
+		if !installed[p] {
+			missing = append(missing, p)
+		}
+	}
+	return missing
+}
+
+func installMissing(ctx context.Context, e *Env, pkgs []string) (bool, error) {
+	missing := missingPackages(ctx, e, pkgs)
+	if len(missing) == 0 {
+		e.log("all %d packages are installed", len(pkgs))
+		return false, nil
+	}
+	e.log("installing %d packages: %s", len(missing), strings.Join(missing, " "))
+	return true, aptInstall(ctx, e, missing)
+}
+
+func stepPackages(ctx context.Context, e *Env, o Options) (bool, error) {
+	return installMissing(ctx, e, BasePackages(o))
+}
+
+const (
+	suryKeyring = "/usr/share/keyrings/debsuryorg-archive-keyring.gpg"
+	suryList    = "/etc/apt/sources.list.d/php-sury.list"
+	suryKeyDeb  = "https://packages.sury.org/debsuryorg-archive-keyring.deb"
+)
+
+func stepSuryRepo(ctx context.Context, e *Env, _ Options) (bool, error) {
+	changed := false
+	if !e.Files.Exists(suryKeyring) {
+		tmp := "/tmp/debsuryorg-archive-keyring.deb"
+		if _, err := e.exec(ctx, "curl", "-fsSLo", tmp, suryKeyDeb); err != nil {
+			return false, err
+		}
+		if _, err := e.exec(ctx, "dpkg", "-i", tmp); err != nil {
+			return false, err
+		}
+		_, _ = e.Files.Remove(tmp)
+		changed = true
+	}
+	codename := e.OS.VersionCodename
+	if codename == "" {
+		return changed, errors.New("unknown Debian codename")
+	}
+	ch, err := e.Files.WriteFile(suryList, suryListContent(codename), 0o644)
+	if err != nil {
+		return changed, err
+	}
+	if ch {
+		changed = true
+		if err := e.stream(ctx, "apt-get", "update", "-o", "DPkg::Lock::Timeout=300"); err != nil {
+			return changed, err
+		}
+	}
+	return changed, nil
+}
+
+var phpFPMPkg = regexp.MustCompile(`^php(\d+)\.(\d+)-fpm\b`)
+
+// LatestPHP picks the highest version out of `apt-cache search --names-only`.
+func LatestPHP(aptCacheOut string) string {
+	best, bestMaj, bestMin := "", -1, -1
+	for line := range strings.SplitSeq(aptCacheOut, "\n") {
+		m := phpFPMPkg.FindStringSubmatch(strings.TrimSpace(line))
+		if m == nil {
+			continue
+		}
+		maj, _ := strconv.Atoi(m[1])
+		mn, _ := strconv.Atoi(m[2])
+		if maj > bestMaj || (maj == bestMaj && mn > bestMin) {
+			best, bestMaj, bestMin = m[1]+"."+m[2], maj, mn
+		}
+	}
+	return best
+}
+
+// PHPExtensions are installed with PHP when the repository has them
+// (opcache is built in from PHP 8.5 on, for example).
+var PHPExtensions = []string{"fpm", "cli", "mysql", "curl", "gd", "intl", "mbstring", "xml", "zip", "bcmath", "opcache"}
+
+func stepPHP(ctx context.Context, e *Env, _ Options) (bool, error) {
+	res, err := e.Runner.Query(ctx, "apt-cache", "search", "--names-only", `^php[0-9]+\.[0-9]+-fpm$`)
+	if err != nil {
+		return false, err
+	}
+	v := LatestPHP(res.Stdout)
+	if v == "" {
+		if !e.DryRun {
+			return false, errors.New("no phpX.Y-fpm package found in the repositories")
+		}
+		v = "X.Y" // the sury repo isn't really added in a dry run
+	}
+	e.PHPVersion = v
+	e.log("latest PHP: %s", v)
+	avail := map[string]bool{}
+	if res, err := e.Runner.Query(ctx, "apt-cache", "pkgnames", "php"+v+"-"); err == nil {
+		for l := range strings.SplitSeq(res.Stdout, "\n") {
+			avail[strings.TrimSpace(l)] = true
+		}
+	}
+	var pkgs []string
+	for _, ext := range PHPExtensions {
+		p := "php" + v + "-" + ext
+		if avail[p] || ext == "fpm" || e.DryRun {
+			pkgs = append(pkgs, p)
+		}
+	}
+	pkgs = append(pkgs, "composer")
+	return installMissing(ctx, e, pkgs)
+}
+
+const (
+	nginxConfPath    = "/etc/nginx/conf.d/tuimgmt.conf"
+	nginxDefaultPath = "/etc/nginx/sites-available/000-tuimgmt-default"
+	nginxDefaultLink = "/etc/nginx/sites-enabled/000-tuimgmt-default"
+	nginxDebianLink  = "/etc/nginx/sites-enabled/default"
+)
+
+func stepNginx(ctx context.Context, e *Env, _ Options) (bool, error) {
+	mainConf, _ := e.Files.ReadFile("/etc/nginx/nginx.conf")
+	tx := sys.NewTxn(e.Files)
+	steps := []func() (bool, error){
+		func() (bool, error) { return tx.WriteFile(nginxConfPath, nginxConf(string(mainConf)), 0o644) },
+		func() (bool, error) { return tx.WriteFile(nginxDefaultPath, nginxDefault(sys.HasIPv6()), 0o644) },
+		func() (bool, error) { return tx.Symlink(nginxDefaultPath, nginxDefaultLink) },
+		func() (bool, error) { return tx.Remove(nginxDebianLink) },
+	}
+	for _, s := range steps {
+		if _, err := s(); err != nil {
+			return tx.Changed(), errors.Join(err, tx.Rollback())
+		}
+	}
+	if !tx.Changed() {
+		e.log("nginx configuration is up to date")
+		return false, nil
+	}
+	if _, err := e.exec(ctx, "nginx", "-t"); err != nil {
+		e.log("nginx -t failed, restoring the previous configuration")
+		return true, errors.Join(err, tx.Rollback())
+	}
+	_, err := e.exec(ctx, "systemctl", "reload-or-restart", "nginx")
+	return true, err
+}
+
+const mariadbConfPath = "/etc/mysql/mariadb.conf.d/99-tuimgmt.cnf"
+
+var safeHost = regexp.MustCompile(`^[A-Za-z0-9.-]+$`)
+
+func stepMariaDB(ctx context.Context, e *Env, _ Options) (bool, error) {
+	changed, err := e.Files.WriteFile(mariadbConfPath, []byte(mariadbConf), 0o644)
+	if err != nil {
+		return false, err
+	}
+	verb := "start"
+	if changed {
+		verb = "restart"
+	}
+	if _, err := e.exec(ctx, "systemctl", verb, "mariadb"); err != nil {
+		return changed, err
+	}
+	// What mysql_secure_installation does. root keeps unix_socket login,
+	// which is Debian's default.
+	stmts := []string{
+		"DROP USER IF EXISTS ''@'localhost'",
+		"DROP USER IF EXISTS ''@'%'",
+	}
+	if h, _ := os.Hostname(); h != "" && safeHost.MatchString(h) {
+		stmts = append(stmts, "DROP USER IF EXISTS ''@'"+h+"'")
+	}
+	stmts = append(stmts,
+		"DROP DATABASE IF EXISTS test",
+		`DELETE FROM mysql.db WHERE Db='test' OR Db='test\\_%'`,
+		"FLUSH PRIVILEGES",
+	)
+	_, err = e.exec(ctx, "mariadb", "--batch", "-e", strings.Join(stmts, ";\n")+";")
+	return changed, err
+}
+
+func stepSupervisor(ctx context.Context, e *Env, _ Options) (bool, error) {
+	b, err := e.Files.ReadFile("/etc/supervisor/supervisord.conf")
+	if err == nil && !strings.Contains(string(b), "conf.d/*.conf") {
+		e.log("warning: supervisord.conf doesn't include /etc/supervisor/conf.d/*.conf")
+	}
+	_, err = e.exec(ctx, "systemctl", "enable", "--now", "supervisor")
+	return false, err
+}
+
+const fail2banJailPath = fail2ban.ConfPath
+
+func stepFail2ban(ctx context.Context, e *Env, _ Options) (bool, error) {
+	tx := sys.NewTxn(e.Files)
+	// Settings changed since (Fail2ban screen) stay; only the SSH ports follow sshd.
+	c := fail2ban.DefaultConfig(e.SSHPorts)
+	if b, err := e.Files.ReadFile(fail2banJailPath); err == nil {
+		if old, ok := fail2ban.ParseConfig(string(b)); ok {
+			c = old
+			c.SSHPorts = e.SSHPorts
+		}
+	}
+	changed, err := tx.WriteFile(fail2banJailPath, fail2ban.Render(c), 0o644)
+	if err != nil {
+		return false, err
+	}
+	if !changed {
+		e.log("fail2ban configuration is up to date")
+		_, err := e.exec(ctx, "systemctl", "enable", "--now", "fail2ban")
+		return false, err
+	}
+	if _, err := e.exec(ctx, "fail2ban-client", "--test"); err != nil {
+		e.log("fail2ban configuration test failed, restoring the previous one")
+		return true, errors.Join(err, tx.Rollback())
+	}
+	if _, err := e.exec(ctx, "systemctl", "enable", "fail2ban"); err != nil {
+		return true, err
+	}
+	_, err = e.exec(ctx, "systemctl", "restart", "fail2ban")
+	return true, err
+}
+
+func stepUFW(ctx context.Context, e *Env, _ Options) (bool, error) {
+	wasActive := sys.FirewallStatus(ctx, e.Runner) == "active"
+	cmds := [][]string{}
+	for _, p := range e.SSHPorts {
+		cmds = append(cmds, []string{"allow", fmt.Sprintf("%d/tcp", p), "comment", "SSH"})
+	}
+	cmds = append(cmds,
+		[]string{"allow", "80/tcp", "comment", "HTTP"},
+		[]string{"allow", "443/tcp", "comment", "HTTPS"},
+		[]string{"default", "deny", "incoming"},
+		[]string{"default", "allow", "outgoing"},
+		[]string{"--force", "enable"},
+	)
+	for _, c := range cmds {
+		if _, err := e.exec(ctx, "ufw", c...); err != nil {
+			return !wasActive, err
+		}
+	}
+	return !wasActive, nil
+}
+
+func stepCertbot(ctx context.Context, e *Env, _ Options) (bool, error) {
+	// After a renewal nginx must reload to use the new certificate.
+	changed, err := e.Files.WriteFile(certs.HookPath, []byte(certs.HookScript), 0o755)
+	if err != nil {
+		return false, err
+	}
+	_, err = e.exec(ctx, "systemctl", "enable", "--now", "certbot.timer")
+	return changed, err
+}
+
+func stepAutoUpdates(ctx context.Context, e *Env, _ Options) (bool, error) {
+	return e.Files.WriteFile("/etc/apt/apt.conf.d/20auto-upgrades", []byte(autoUpgradesConf), 0o644)
+}
+
+// Services are started and enabled at the end of the bootstrap.
+func Services(phpVersion string) []string {
+	s := []string{"nginx", "supervisor", "mariadb", "fail2ban"}
+	if phpVersion != "" {
+		s = append(s, "php"+phpVersion+"-fpm")
+	}
+	return s
+}
+
+func stepServices(ctx context.Context, e *Env, _ Options) (bool, error) {
+	units := Services(e.PHPVersion)
+	if _, err := e.exec(ctx, "systemctl", append([]string{"enable", "--now"}, units...)...); err != nil {
+		return false, err
+	}
+	if e.DryRun {
+		return false, nil
+	}
+	res, _ := e.Runner.Query(ctx, "systemctl", append([]string{"is-active"}, units...)...)
+	states := strings.Fields(res.Stdout)
+	var bad []string
+	for i, u := range units {
+		if i >= len(states) || states[i] != "active" {
+			bad = append(bad, u)
+		}
+	}
+	if len(bad) > 0 {
+		return false, fmt.Errorf("not running: %s (see journalctl -u %s)", strings.Join(bad, ", "), bad[0])
+	}
+	e.log("running: %s", strings.Join(units, ", "))
+	return false, nil
+}
+
+func stepState(_ context.Context, e *Env, o Options) (bool, error) {
+	s := State{
+		ToolVersion: e.Version,
+		OS:          e.OS.PrettyName,
+		PHPVersion:  e.PHPVersion,
+		Firewall:    o.Firewall,
+		AutoUpdates: o.AutoUpdates,
+		Email:       o.Email,
+		SSHPorts:    slices.Clone(e.SSHPorts),
+	}
+	// Keep the date of the first setup.
+	if old, err := LoadState(e.Files, e.Paths.StateFile); err == nil {
+		s.SetupAt = old.SetupAt
+		if s.PHPVersion == "" {
+			s.PHPVersion = old.PHPVersion
+		}
+	}
+	if s.SetupAt.IsZero() {
+		s.SetupAt = time.Now().UTC().Truncate(time.Second)
+	}
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return false, err
+	}
+	return e.Files.WriteFile(e.Paths.StateFile, append(b, '\n'), 0o600)
+}

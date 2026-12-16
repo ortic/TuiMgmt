@@ -1,0 +1,192 @@
+package ui
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
+	"tuimgmt/internal/bootstrap"
+	"tuimgmt/internal/certs"
+	"tuimgmt/internal/mariadb"
+	"tuimgmt/internal/sites"
+	"tuimgmt/internal/supervisor"
+	"tuimgmt/internal/sys"
+)
+
+// dataChangedMsg tells all screens to reload after a change.
+type dataChangedMsg struct{}
+
+// opMsg is the result of a change that ran in the background.
+type opMsg struct {
+	owner string // the screen that started it
+	title string
+	err   error
+	logs  []string
+}
+
+// managers builds the site and app managers; log gets their command lines.
+func (d Deps) managers(log func(string)) (*sites.Manager, *supervisor.Manager) {
+	sup := supervisor.NewManager(d.Runner, d.Files, d.DryRun)
+	sup.Log = log
+	sm := sites.NewManager(d.Runner, d.Files, sup)
+	sm.Log = log
+	email := ""
+	if st, err := bootstrap.LoadState(d.Files, d.Paths.StateFile); err == nil {
+		email = st.Email
+	}
+	sm.Certs = certs.NewManager(d.Runner, d.Files, email)
+	sm.Certs.Log = log
+	sm.DB = mariadb.NewManager(d.Runner, d.Files)
+	sm.DB.Log = log
+	return sm, sup
+}
+
+// runTask runs a change in the background, audits it and reports an opMsg.
+// fn gets a log function for the commands it runs.
+func runTask(d Deps, owner, title string, fn func(ctx context.Context, log func(string)) error) tea.Cmd {
+	return func() tea.Msg {
+		var mu sync.Mutex
+		var logs []string
+		log := func(l string) {
+			mu.Lock()
+			logs = append(logs, l)
+			mu.Unlock()
+		}
+		dry, _ := d.Runner.(*sys.DryRunner)
+		before := 0
+		if dry != nil {
+			before = len(dry.Planned())
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		err := fn(ctx, log)
+		if dry != nil {
+			for _, p := range dry.Planned()[before:] {
+				log("would run: " + p)
+			}
+		} else {
+			res := "ok"
+			if err != nil {
+				res = "failed: " + err.Error()
+			}
+			_ = sys.Audit(d.Paths.AuditLog, title, res)
+		}
+		return opMsg{owner: owner, title: title, err: err, logs: logs}
+	}
+}
+
+// runOp is runTask with the site and app managers.
+func runOp(d Deps, owner, title string, fn func(ctx context.Context, sm *sites.Manager, sup *supervisor.Manager) error) tea.Cmd {
+	return runTask(d, owner, title, func(ctx context.Context, log func(string)) error {
+		sm, sup := d.managers(log)
+		return fn(ctx, sm, sup)
+	})
+}
+
+// opResult turns an opMsg into the message line of a screen.
+func opResult(msg opMsg) (string, bool) {
+	if msg.err != nil {
+		return msg.title + ": " + msg.err.Error(), true
+	}
+	return msg.title + ": done", false
+}
+
+type column struct {
+	title string
+	width int // 0: the rest of the line
+}
+
+// table draws rows with a header; the cursor row is highlighted and the
+// view scrolls so it stays visible. offset is kept between calls.
+func table(cols []column, rows [][]string, cursor int, offset *int, width, height int) string {
+	fixed := 0
+	for _, c := range cols {
+		fixed += c.width + 1
+	}
+	cell := func(s string, w int) string {
+		s = ansi.Truncate(s, w, "…")
+		return s + strings.Repeat(" ", max(0, w-lipgloss.Width(s)))
+	}
+	line := func(vals []string, style func(int, string) string) string {
+		var b strings.Builder
+		for i, c := range cols {
+			w := c.width
+			if w == 0 {
+				w = max(4, width-fixed-1)
+			}
+			b.WriteString(style(i, cell(vals[i], w)) + " ")
+		}
+		return strings.TrimRight(b.String(), " ")
+	}
+	titles := make([]string, len(cols))
+	for i, c := range cols {
+		titles[i] = c.title
+	}
+	var b strings.Builder
+	b.WriteString(line(titles, func(_ int, s string) string { return styleDim.Render(s) }) + "\n")
+	if len(rows) == 0 {
+		return b.String()
+	}
+	room := max(1, height-1)
+	if cursor < *offset {
+		*offset = cursor
+	}
+	if cursor >= *offset+room {
+		*offset = cursor - room + 1
+	}
+	*offset = max(0, min(*offset, len(rows)-room))
+	for i := *offset; i < min(len(rows), *offset+room); i++ {
+		if i == cursor {
+			plain := make([]string, len(rows[i]))
+			for j, v := range rows[i] {
+				plain[j] = ansi.Strip(v)
+			}
+			b.WriteString(styleMenuActive.UnsetPadding().Render(line(plain, func(_ int, s string) string { return s })) + "\n")
+		} else {
+			b.WriteString(line(rows[i], func(_ int, s string) string { return s }) + "\n")
+		}
+	}
+	return b.String()
+}
+
+// stateStyle colors a Supervisor state.
+func stateStyle(state string) string {
+	switch state {
+	case "RUNNING":
+		return styleOK.Render(state)
+	case "FATAL", "BACKOFF", "EXITED", "UNKNOWN":
+		return styleErr.Render(state)
+	case "":
+		return styleDim.Render("–")
+	default:
+		return styleWarn.Render(state)
+	}
+}
+
+// resultView shows the outcome of the last change.
+func resultView(msg string, isErr bool, logs []string, width int) string {
+	if msg == "" {
+		return ""
+	}
+	var b strings.Builder
+	if isErr {
+		b.WriteString(styleErr.Render(wrap(msg, width)) + "\n")
+		start := max(0, len(logs)-6)
+		for _, l := range logs[start:] {
+			b.WriteString(styleDim.Render(l) + "\n")
+		}
+	} else {
+		b.WriteString(styleOK.Render(wrap(msg, width)) + "\n")
+		for _, l := range logs {
+			if strings.HasPrefix(l, "would run: ") {
+				b.WriteString(styleDim.Render(l) + "\n")
+			}
+		}
+	}
+	return b.String()
+}

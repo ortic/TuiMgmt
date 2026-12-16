@@ -1,0 +1,326 @@
+// Package ui is the Bubble Tea interface of tuimgmt.
+package ui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/charmbracelet/bubbles/help"
+	"github.com/charmbracelet/bubbles/key"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"tuimgmt/internal/bootstrap"
+	"tuimgmt/internal/sys"
+)
+
+// Deps is what the screens need from the outside.
+type Deps struct {
+	Runner       sys.Runner
+	Files        sys.Files
+	Paths        sys.Paths
+	OS           sys.OSRelease
+	Version      string
+	DryRun       bool
+	Bootstrapped bool
+	// Wizard starts the setup wizard instead of the menu.
+	Wizard bool
+	// Lenient turns root and OS problems into warnings (--dev, --force).
+	Lenient bool
+}
+
+// Screen is one entry of the menu.
+type Screen interface {
+	Title() string
+	Init() tea.Cmd
+	Update(msg tea.Msg) (Screen, tea.Cmd)
+	View(width, height int) string
+	Keys() []key.Binding
+}
+
+// InputCapturer is implemented by screens that currently take text input,
+// so that keys like q aren't taken as commands.
+type InputCapturer interface{ CapturesInput() bool }
+
+// SubViewer is implemented by screens with a view inside them (a log, a
+// jail): esc and ← close that view instead of going back to the menu.
+type SubViewer interface{ InSubView() bool }
+
+type globalKeys struct {
+	Quit, Help, Next, Prev, Focus, Back, Up, Down key.Binding
+}
+
+var keys = globalKeys{
+	Quit:  key.NewBinding(key.WithKeys("q", "ctrl+c"), key.WithHelp("q", "quit")),
+	Help:  key.NewBinding(key.WithKeys("?"), key.WithHelp("?", "help")),
+	Next:  key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "switch panel")),
+	Prev:  key.NewBinding(key.WithKeys("shift+tab")),
+	Focus: key.NewBinding(key.WithKeys("enter", "right", "l"), key.WithHelp("enter", "open")),
+	Back:  key.NewBinding(key.WithKeys("esc", "left"), key.WithHelp("esc", "menu")),
+	Up:    key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/k", "up")),
+	Down:  key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓/j", "down")),
+}
+
+const sidebarWidth = 18
+
+// Model is the root of the interface: menu on the left, screen on the right.
+type Model struct {
+	deps      Deps
+	screens   []Screen
+	active    int
+	focusMain bool
+	showHelp  bool
+	width     int
+	height    int
+	help      help.Model
+	wizard    *wizard
+}
+
+// New builds the interface with all screens.
+func New(deps Deps) Model {
+	screens := []Screen{
+		newDashboard(deps),
+		newSitesScreen(deps),
+		newAppsScreen(deps),
+		newPlaceholder("Logs", "M7", "Follow and search the logs of nginx, apps, MariaDB, fail2ban, ufw, sshd."),
+		newPlaceholder("Users", "M8", "Linux users and their SSH keys."),
+		newMariaDBScreen(deps),
+		newFirewallScreen(deps),
+		newFail2banScreen(deps),
+		newCertsScreen(deps),
+		newPlaceholder("Settings", "M9", "Optional PHP, Let's Encrypt email, app port range, updates."),
+	}
+	m := Model{deps: deps, screens: screens, help: help.New()}
+	if deps.Wizard {
+		m.wizard = newWizard(&bootstrap.Env{
+			Runner: deps.Runner, Files: deps.Files, Paths: deps.Paths, OS: deps.OS,
+			DryRun: deps.DryRun, Version: deps.Version,
+		}, deps.Lenient)
+	}
+	return m
+}
+
+func (m Model) Init() tea.Cmd {
+	cmds := make([]tea.Cmd, 0, len(m.screens)+1)
+	if m.wizard != nil {
+		cmds = append(cmds, m.wizard.Init())
+	}
+	for _, s := range m.screens {
+		cmds = append(cmds, s.Init())
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		return m, nil
+	case BootstrapDoneMsg:
+		m.wizard = nil
+		m.deps.Bootstrapped = true
+	case tea.KeyMsg:
+		if m.wizard != nil {
+			return m.wizardKey(msg)
+		}
+		return m.handleKey(msg)
+	}
+	// Results of background jobs go to every screen; each one ignores
+	// the messages that aren't its own.
+	var cmds []tea.Cmd
+	if m.wizard != nil {
+		cmds = append(cmds, m.wizard.Update(msg))
+	}
+	for i, s := range m.screens {
+		var c tea.Cmd
+		m.screens[i], c = s.Update(msg)
+		cmds = append(cmds, c)
+	}
+	return m, tea.Batch(cmds...)
+}
+
+func (m Model) wizardKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	w := m.wizard
+	switch msg.String() {
+	case "ctrl+c":
+		// Quitting in the middle of apt leaves dpkg half done: ask twice.
+		if w.Running() && !w.quitArmed {
+			w.quitArmed = true
+			return m, nil
+		}
+		return m, tea.Quit
+	case "q":
+		if !w.Running() && !w.CapturesInput() {
+			return m, tea.Quit
+		}
+	}
+	return m, w.Update(msg)
+}
+
+func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	capturing := false
+	if c, ok := m.screens[m.active].(InputCapturer); ok && m.focusMain {
+		capturing = c.CapturesInput()
+	}
+	if msg.String() == "ctrl+c" {
+		return m, tea.Quit
+	}
+	if !capturing {
+		switch {
+		case key.Matches(msg, keys.Quit):
+			return m, tea.Quit
+		case key.Matches(msg, keys.Help):
+			m.showHelp = !m.showHelp
+			return m, nil
+		case key.Matches(msg, keys.Next), key.Matches(msg, keys.Prev):
+			m.focusMain = !m.focusMain
+			return m, nil
+		}
+		// 1..9, 0 jump straight to a screen.
+		if s := msg.String(); len(s) == 1 && s[0] >= '0' && s[0] <= '9' {
+			i := int(s[0] - '1')
+			if s == "0" {
+				i = 9
+			}
+			if i < len(m.screens) {
+				m.active, m.focusMain = i, true
+			}
+			return m, nil
+		}
+	}
+	if !m.focusMain {
+		switch {
+		case key.Matches(msg, keys.Up):
+			m.active = (m.active - 1 + len(m.screens)) % len(m.screens)
+		case key.Matches(msg, keys.Down):
+			m.active = (m.active + 1) % len(m.screens)
+		case key.Matches(msg, keys.Focus):
+			m.focusMain = true
+		}
+		return m, nil
+	}
+	sub := false
+	if v, ok := m.screens[m.active].(SubViewer); ok {
+		sub = v.InSubView()
+	}
+	if !capturing && !sub && key.Matches(msg, keys.Back) {
+		m.focusMain = false
+		return m, nil
+	}
+	var c tea.Cmd
+	m.screens[m.active], c = m.screens[m.active].Update(msg)
+	return m, c
+}
+
+func (m Model) View() string {
+	if m.width == 0 {
+		return "starting…"
+	}
+	if m.width < 60 || m.height < 16 {
+		return fmt.Sprintf("Terminal too small (%dx%d). tuimgmt needs at least 60x16.", m.width, m.height)
+	}
+
+	header := m.headerView()
+	status := m.statusView()
+	bodyH := m.height - lipgloss.Height(header) - lipgloss.Height(status)
+
+	if m.wizard != nil {
+		w := m.width - 4
+		body := panelStyle(true).Padding(0, 1).Render(fit(m.wizard.View(w, bodyH-2), w, bodyH-2))
+		return lipgloss.JoinVertical(lipgloss.Left, header, body, status)
+	}
+
+	var main string
+	mainW := m.width - sidebarWidth - 6 // borders of both panels + padding of the main one
+	if m.showHelp {
+		main = fit(m.helpView(), mainW, bodyH-2)
+	} else {
+		main = fit(m.screens[m.active].View(mainW, bodyH-2), mainW, bodyH-2)
+	}
+	body := lipgloss.JoinHorizontal(lipgloss.Top,
+		panelStyle(!m.focusMain).Render(fit(m.menuView(), sidebarWidth, bodyH-2)),
+		panelStyle(m.focusMain).Padding(0, 1).Render(main),
+	)
+	return lipgloss.JoinVertical(lipgloss.Left, header, body, status)
+}
+
+func (m Model) headerView() string {
+	host := m.deps.OS.PrettyName
+	if host == "" {
+		host = "unknown OS"
+	}
+	left := styleHeader.Render(" TuiMgmt ") + styleDim.Render(m.deps.Version+" · "+host)
+	var badges []string
+	if m.deps.DryRun {
+		badges = append(badges, styleBadge.Render("DRY RUN"))
+	}
+	if !m.deps.Bootstrapped {
+		badges = append(badges, styleBadge.Render("NOT SET UP"))
+	}
+	right := strings.Join(badges, " ")
+	// The badges matter more than the OS name: cut the left part first.
+	leftW := min(lipgloss.Width(left), m.width-lipgloss.Width(right)-1)
+	left = lipgloss.NewStyle().MaxWidth(leftW).Render(left)
+	gap := max(1, m.width-lipgloss.Width(left)-lipgloss.Width(right))
+	return fit(left+strings.Repeat(" ", gap)+right, m.width, 1)
+}
+
+func (m Model) menuView() string {
+	var b strings.Builder
+	for i, s := range m.screens {
+		n := fmt.Sprintf("%d", (i+1)%10)
+		label := fmt.Sprintf("%s %s", styleDim.Render(n), s.Title())
+		line := fmt.Sprintf("%-*s", sidebarWidth-2, n+" "+s.Title())
+		switch {
+		case i == m.active && !m.focusMain:
+			b.WriteString(styleMenuActive.Render(line))
+		case i == m.active:
+			b.WriteString(styleMenuCurrent.Render(line))
+		default:
+			b.WriteString(styleMenuItem.Render(label))
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func (m Model) statusView() string {
+	var bs []key.Binding
+	if m.wizard != nil {
+		bs = m.wizard.Keys()
+		if m.wizard.Running() {
+			bs = append(bs, key.NewBinding(key.WithKeys("ctrl+c"), key.WithHelp("ctrl+c ×2", "abort")))
+		} else {
+			bs = append(bs, keys.Quit)
+		}
+		return fit(" "+m.help.ShortHelpView(bs), m.width, 1)
+	}
+	if m.focusMain {
+		bs = append(bs, m.screens[m.active].Keys()...)
+		bs = append(bs, keys.Back)
+	} else {
+		bs = append(bs, keys.Up, keys.Down, keys.Focus)
+	}
+	bs = append(bs, keys.Next, keys.Help, keys.Quit)
+	return fit(" "+m.help.ShortHelpView(bs), m.width, 1)
+}
+
+func (m Model) helpView() string {
+	var b strings.Builder
+	b.WriteString(styleSection.Render("Keys") + "\n\n")
+	rows := [][2]string{
+		{"↑↓ / j k", "move in the menu"},
+		{"enter / →", "open the screen"},
+		{"esc / ←", "back to the menu"},
+		{"tab", "switch between menu and screen"},
+		{"1 … 9, 0", "jump to a screen"},
+		{"r", "refresh"},
+		{"?", "show / hide this help"},
+		{"q / ctrl+c", "quit"},
+	}
+	for _, r := range rows {
+		fmt.Fprintf(&b, "  %s  %s\n", styleBold.Render(fmt.Sprintf("%-12s", r[0])), r[1])
+	}
+	b.WriteString("\n" + styleDim.Render("Start it with: ssh -t <server> sudo tuimgmt"))
+	return b.String()
+}

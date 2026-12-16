@@ -1,0 +1,778 @@
+// Package sites manages the nginx sites: reverse proxies to apps (usually
+// Rust binaries run by Supervisor), static sites and PHP sites. Each site
+// lives in /home/<user>/htdocs/<domain>/ and its user owns it.
+package sites
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"text/template"
+
+	"tuimgmt/internal/certs"
+	"tuimgmt/internal/mariadb"
+	"tuimgmt/internal/supervisor"
+	"tuimgmt/internal/sys"
+	"tuimgmt/internal/validate"
+)
+
+// Type is what nginx does with the requests of a site.
+type Type string
+
+const (
+	Proxy  Type = "proxy"  // pass to an app on 127.0.0.1:<port>
+	Static Type = "static" // serve public/
+	PHP    Type = "php"    // public/ with PHP-FPM
+)
+
+const (
+	header   = "# Managed by tuimgmt. Changes made by hand are overwritten.\n"
+	metaLine = "# tuimgmt-site: "
+	// PortMin and PortMax are the range apps get their ports from.
+	PortMin = 8000
+	PortMax = 8999
+)
+
+// Site is one nginx server block.
+type Site struct {
+	Domain     string   `json:"domain"`
+	Aliases    []string `json:"aliases,omitempty"`
+	User       string   `json:"user"`
+	Type       Type     `json:"type"`
+	Port       int      `json:"port,omitempty"`        // proxy
+	StaticPath string   `json:"static_path,omitempty"` // proxy: e.g. /static/, served from public/
+	PHPVersion string   `json:"php_version,omitempty"` // php
+	HTTPS      bool     `json:"https,omitempty"`       // certificate /etc/letsencrypt/live/<domain>
+	HSTS       bool     `json:"hsts,omitempty"`
+	DB         string   `json:"db,omitempty"` // MariaDB database and user made with the site
+
+	Managed bool   `json:"-"`
+	Enabled bool   `json:"-"`
+	Conf    string `json:"-"` // file in sites-available
+}
+
+// Dir is the site's folder; Public, AppDir and EnvFile are in it.
+func (s Site) Dir() string     { return "/home/" + s.User + "/htdocs/" + s.Domain }
+func (s Site) Public() string  { return s.Dir() + "/public" }
+func (s Site) AppDir() string  { return s.Dir() + "/app" }
+func (s Site) EnvFile() string { return s.Dir() + "/.env" }
+
+// ProgramName is the Supervisor program (and PHP pool) of the site.
+func (s Site) ProgramName() string { return strings.ReplaceAll(s.Domain, ".", "-") }
+
+// Names are all host names of the site.
+func (s Site) Names() []string { return append([]string{s.Domain}, s.Aliases...) }
+
+// Validate checks everything that goes into files and commands.
+func (s Site) Validate() error {
+	for _, d := range s.Names() {
+		if err := validate.Domain(d); err != nil {
+			return err
+		}
+	}
+	if err := validate.User(s.User); err != nil {
+		return err
+	}
+	switch s.Type {
+	case Proxy:
+		if err := validate.Port(s.Port); err != nil {
+			return err
+		}
+		if s.StaticPath != "" {
+			if err := validate.URLPath(s.StaticPath); err != nil {
+				return err
+			}
+			if !strings.HasSuffix(s.StaticPath, "/") || s.StaticPath == "/" {
+				return errors.New("static path must end with / and not be / (e.g. /static/)")
+			}
+		}
+	case Static:
+	case PHP:
+		if !regexp.MustCompile(`^\d+\.\d+$`).MatchString(s.PHPVersion) {
+			return errors.New("choose a PHP version")
+		}
+	default:
+		return fmt.Errorf("unknown site type %q", s.Type)
+	}
+	return nil
+}
+
+var vhostTmpl = template.Must(template.New("vhost").Parse(`{{.Header}}{{.MetaLine}}{{.Meta}}
+server {
+    listen 80;
+{{- if .IPv6}}
+    listen [::]:80;
+{{- end}}
+    server_name {{.Names}};
+{{- if .S.HTTPS}}
+
+    location ^~ /.well-known/acme-challenge/ {
+        root {{.Public}};
+        default_type text/plain;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl{{if not .HTTP2On}} http2{{end}};
+{{- if .IPv6}}
+    listen [::]:443 ssl{{if not .HTTP2On}} http2{{end}};
+{{- end}}
+{{- if .HTTP2On}}
+    http2 on;
+{{- end}}
+    server_name {{.Names}};
+
+    ssl_certificate     /etc/letsencrypt/live/{{.S.Domain}}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/{{.S.Domain}}/privkey.pem;
+{{- if .S.HSTS}}
+    add_header Strict-Transport-Security "max-age=31536000" always;
+{{- end}}
+{{- end}}
+
+    access_log /var/log/nginx/{{.S.Domain}}.access.log;
+    error_log  /var/log/nginx/{{.S.Domain}}.error.log;
+{{- if not .S.HTTPS}}
+
+    # Let's Encrypt (certbot --webroot)
+    location ^~ /.well-known/acme-challenge/ {
+        root {{.Public}};
+        default_type text/plain;
+    }
+{{- end}}
+
+    location ~ /\.(?!well-known) {
+        deny all;
+    }
+{{- if eq .Type "proxy"}}
+{{- if .S.StaticPath}}
+
+    location ^~ {{.S.StaticPath}} {
+        alias {{.Public}}/;
+        expires 7d;
+    }
+{{- end}}
+
+    location / {
+        proxy_pass http://127.0.0.1:{{.S.Port}};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout 60s;
+    }
+{{- else if eq .Type "static"}}
+
+    root {{.Public}};
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+{{- else}}
+
+    root {{.Public}};
+    index index.php index.html;
+
+    location / {
+        try_files $uri $uri/ /index.php?$query_string;
+    }
+
+    location ~ \.php$ {
+        include snippets/fastcgi-php.conf;
+        fastcgi_pass unix:{{.Socket}};
+    }
+{{- end}}
+}
+`))
+
+// VhostEnv is what the vhost depends on besides the site.
+type VhostEnv struct {
+	IPv6    bool // listen on [::] too
+	HTTP2On bool // nginx >= 1.25.1: `http2 on;` instead of `listen … http2`
+}
+
+// NginxHasHTTP2On reads `nginx -v` ("nginx version: nginx/1.26.3").
+func NginxHasHTTP2On(v string) bool {
+	_, ver, ok := strings.Cut(v, "nginx/")
+	if !ok {
+		return false
+	}
+	var maj, mn, patch int
+	fmt.Sscanf(strings.TrimSpace(ver), "%d.%d.%d", &maj, &mn, &patch)
+	return maj > 1 || (maj == 1 && (mn > 25 || (mn == 25 && patch >= 1)))
+}
+
+// RenderVhost builds the nginx config of a site.
+func RenderVhost(s Site, env VhostEnv) ([]byte, error) {
+	if err := s.Validate(); err != nil {
+		return nil, err
+	}
+	meta, _ := json.Marshal(s)
+	var b bytes.Buffer
+	err := vhostTmpl.Execute(&b, map[string]any{
+		"Header": header, "MetaLine": metaLine, "Meta": string(meta),
+		"S": s, "Type": string(s.Type), "IPv6": env.IPv6, "HTTP2On": env.HTTP2On,
+		"Names": strings.Join(s.Names(), " "), "Public": s.Public(), "Socket": socket(s),
+	})
+	return b.Bytes(), err
+}
+
+func socket(s Site) string { return "/run/php/" + s.ProgramName() + ".sock" }
+
+var poolTmpl = template.Must(template.New("pool").Parse(`; Managed by tuimgmt. Changes made by hand are overwritten.
+[{{.Name}}]
+user = {{.S.User}}
+group = {{.S.User}}
+listen = {{.Socket}}
+listen.owner = www-data
+listen.group = www-data
+listen.mode = 0660
+pm = ondemand
+pm.max_children = 10
+pm.process_idle_timeout = 30s
+pm.max_requests = 500
+php_admin_value[open_basedir] = {{.S.Dir}}/:/tmp/
+php_admin_value[upload_max_filesize] = 64M
+php_admin_value[post_max_size] = 64M
+php_admin_value[error_log] = /var/log/php{{.S.PHPVersion}}-fpm-{{.Name}}.log
+`))
+
+// RenderPool builds the PHP-FPM pool of a PHP site.
+func RenderPool(s Site) []byte {
+	var b bytes.Buffer
+	_ = poolTmpl.Execute(&b, map[string]any{"S": s, "Name": s.ProgramName(), "Socket": socket(s)})
+	return b.Bytes()
+}
+
+// Manager reads and changes the sites.
+type Manager struct {
+	R        sys.Runner
+	F        sys.Files
+	Sup      *supervisor.Manager
+	NginxDir string // /etc/nginx
+	PHPDir   string // /etc/php
+	IPv6     bool
+	Log      func(string)
+	Certs    *certs.Manager   // nil: HTTPS can't be turned on
+	DB       *mariadb.Manager // nil: no databases
+}
+
+// NewManager uses the Debian paths.
+func NewManager(r sys.Runner, f sys.Files, sup *supervisor.Manager) *Manager {
+	return &Manager{R: r, F: f, Sup: sup, NginxDir: "/etc/nginx", PHPDir: "/etc/php", IPv6: sys.HasIPv6()}
+}
+
+func (m *Manager) log(format string, a ...any) {
+	if m.Log != nil {
+		m.Log(fmt.Sprintf(format, a...))
+	}
+}
+
+func (m *Manager) exec(ctx context.Context, name string, args ...string) (sys.Result, error) {
+	m.log("$ %s", sys.CommandLine(name, args...))
+	return m.R.Exec(ctx, name, args...)
+}
+
+func (m *Manager) available(file string) string {
+	return path.Join(m.NginxDir, "sites-available", file)
+}
+func (m *Manager) enabled(file string) string { return path.Join(m.NginxDir, "sites-enabled", file) }
+
+func (m *Manager) poolPath(s Site) string {
+	return path.Join(m.PHPDir, s.PHPVersion, "fpm", "pool.d", s.ProgramName()+".conf")
+}
+
+var serverNameRe = regexp.MustCompile(`(?m)^\s*server_name\s+([^;]+);`)
+
+// List reads all sites in sites-available, those tuimgmt didn't make too.
+func (m *Manager) List() ([]Site, error) {
+	files, err := m.F.ReadDir(path.Join(m.NginxDir, "sites-available"))
+	if err != nil {
+		return nil, err
+	}
+	var out []Site
+	for _, f := range files {
+		if f == "000-tuimgmt-default" || strings.HasPrefix(f, ".") {
+			continue
+		}
+		b, err := m.F.ReadFile(m.available(f))
+		if err != nil {
+			continue
+		}
+		s, ok := parseVhost(string(b))
+		enabled := m.F.Exists(m.enabled(f))
+		if !ok {
+			if f == "default" && !enabled {
+				continue // Debian's default site, switched off by the setup
+			}
+			s = Site{Domain: f}
+			if mm := serverNameRe.FindStringSubmatch(string(b)); mm != nil {
+				names := strings.Fields(mm[1])
+				s.Domain, s.Aliases = names[0], names[1:]
+			}
+		}
+		s.Managed, s.Enabled, s.Conf = ok, enabled, m.available(f)
+		out = append(out, s)
+	}
+	slices.SortFunc(out, func(a, b Site) int { return strings.Compare(a.Domain, b.Domain) })
+	return out, nil
+}
+
+func parseVhost(conf string) (Site, bool) {
+	for line := range strings.SplitSeq(conf, "\n") {
+		if j, ok := strings.CutPrefix(line, metaLine); ok {
+			var s Site
+			if json.Unmarshal([]byte(j), &s) == nil && s.Domain != "" {
+				return s, true
+			}
+		}
+	}
+	return Site{}, false
+}
+
+// Get finds a site by its domain.
+func (m *Manager) Get(domain string) (Site, bool) {
+	ss, _ := m.List()
+	for _, s := range ss {
+		if s.Domain == domain {
+			return s, true
+		}
+	}
+	return Site{}, false
+}
+
+// FreePort is the first port of the app range that no site uses and
+// nothing listens on.
+func (m *Manager) FreePort(ctx context.Context) (int, error) {
+	used := map[int]bool{}
+	if ls, err := sys.ListeningTCP(ctx, m.R); err == nil {
+		for _, l := range ls {
+			used[l.Port] = true
+		}
+	}
+	ss, _ := m.List()
+	for _, s := range ss {
+		used[s.Port] = true
+	}
+	if ps, err := m.Sup.List(); err == nil {
+		for _, p := range ps {
+			used[p.Port] = true
+		}
+	}
+	for p := PortMin; p <= PortMax; p++ {
+		if !used[p] {
+			return p, nil
+		}
+	}
+	return 0, fmt.Errorf("no free port between %d and %d", PortMin, PortMax)
+}
+
+// PHPVersions are the installed PHP-FPM versions, e.g. ["8.6"].
+func (m *Manager) PHPVersions() []string {
+	dirs, _ := m.F.ReadDir(m.PHPDir)
+	var out []string
+	for _, d := range dirs {
+		if m.F.Exists(path.Join(m.PHPDir, d, "fpm", "pool.d")) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// CreateOptions are the extras of a new site.
+type CreateOptions struct {
+	// App makes the Supervisor program of a proxy site. Binary is its file
+	// name in app/ (default: the user name).
+	App    bool
+	Binary string
+	Health string // health check path for deploys, e.g. /health
+	// DB makes a MariaDB database and user named after the domain and
+	// writes DATABASE_URL into .env.
+	DB bool
+	// HTTPS gets a certificate right after the site is online.
+	HTTPS bool
+	TLS   HTTPSOptions
+}
+
+// HTTPSOptions are the choices when HTTPS is turned on.
+type HTTPSOptions struct {
+	HSTS    bool // browsers keep to HTTPS for a year
+	SkipDNS bool // don't check the DNS records first (NAT, proxies)
+}
+
+// Program is the Supervisor program of a proxy site.
+func (s Site) Program(binary, health string) supervisor.Program {
+	if binary == "" {
+		binary = s.User
+	}
+	bin := s.AppDir() + "/" + binary
+	return supervisor.Program{
+		Name: s.ProgramName(), Command: bin, Directory: s.AppDir(), User: s.User,
+		Site: s.Domain, Port: s.Port, Health: health, Binary: bin, EnvFile: s.EnvFile(), Managed: true,
+	}
+}
+
+// userUID returns the user's UID, or -1 when there is no such user.
+func (m *Manager) userUID(ctx context.Context, user string) (int, error) {
+	res, err := m.R.Query(ctx, "id", "-u", user)
+	if err != nil {
+		var ee *sys.ExitError
+		if errors.As(err, &ee) {
+			return -1, nil
+		}
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(res.Stdout))
+}
+
+// EnsureUser makes the site user (no login shell) unless it exists, and
+// lets nginx (www-data) into its group so nginx can read public/.
+func (m *Manager) EnsureUser(ctx context.Context, user string) error {
+	if err := validate.User(user); err != nil {
+		return err
+	}
+	uid, err := m.userUID(ctx, user)
+	if err != nil {
+		return err
+	}
+	switch {
+	case uid < 0:
+		group := []string{"--user-group"}
+		if _, err := m.R.Query(ctx, "getent", "group", user); err == nil {
+			group = []string{"--gid", user} // left over from an earlier user
+		}
+		args := append([]string{"--create-home", "--home-dir", "/home/" + user, "--shell", "/usr/sbin/nologin"}, group...)
+		if _, err := m.exec(ctx, "useradd", append(args, user)...); err != nil {
+			return err
+		}
+	case uid < 1000:
+		return fmt.Errorf("%s is a system user (uid %d)", user, uid)
+	}
+	if _, err := m.exec(ctx, "chmod", "750", "/home/"+user); err != nil {
+		return err
+	}
+	_, err = m.exec(ctx, "usermod", "-aG", user, "www-data")
+	return err
+}
+
+// Create sets up a new site: user, folders, PHP pool, nginx config and
+// the app. nginx and PHP configs are rolled back when their test fails.
+func (m *Manager) Create(ctx context.Context, s Site, o CreateOptions) error {
+	s.Domain = strings.ToLower(strings.TrimSpace(s.Domain))
+	if err := s.Validate(); err != nil {
+		return err
+	}
+	if o.Binary != "" && !regexp.MustCompile(`^[A-Za-z0-9._-]+$`).MatchString(o.Binary) {
+		return errors.New("binary: a file name like myapp")
+	}
+	if o.Health != "" {
+		if err := validate.URLPath(o.Health); err != nil {
+			return err
+		}
+	}
+	existing, _ := m.List()
+	for _, e := range existing {
+		for _, n := range s.Names() {
+			if slices.Contains(e.Names(), n) {
+				return fmt.Errorf("%s is already used by the site %s", n, e.Domain)
+			}
+		}
+	}
+	file := s.Domain + ".conf"
+	if m.F.Exists(m.available(file)) {
+		return fmt.Errorf("%s exists already", m.available(file))
+	}
+
+	if err := m.EnsureUser(ctx, s.User); err != nil {
+		return err
+	}
+	for _, d := range []string{"/home/" + s.User + "/htdocs", s.Dir(), s.Public(), s.AppDir()} {
+		if _, err := m.exec(ctx, "install", "-d", "-o", s.User, "-g", s.User, "-m", "750", d); err != nil {
+			return err
+		}
+	}
+	env := ""
+	if o.DB {
+		if m.DB == nil {
+			return errors.New("MariaDB isn't available")
+		}
+		name := mariadb.NameFromDomain(s.Domain)
+		pw, err := m.DB.SetupForSite(ctx, name)
+		if err != nil {
+			return fmt.Errorf("database: %w", err)
+		}
+		s.DB = name
+		env = "DATABASE_URL=" + mariadb.DatabaseURL(name, pw, name) + "\n"
+		m.log("database %s with user %s@localhost; DATABASE_URL is in %s", name, name, s.EnvFile())
+	}
+	if err := m.starterFiles(ctx, s, env); err != nil {
+		return err
+	}
+	if s.Type == PHP {
+		if err := m.writePool(ctx, s); err != nil {
+			return err
+		}
+	}
+
+	conf, err := RenderVhost(s, m.vhostEnv(ctx))
+	if err != nil {
+		return err
+	}
+	tx := sys.NewTxn(m.F)
+	if _, err := tx.WriteFile(m.available(file), conf, 0o644); err != nil {
+		return err
+	}
+	if _, err := tx.Symlink(m.available(file), m.enabled(file)); err != nil {
+		return errors.Join(err, tx.Rollback())
+	}
+	if err := m.testAndReload(ctx, tx); err != nil {
+		return err
+	}
+	if s.Type == Proxy && o.App {
+		if _, err := m.Sup.Apply(ctx, s.Program(o.Binary, o.Health)); err != nil {
+			return fmt.Errorf("site is online, but the app couldn't be set up: %w", err)
+		}
+	}
+	m.log("site %s is set up in %s", s.Domain, s.Dir())
+	if o.HTTPS {
+		s.Managed, s.Enabled, s.Conf = true, true, m.available(file)
+		if err := m.EnableHTTPS(ctx, s, o.TLS); err != nil {
+			return fmt.Errorf("the site is online over HTTP, but HTTPS failed: %w", err)
+		}
+	}
+	return nil
+}
+
+func (m *Manager) vhostEnv(ctx context.Context) VhostEnv {
+	env := VhostEnv{IPv6: m.IPv6}
+	if res, err := m.R.Query(ctx, "nginx", "-v"); err == nil {
+		env.HTTP2On = NginxHasHTTP2On(res.Stderr + res.Stdout)
+	}
+	return env
+}
+
+// rewrite writes the vhost of an existing site again (after a change).
+func (m *Manager) rewrite(ctx context.Context, s Site) error {
+	conf, err := RenderVhost(s, m.vhostEnv(ctx))
+	if err != nil {
+		return err
+	}
+	tx := sys.NewTxn(m.F)
+	changed, err := tx.WriteFile(s.Conf, conf, 0o644)
+	if err != nil || !changed {
+		return err
+	}
+	return m.testAndReload(ctx, tx)
+}
+
+// EnableHTTPS gets a certificate for all names of the site and switches it
+// to HTTPS; HTTP then redirects. Also used to extend the certificate after
+// the names changed.
+func (m *Manager) EnableHTTPS(ctx context.Context, s Site, o HTTPSOptions) error {
+	if !s.Managed {
+		return errors.New("tuimgmt didn't make this site")
+	}
+	if !s.Enabled {
+		return errors.New("enable the site first: Let's Encrypt checks it over HTTP")
+	}
+	if m.Certs == nil {
+		return errors.New("certbot isn't available")
+	}
+	if !o.SkipDNS {
+		if err := m.Certs.CheckDNS(ctx, s.Names()); err != nil {
+			return err
+		}
+	}
+	if err := m.Certs.Request(ctx, s.Domain, s.Names(), s.Public()); err != nil {
+		return err
+	}
+	s.HTTPS, s.HSTS = true, o.HSTS
+	return m.rewrite(ctx, s)
+}
+
+// DisableHTTPS serves the site over HTTP only again.
+func (m *Manager) DisableHTTPS(ctx context.Context, s Site, deleteCert bool) error {
+	if !s.Managed {
+		return errors.New("tuimgmt didn't make this site")
+	}
+	s.HTTPS, s.HSTS = false, false
+	if err := m.rewrite(ctx, s); err != nil {
+		return err
+	}
+	if deleteCert && m.Certs != nil {
+		return m.Certs.Delete(ctx, s.Domain)
+	}
+	return nil
+}
+
+func (m *Manager) starterFiles(ctx context.Context, s Site, env string) error {
+	write := func(p, content string, mode string) error {
+		if m.F.Exists(p) {
+			return nil
+		}
+		if _, err := m.F.WriteFile(p, []byte(content), 0o600); err != nil {
+			return err
+		}
+		if _, err := m.exec(ctx, "chown", s.User+":"+s.User, p); err != nil {
+			return err
+		}
+		_, err := m.exec(ctx, "chmod", mode, p)
+		return err
+	}
+	if s.Type == Proxy || env != "" {
+		if err := write(s.EnvFile(), "# Environment of the app, KEY=value per line.\n# PORT is set by tuimgmt.\n"+env, "600"); err != nil {
+			return err
+		}
+	}
+	switch s.Type {
+	case Static:
+		return write(s.Public()+"/index.html", "<!doctype html><title>"+s.Domain+"</title><h1>"+s.Domain+"</h1>\n", "640")
+	case PHP:
+		return write(s.Public()+"/index.php", "<?php\necho 'Hello from ' . htmlspecialchars($_SERVER['HTTP_HOST']);\n", "640")
+	}
+	return nil
+}
+
+func (m *Manager) writePool(ctx context.Context, s Site) error {
+	tx := sys.NewTxn(m.F)
+	changed, err := tx.WriteFile(m.poolPath(s), RenderPool(s), 0o644)
+	if err != nil || !changed {
+		return err
+	}
+	if _, err := m.exec(ctx, "php-fpm"+s.PHPVersion, "-t"); err != nil {
+		return errors.Join(err, tx.Rollback())
+	}
+	_, err = m.exec(ctx, "systemctl", "reload", "php"+s.PHPVersion+"-fpm")
+	return err
+}
+
+// testAndReload checks nginx's config; on failure the transaction is undone.
+func (m *Manager) testAndReload(ctx context.Context, tx *sys.Txn) error {
+	if _, err := m.exec(ctx, "nginx", "-t"); err != nil {
+		m.log("nginx -t failed, restoring the previous configuration")
+		return errors.Join(err, tx.Rollback())
+	}
+	_, err := m.exec(ctx, "systemctl", "reload", "nginx")
+	return err
+}
+
+func siteFile(s Site) string { return path.Base(s.Conf) }
+
+// SetEnabled switches a site on or off (the link in sites-enabled).
+func (m *Manager) SetEnabled(ctx context.Context, s Site, on bool) error {
+	if s.Conf == "" {
+		return errors.New("unknown site")
+	}
+	tx := sys.NewTxn(m.F)
+	var err error
+	if on {
+		_, err = tx.Symlink(s.Conf, m.enabled(siteFile(s)))
+	} else {
+		_, err = tx.Remove(m.enabled(siteFile(s)))
+	}
+	if err != nil {
+		return errors.Join(err, tx.Rollback())
+	}
+	if !tx.Changed() {
+		return nil
+	}
+	return m.testAndReload(ctx, tx)
+}
+
+// DeleteOptions say what goes beyond the nginx config, pool and app.
+type DeleteOptions struct {
+	Files bool // the site's folder
+	DB    bool // the database and its user made with the site
+	User  bool // the Linux user with its home (only if no other site uses it)
+}
+
+// Delete removes a site made by tuimgmt.
+func (m *Manager) Delete(ctx context.Context, s Site, o DeleteOptions) error {
+	if !s.Managed {
+		return errors.New("tuimgmt didn't make this site; remove it by hand")
+	}
+	if err := s.Validate(); err != nil {
+		return err
+	}
+	if o.User {
+		all, _ := m.List()
+		for _, other := range all {
+			if other.Domain != s.Domain && other.User == s.User {
+				return fmt.Errorf("the user %s still has the site %s", s.User, other.Domain)
+			}
+		}
+	}
+	if p, ok := m.Sup.Get(s.ProgramName()); ok {
+		if err := m.Sup.Remove(ctx, p); err != nil {
+			return err
+		}
+	}
+	tx := sys.NewTxn(m.F)
+	if _, err := tx.Remove(m.enabled(siteFile(s))); err != nil {
+		return err
+	}
+	if _, err := tx.Remove(s.Conf); err != nil {
+		return errors.Join(err, tx.Rollback())
+	}
+	if err := m.testAndReload(ctx, tx); err != nil {
+		return err
+	}
+	if s.HTTPS && m.Certs != nil {
+		if err := m.Certs.Delete(ctx, s.Domain); err != nil {
+			return err
+		}
+	}
+	if s.Type == PHP {
+		if ch, err := m.F.Remove(m.poolPath(s)); err != nil {
+			return err
+		} else if ch {
+			if _, err := m.exec(ctx, "systemctl", "reload", "php"+s.PHPVersion+"-fpm"); err != nil {
+				return err
+			}
+		}
+	}
+	if o.DB && s.DB != "" && m.DB != nil {
+		if err := m.DB.DropDB(ctx, s.DB); err != nil {
+			return err
+		}
+		if err := m.DB.DropUser(ctx, mariadb.User{Name: s.DB, Host: "localhost"}); err != nil {
+			return err
+		}
+	}
+	if o.User {
+		// userdel keeps the group while www-data is in it.
+		_, _ = m.exec(ctx, "gpasswd", "--delete", "www-data", s.User)
+		if _, err := m.exec(ctx, "userdel", "--remove", s.User); err != nil {
+			return err
+		}
+		if _, err := m.R.Query(ctx, "getent", "group", s.User); err == nil {
+			_, err = m.exec(ctx, "groupdel", s.User)
+			return err
+		}
+		return nil
+	}
+	if o.Files {
+		dir := s.Dir()
+		if !strings.HasPrefix(dir, "/home/"+s.User+"/htdocs/") || strings.Contains(dir, "..") {
+			return fmt.Errorf("refusing to delete %s", dir)
+		}
+		if _, err := m.exec(ctx, "rm", "-rf", "--", dir); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -1,0 +1,296 @@
+// Package certs manages Let's Encrypt certificates with certbot.
+package certs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"net"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"tuimgmt/internal/sys"
+	"tuimgmt/internal/validate"
+)
+
+// HookPath is run by certbot after every renewal: nginx loads the new certificate.
+const HookPath = "/etc/letsencrypt/renewal-hooks/deploy/tuimgmt-reload-nginx"
+
+// HookScript is the content of HookPath.
+const HookScript = "#!/bin/sh\n# Managed by tuimgmt: nginx picks up renewed certificates.\nsystemctl reload nginx\n"
+
+// Cert is one certificate as `certbot certificates` lists it.
+type Cert struct {
+	Name    string
+	Domains []string
+	Expiry  time.Time
+	Valid   string // e.g. "VALID: 89 days", "INVALID: EXPIRED"
+	Path    string
+}
+
+// DaysLeft until the certificate expires (negative when expired).
+func (c Cert) DaysLeft(now time.Time) int {
+	return int(math.Round(c.Expiry.Sub(now).Hours() / 24))
+}
+
+// ParseCertificates parses the output of `certbot certificates`.
+func ParseCertificates(s string) []Cert {
+	var out []Cert
+	var cur *Cert
+	for line := range strings.SplitSeq(s, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		switch k {
+		case "Certificate Name":
+			out = append(out, Cert{Name: v})
+			cur = &out[len(out)-1]
+		case "Domains":
+			if cur != nil {
+				cur.Domains = strings.Fields(v)
+			}
+		case "Expiry Date":
+			if cur != nil {
+				date, valid, _ := strings.Cut(v, " (")
+				cur.Valid = strings.TrimSuffix(valid, ")")
+				if t, err := time.Parse("2006-01-02 15:04:05-07:00", strings.TrimSpace(date)); err == nil {
+					cur.Expiry = t
+				}
+			}
+		case "Certificate Path":
+			if cur != nil {
+				cur.Path = v
+			}
+		}
+	}
+	return out
+}
+
+// Manager runs certbot.
+type Manager struct {
+	R     sys.Runner
+	F     sys.Files
+	Log   func(string)
+	Email string // for the Let's Encrypt account; may be empty
+	// Server is another ACME server (tests: Pebble), from $TUIMGMT_ACME_SERVER.
+	Server string
+	// Resolve and LocalIPs are for the DNS check; replaced in tests.
+	Resolve  func(ctx context.Context, host string) ([]net.IP, error)
+	LocalIPs func(ctx context.Context) ([]net.IP, error)
+}
+
+// NewManager uses Let's Encrypt (or $TUIMGMT_ACME_SERVER).
+func NewManager(r sys.Runner, f sys.Files, email string) *Manager {
+	m := &Manager{R: r, F: f, Email: email, Server: os.Getenv("TUIMGMT_ACME_SERVER")}
+	m.Resolve = func(ctx context.Context, host string) ([]net.IP, error) {
+		return net.DefaultResolver.LookupIP(ctx, "ip", host)
+	}
+	m.LocalIPs = func(ctx context.Context) ([]net.IP, error) {
+		res, err := r.Query(ctx, "ip", "-o", "addr", "show", "scope", "global")
+		if err != nil {
+			return nil, err
+		}
+		return ParseIPAddr(res.Stdout), nil
+	}
+	return m
+}
+
+func (m *Manager) log(format string, a ...any) {
+	if m.Log != nil {
+		m.Log(fmt.Sprintf(format, a...))
+	}
+}
+
+func (m *Manager) exec(ctx context.Context, name string, args ...string) (sys.Result, error) {
+	m.log("$ %s", sys.CommandLine(name, args...))
+	res, err := m.R.Exec(ctx, name, args...)
+	if err == nil {
+		for l := range strings.SplitSeq(strings.TrimSpace(res.Stdout+res.Stderr), "\n") {
+			if strings.TrimSpace(l) != "" {
+				m.log("  %s", l)
+			}
+		}
+	}
+	return res, err
+}
+
+// ParseIPAddr picks the addresses out of `ip -o addr show`.
+func ParseIPAddr(s string) []net.IP {
+	var out []net.IP
+	for line := range strings.SplitSeq(s, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 || (f[2] != "inet" && f[2] != "inet6") {
+			continue
+		}
+		addr, _, _ := strings.Cut(f[3], "/")
+		if ip := net.ParseIP(addr); ip != nil {
+			out = append(out, ip)
+		}
+	}
+	return out
+}
+
+// List returns the certificates certbot knows.
+func (m *Manager) List(ctx context.Context) ([]Cert, error) {
+	res, err := m.R.Query(ctx, "certbot", "certificates")
+	if err != nil {
+		return nil, err
+	}
+	return ParseCertificates(res.Stdout + res.Stderr), nil
+}
+
+// CheckDNS makes sure every name resolves to an address of this server, so
+// that Let's Encrypt's HTTP check can reach it.
+func (m *Manager) CheckDNS(ctx context.Context, names []string) error {
+	local, err := m.LocalIPs(ctx)
+	if err != nil {
+		return fmt.Errorf("can't list this server's addresses: %w", err)
+	}
+	var errs []string
+	for _, n := range names {
+		ips, err := m.Resolve(ctx, n)
+		if err != nil || len(ips) == 0 {
+			errs = append(errs, n+" has no DNS record")
+			continue
+		}
+		match := false
+		var got []string
+		for _, ip := range ips {
+			got = append(got, ip.String())
+			if slices.ContainsFunc(local, func(l net.IP) bool { return l.Equal(ip) }) {
+				match = true
+			}
+		}
+		if !match {
+			errs = append(errs, n+" points to "+strings.Join(got, ", "))
+		}
+	}
+	if len(errs) == 0 {
+		return nil
+	}
+	var ls []string
+	for _, l := range local {
+		ls = append(ls, l.String())
+	}
+	return fmt.Errorf("DNS: %s; this server has %s. Fix the DNS records, or skip the check if the server is behind NAT or a proxy",
+		strings.Join(errs, "; "), strings.Join(ls, ", "))
+}
+
+func (m *Manager) ensureHook() error {
+	_, err := m.F.WriteFile(HookPath, []byte(HookScript), 0o755)
+	return err
+}
+
+// Request gets (or extends) the certificate name for domains with the
+// webroot method: certbot puts the challenge into webroot/.well-known/.
+func (m *Manager) Request(ctx context.Context, name string, domains []string, webroot string) error {
+	for _, d := range append([]string{name}, domains...) {
+		if err := validate.Domain(d); err != nil {
+			return err
+		}
+	}
+	if err := m.ensureHook(); err != nil {
+		return err
+	}
+	args := []string{"certonly", "--webroot", "-w", webroot, "--cert-name", name,
+		"--non-interactive", "--agree-tos", "--keep-until-expiring"}
+	for _, d := range domains {
+		args = append(args, "-d", d)
+	}
+	if m.Email != "" {
+		args = append(args, "--email", m.Email)
+	} else {
+		args = append(args, "--register-unsafely-without-email")
+	}
+	if m.Server != "" {
+		args = append(args, "--server", m.Server, "--no-verify-ssl")
+	}
+	_, err := m.exec(ctx, "certbot", args...)
+	return err
+}
+
+// Renew renews one certificate if it is due; test only tries it (--dry-run).
+func (m *Manager) Renew(ctx context.Context, name string, test bool) error {
+	if err := validate.Domain(name); err != nil {
+		return err
+	}
+	// Started by hand: no random delay (certbot waits up to 8 min without a TTY).
+	args := []string{"renew", "--cert-name", name, "--non-interactive", "--no-random-sleep-on-renew"}
+	if test {
+		args = append(args, "--dry-run")
+		// --dry-run switches to Let's Encrypt's staging server unless told otherwise.
+		if m.Server != "" {
+			args = append(args, "--server", m.Server, "--no-verify-ssl")
+		}
+	}
+	_, err := m.exec(ctx, "certbot", args...)
+	return err
+}
+
+// Delete revokes nothing; it removes the certificate from this server.
+func (m *Manager) Delete(ctx context.Context, name string) error {
+	if err := validate.Domain(name); err != nil {
+		return err
+	}
+	_, err := m.exec(ctx, "certbot", "delete", "--cert-name", name, "--non-interactive")
+	var ee *sys.ExitError
+	if errors.As(err, &ee) && strings.Contains(ee.Result.Stdout+ee.Result.Stderr, "No certificate found") {
+		return nil
+	}
+	return err
+}
+
+// Timer is the state of the renewal timer.
+type Timer struct {
+	Active string // active, inactive, ...
+	Next   string // next run, as systemd prints it
+	Last   string
+}
+
+// TimerState asks systemd about certbot.timer.
+func (m *Manager) TimerState(ctx context.Context) Timer {
+	res, err := m.R.Query(ctx, "systemctl", "show", "certbot.timer",
+		"--property=ActiveState,NextElapseUSecRealtime,LastTriggerUSec")
+	if err != nil {
+		return Timer{}
+	}
+	b := sys.ParseSystemctlShow(res.Stdout)
+	if len(b) == 0 {
+		return Timer{}
+	}
+	return Timer{Active: b[0]["ActiveState"], Next: b[0]["NextElapseUSecRealtime"], Last: b[0]["LastTriggerUSec"]}
+}
+
+// Lookup finds a certificate by name.
+func Lookup(cs []Cert, name string) (Cert, bool) {
+	for _, c := range cs {
+		if c.Name == name {
+			return c, true
+		}
+	}
+	return Cert{}, false
+}
+
+// Covers tells whether the certificate has all names.
+func (c Cert) Covers(names []string) bool {
+	for _, n := range names {
+		if !slices.Contains(c.Domains, n) {
+			return false
+		}
+	}
+	return true
+}
+
+// Short formats days left: "62d", "expired".
+func Short(days int) string {
+	if days < 0 {
+		return "expired"
+	}
+	return strconv.Itoa(days) + "d"
+}
