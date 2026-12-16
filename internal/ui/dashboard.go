@@ -160,6 +160,10 @@ func (d *dashboard) overview() tea.Cmd {
 		}
 		dbs, _ := sm.DB.Databases(ctx)
 		o.dbs = len(dbs)
+		if sm.PG != nil && sm.PG.Installed() {
+			pgs, _ := sm.PG.Databases(ctx)
+			o.dbs += len(pgs)
+		}
 		js, _ := (&fail2ban.Manager{R: deps.Runner, F: deps.Files}).Jails(ctx)
 		for _, j := range js {
 			o.banned += j.CurBanned
