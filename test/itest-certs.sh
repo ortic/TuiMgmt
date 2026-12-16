@@ -34,7 +34,7 @@ https secure.test / | grep -q '<h1>secure.test</h1>' || fail "https: $(https sec
 https www.secure.test / | grep -q 'secure.test' || fail "alias not in the certificate"
 [ "$(code -H 'Host: secure.test' http://127.0.0.1/x)" = 301 ] || fail "http should redirect"
 x curl -skI --resolve secure.test:443:127.0.0.1 https://secure.test/ | grep -qi strict-transport-security || fail "no HSTS"
-x sh -c 'mkdir -p /home/secure/htdocs/secure.test/public/.well-known/acme-challenge && echo tok > /home/secure/htdocs/secure.test/public/.well-known/acme-challenge/t && chown -R secure:secure /home/secure/htdocs/secure.test/public/.well-known'
+x sh -c 'echo tok > /var/www/acme/.well-known/acme-challenge/t'
 [ "$(code -H 'Host: secure.test' http://127.0.0.1/.well-known/acme-challenge/t)" = 200 ] || fail "acme challenge must stay on http"
 x test -x /etc/letsencrypt/renewal-hooks/deploy/tuimgmt-reload-nginx || fail "no renewal hook"
 t cert list | grep -q '^secure.test ' || fail "cert list"

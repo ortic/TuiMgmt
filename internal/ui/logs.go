@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -54,9 +55,15 @@ var (
 	kInput    = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter/esc", "apply/cancel"))
 )
 
+var (
+	kUnit  = key.NewBinding(key.WithKeys("u"), key.WithHelp("u", "journal of a unit"))
+	unitRe = regexp.MustCompile(`^[A-Za-z0-9@._:-]{1,100}$`)
+)
+
 var styleMatch = lipgloss.NewStyle().Reverse(true)
 
 type logsScreen struct {
+	unitInput      *textinput.Model // asking for a systemd unit
 	deps           Deps
 	lg             *logs.Logs
 	sources        []logs.Source
@@ -103,8 +110,10 @@ func (s *logsScreen) Init() tea.Cmd {
 	s.discover()
 	return nil
 }
-func (s *logsScreen) CapturesInput() bool { return s.v != nil && s.v.inputKind != "" }
-func (s *logsScreen) InSubView() bool     { return s.v != nil }
+func (s *logsScreen) CapturesInput() bool {
+	return s.unitInput != nil || (s.v != nil && s.v.inputKind != "")
+}
+func (s *logsScreen) InSubView() bool { return s.v != nil }
 
 func (s *logsScreen) discover() {
 	s.sources = s.lg.Discover(s.deps.Paths.AuditLog)
@@ -114,7 +123,10 @@ func (s *logsScreen) discover() {
 func (s *logsScreen) Keys() []key.Binding {
 	switch {
 	case s.v == nil:
-		return []key.Binding{kMove, kOpenLog, kRefresh}
+		if s.unitInput != nil {
+			return []key.Binding{kInput}
+		}
+		return []key.Binding{kMove, kOpenLog, kUnit, kRefresh}
 	case s.v.inputKind != "":
 		return []key.Binding{kInput}
 	case s.v.stats:
@@ -161,6 +173,24 @@ func (s *logsScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 			s.discover()
 		}
 	case tea.KeyMsg:
+		if s.unitInput != nil {
+			switch msg.String() {
+			case "esc":
+				s.unitInput = nil
+			case "enter":
+				unit := strings.TrimSpace(s.unitInput.Value())
+				s.unitInput = nil
+				if !unitRe.MatchString(unit) {
+					return s, nil
+				}
+				return s, s.open(logs.Source{Group: "journal", Name: unit, Journal: []string{"-u", unit}})
+			default:
+				ti, c := s.unitInput.Update(msg)
+				s.unitInput = &ti
+				return s, c
+			}
+			return s, nil
+		}
 		if s.v != nil {
 			return s, s.viewKey(msg)
 		}
@@ -171,6 +201,12 @@ func (s *logsScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 			s.cursor = min(len(s.sources)-1, s.cursor+1)
 		case msg.String() == "r":
 			s.discover()
+		case msg.String() == "u":
+			ti := textinput.New()
+			ti.Prompt = "unit: "
+			ti.CharLimit = 100
+			ti.Focus()
+			s.unitInput = &ti
 		case msg.String() == "enter" && len(s.sources) > 0:
 			return s, s.open(s.sources[s.cursor])
 		}
@@ -435,6 +471,10 @@ func (s *logsScreen) View(width, height int) string {
 		rows[i] = []string{x.Group, x.Name, size, styleDim.Render(x.Where())}
 	}
 	cols := []column{{"Group", 9}, {"Log", 24}, {"Size", 9}, {"Where", 0}}
+	if s.unitInput != nil {
+		b.WriteString(s.unitInput.View() + styleDim.Render("  e.g. nginx, cron, php8.6-fpm") + "\n")
+		height--
+	}
 	b.WriteString(table(cols, rows, s.cursor, &s.offset, width, height-1))
 	return b.String()
 }

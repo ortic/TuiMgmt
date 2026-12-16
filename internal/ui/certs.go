@@ -24,6 +24,8 @@ type certsLoadedMsg struct {
 var (
 	kRenew = key.NewBinding(key.WithKeys("w"), key.WithHelp("w", "renew if due"))
 	kTest  = key.NewBinding(key.WithKeys("T"), key.WithHelp("T", "test renewal"))
+	kAll   = key.NewBinding(key.WithKeys("A"), key.WithHelp("A", "renew all due"))
+	kForce = key.NewBinding(key.WithKeys("F"), key.WithHelp("F", "force renewal"))
 )
 
 // daysStyle colors the days a certificate has left.
@@ -71,7 +73,7 @@ func (c *certsScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kNew, kRenew, kTest, kDelete, kRefresh}
+	return []key.Binding{kMove, kNew, kRenew, kTest, kAll, kForce, kDelete, kRefresh}
 }
 
 func (c *certsScreen) load() tea.Cmd {
@@ -167,6 +169,20 @@ func (c *certsScreen) key(msg tea.KeyMsg) tea.Cmd {
 		}
 		return c.start(title, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
 			return sm.Certs.Renew(ctx, cert.Name, test)
+		})
+	case "A":
+		return c.start("renew all certificates that are due", func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
+			return sm.Certs.RenewOpts(ctx, "", certs.RenewOptions{})
+		})
+	case "F":
+		cert, ok := c.selected()
+		if !ok {
+			return nil
+		}
+		// Let's Encrypt allows 5 certificates per set of names a week:
+		// forcing is for a changed key or a broken certificate only.
+		return c.start("force renewal of "+cert.Name, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
+			return sm.Certs.RenewOpts(ctx, cert.Name, certs.RenewOptions{Force: true})
 		})
 	case "d":
 		if cert, ok := c.selected(); ok {

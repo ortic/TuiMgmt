@@ -38,13 +38,14 @@ type (
 )
 
 var (
-	kStart   = key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "start"))
-	kStop    = key.NewBinding(key.WithKeys("x"), key.WithHelp("x", "stop"))
-	kRestart = key.NewBinding(key.WithKeys("t"), key.WithHelp("t", "restart"))
-	kDeploy  = key.NewBinding(key.WithKeys("D"), key.WithHelp("D", "deploy"))
-	kEnv     = key.NewBinding(key.WithKeys("v"), key.WithHelp("v", ".env"))
-	kLog     = key.NewBinding(key.WithKeys("l", "o"), key.WithHelp("l/o", "stderr/stdout"))
-	kBack    = key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back"))
+	kRestartAll = key.NewBinding(key.WithKeys("A"), key.WithHelp("A", "restart all"))
+	kStart      = key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "start"))
+	kStop       = key.NewBinding(key.WithKeys("x"), key.WithHelp("x", "stop"))
+	kRestart    = key.NewBinding(key.WithKeys("t"), key.WithHelp("t", "restart"))
+	kDeploy     = key.NewBinding(key.WithKeys("D"), key.WithHelp("D", "deploy"))
+	kEnv        = key.NewBinding(key.WithKeys("v"), key.WithHelp("v", ".env"))
+	kLog        = key.NewBinding(key.WithKeys("l", "o"), key.WithHelp("l/o", "stderr/stdout"))
+	kBack       = key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back"))
 )
 
 type appsScreen struct {
@@ -79,7 +80,7 @@ func (a *appsScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kStart, kStop, kRestart, kDeploy, kEnv, kLog, kNew, kDelete}
+	return []key.Binding{kMove, kStart, kStop, kRestart, kDeploy, kEnv, kLog, kRestartAll, kNew, kDelete}
 }
 
 func (a *appsScreen) load() tea.Cmd {
@@ -196,6 +197,20 @@ func (a *appsScreen) key(msg tea.KeyMsg) tea.Cmd {
 	case "r":
 		a.gen++
 		return a.load()
+	case "A":
+		return a.start("restart all apps", func(ctx context.Context, _ *sites.Manager, sup *supervisor.Manager) error {
+			ps, err := sup.List()
+			if err != nil {
+				return err
+			}
+			var errs []error
+			for _, p := range ps {
+				if p.Managed {
+					errs = append(errs, sup.Control(ctx, "restart", p.Name))
+				}
+			}
+			return errors.Join(errs...)
+		})
 	case "n":
 		a.openNew()
 		return nil

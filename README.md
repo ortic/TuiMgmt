@@ -110,6 +110,8 @@ tuimgmt site nohttps [--delete-cert] <domain>
 tuimgmt cert list | renew <name> | test <name> | rm <name>
 ```
 
+Certbot's HTTP challenges are served for every site from `/var/www/acme` (root's), never from a site's own folder. Renew all due certificates with `A` (or `tuimgmt cert renew --all`), force one with `F` (`--force`; Let's Encrypt allows 5 certificates a week for the same names).
+
 ## Firewall and fail2ban
 
 The Firewall screen lists the ufw rules and which listening ports the internet reaches. tuimgmt refuses changes that would lock you out: deleting the last rule that lets your SSH session in, or a deny rule on the SSH port that hits your address. Turning ufw on allows SSH first.
@@ -154,6 +156,8 @@ tuimgmt user lock anna
 
 PHP is optional. The **Settings** screen (0) installs it later (`i`: the latest or a chosen version; several can be installed side by side) and removes versions no site uses (`x`). A PHP site moves to another version with `p` in Sites. Settings also has the Let's Encrypt email (`e`), the port range for new apps (`p`), automatic security updates (`a`), installing all updates with live output (`u`) and a reboot when one is needed (`R`).
 
+Each site can get its own limits with `m` in Sites (or `tuimgmt site limits <domain> --upload 300 --memory 256`): the largest upload in MB (nginx and PHP) and, for PHP sites, `memory_limit`.
+
 ```sh
 tuimgmt php install            # the latest; or: tuimgmt php install 8.4
 tuimgmt site php shop.example.ch 8.4
@@ -174,6 +178,7 @@ docker build --build-arg DEBIAN=12 -t tuimgmt-debian12 test/
 make build-all && test/itest.sh 13 --php && test/itest-sites.sh 13 && test/itest-certs.sh 13 && test/itest-fw.sh 13 && test/itest-db.sh 13 && test/itest-users.sh 13 && test/itest-settings.sh 13
 test/itest-interrupt.sh 13       # setup killed in the middle of apt, then run again
 test/itest-security.sh 13        # a site user's symlink attacks etc. (after itest.sh)
+test/itest-acme.sh 13            # upgrade from an older build: challenges move to /var/www/acme
 test/itest.sh 12 && test/itest-sites.sh 12 && test/itest-certs.sh 12 && test/itest-fw.sh 12 && test/itest-db.sh 12 && test/itest-users.sh 12 && test/itest-settings.sh 12
 ```
 

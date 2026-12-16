@@ -74,7 +74,7 @@ func signalCtx() (context.Context, context.CancelFunc) {
 // runSite is `tuimgmt site list|add|rm|enable|disable`.
 func runSite(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: tuimgmt site list|add|rm|enable|disable|https|nohttps [flags]\n       tuimgmt site php <domain> <version>")
+		return fmt.Errorf("usage: tuimgmt site list|add|rm|enable|disable|https|nohttps [flags]\n       tuimgmt site php <domain> <version> | limits <domain> [--upload MB] [--memory MB]")
 	}
 	ctx, cancel := signalCtx()
 	defer cancel()
@@ -149,6 +149,22 @@ func runSite(args []string) error {
 			fmt.Printf("The app gets PORT=%d. Deploy it with: tuimgmt app deploy %s <binary>\n", s.Port, s.ProgramName())
 		}
 		return nil
+	case "limits":
+		upload := fs.Int("upload", 0, "largest upload in MB (0: the default 64)")
+		memory := fs.Int("memory", 0, "PHP memory_limit in MB (0: PHP's default)")
+		pos := parseInterspersed(fs, args[1:])
+		if len(pos) != 1 {
+			return fmt.Errorf("usage: tuimgmt site limits <domain> [--upload MB] [--memory MB]")
+		}
+		sm, _, d := managers(*dryRun)
+		s, ok := sm.Get(pos[0])
+		if !ok {
+			return fmt.Errorf("no site %s", pos[0])
+		}
+		err := sm.SetLimits(ctx, s, *upload, *memory)
+		audit(*dryRun, fmt.Sprintf("site limits %s upload=%d memory=%d", s.Domain, *upload, *memory), err)
+		printPlanned(d)
+		return err
 	case "php":
 		pos := parseInterspersed(fs, args[1:])
 		if len(pos) != 2 {
@@ -260,12 +276,14 @@ func runApp(args []string) error {
 // runCert is `tuimgmt cert list|renew|test|rm`.
 func runCert(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: tuimgmt cert list | renew <name> | test <name> | rm <name>")
+		return fmt.Errorf("usage: tuimgmt cert list | renew <name>|--all [--force] | test <name>|--all | rm <name>")
 	}
 	ctx, cancel := signalCtx()
 	defer cancel()
 	fs := flag.NewFlagSet("cert "+args[0], flag.ExitOnError)
-	_ = fs.Parse(args[1:])
+	all := fs.Bool("all", false, "renew/test: all certificates (those that are due)")
+	force := fs.Bool("force", false, "renew: even when not due (Let's Encrypt allows 5 a week per set of names)")
+	pos := parseInterspersed(fs, args[1:])
 	sm, _, _ := managers(false)
 	cm := sm.Certs
 	switch args[0] {
@@ -284,16 +302,19 @@ func runCert(args []string) error {
 		fmt.Printf("renewal timer: %s, next %s\n", t.Active, t.Next)
 		return nil
 	case "renew", "test", "rm":
-		if fs.NArg() != 1 {
-			return fmt.Errorf("usage: tuimgmt cert %s <name>", args[0])
+		name := ""
+		if len(pos) == 1 {
+			name = pos[0]
 		}
-		name := fs.Arg(0)
+		if (name == "") == (!*all || args[0] == "rm") {
+			return fmt.Errorf("usage: tuimgmt cert %s <name>|--all", args[0])
+		}
 		var err error
 		switch args[0] {
 		case "renew":
-			err = cm.Renew(ctx, name, false)
+			err = cm.RenewOpts(ctx, name, certs.RenewOptions{Force: *force})
 		case "test":
-			err = cm.Renew(ctx, name, true)
+			err = cm.RenewOpts(ctx, name, certs.RenewOptions{Test: true})
 		default:
 			if s, ok := sm.Get(name); ok && s.HTTPS {
 				return fmt.Errorf("the site %s uses it; run tuimgmt site nohttps --delete-cert %s", name, name)
