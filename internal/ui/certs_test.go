@@ -42,7 +42,7 @@ func TestCertsScreen(t *testing.T) {
 
 	s, cmd := s.Update(press("T"))
 	s = runCmds(t, s, cmd)
-	if !strings.Contains(strings.Join(f.Calls(), "\n"), "certbot renew --cert-name shop.ch --non-interactive --no-random-sleep-on-renew --dry-run") {
+	if !strings.Contains(strings.Join(f.Calls(), "\n"), "certbot renew --non-interactive --no-random-sleep-on-renew --cert-name shop.ch --dry-run") {
 		t.Fatal("test renewal not run")
 	}
 

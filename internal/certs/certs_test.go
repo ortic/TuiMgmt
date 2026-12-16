@@ -3,6 +3,7 @@ package certs
 import (
 	"context"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -69,10 +70,10 @@ func TestRequestAndDNS(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "www.shop.ch points to 198.51.100.1") {
 		t.Fatalf("want DNS error, got %v", err)
 	}
-	if err := m.Request(ctx, "shop.ch", []string{"shop.ch", "www.shop.ch"}, "/home/shop/htdocs/shop.ch/public"); err != nil {
+	if err := m.Request(ctx, "shop.ch", []string{"shop.ch", "www.shop.ch"}); err != nil {
 		t.Fatal(err)
 	}
-	want := "certbot certonly --webroot -w /home/shop/htdocs/shop.ch/public --cert-name shop.ch --non-interactive --agree-tos --keep-until-expiring -d shop.ch -d www.shop.ch --register-unsafely-without-email"
+	want := "certbot certonly --webroot -w /var/www/acme --cert-name shop.ch --non-interactive --agree-tos --keep-until-expiring -d shop.ch -d www.shop.ch --register-unsafely-without-email"
 	if c := f.Calls(); c[len(c)-1] != want {
 		t.Fatalf("got %q", c[len(c)-1])
 	}
@@ -82,11 +83,31 @@ func TestRequestAndDNS(t *testing.T) {
 	if fi, _ := filepath.Glob(filepath.Join(root, "etc/letsencrypt/renewal-hooks/deploy/*")); len(fi) != 1 {
 		t.Fatal("hook missing")
 	}
-	if err := m.Request(ctx, "x;rm", []string{"x"}, "/"); err == nil {
+	if err := m.Request(ctx, "x;rm", []string{"x"}); err == nil {
 		t.Fatal("bad name must fail")
 	}
 	f.On("certbot delete --cert-name gone.ch --non-interactive", sys.Result{ExitCode: 1, Stdout: "No certificate found with name gone.ch"})
 	if err := m.Delete(ctx, "gone.ch"); err != nil {
 		t.Fatalf("deleting a missing cert is fine: %v", err)
+	}
+}
+
+func TestMigrateWebroots(t *testing.T) {
+	root := t.TempDir()
+	conf := "version = 4.0.0\n[renewalparams]\nauthenticator = webroot\nwebroot_path = /home/shop/htdocs/shop.ch/public,\nserver = x\n[[webroot_map]]\nshop.ch = /home/shop/htdocs/shop.ch/public\nwww.shop.ch = /home/shop/htdocs/shop.ch/public\n"
+	os.MkdirAll(filepath.Join(root, "etc/letsencrypt/renewal"), 0o755)
+	os.WriteFile(filepath.Join(root, "etc/letsencrypt/renewal/shop.ch.conf"), []byte(conf), 0o644)
+	m := NewManager(&sys.FakeRunner{}, sys.NewRealFiles(root, ""), "")
+	got, err := m.MigrateWebroots()
+	if err != nil || len(got) != 1 {
+		t.Fatalf("%v %v", got, err)
+	}
+	b, _ := os.ReadFile(filepath.Join(root, "etc/letsencrypt/renewal/shop.ch.conf"))
+	want := "version = 4.0.0\n[renewalparams]\nauthenticator = webroot\nwebroot_path = /var/www/acme,\nserver = x\n[[webroot_map]]\nshop.ch = /var/www/acme\nwww.shop.ch = /var/www/acme\n"
+	if string(b) != want {
+		t.Fatalf("got\n%s", b)
+	}
+	if got, _ := m.MigrateWebroots(); len(got) != 0 {
+		t.Fatal("second run changed again")
 	}
 }

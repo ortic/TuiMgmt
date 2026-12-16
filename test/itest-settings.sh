@@ -35,6 +35,14 @@ t php remove "$latest"
 x test -d "/etc/php/$latest" && fail "/etc/php/$latest left"
 t php list | grep -q "^$older (default)" || fail "default not moved to $older"
 get php.test "v=$older" || fail "site broken after removing the other version"
+echo "=== limits"
+t site limits php.test --upload 300 --memory 256
+x grep -q 'client_max_body_size 300m;' /etc/nginx/sites-available/php.test.conf || fail "nginx upload limit"
+x sh -c 'echo "<?php echo ini_get(\"memory_limit\"), \" \", ini_get(\"upload_max_filesize\");" > /home/php/htdocs/php.test/public/index.php'
+get php.test "256M 300M" || fail "PHP limits"
+t site limits php.test --memory 5 2>/dev/null && fail "accepted 5 MB"
+t site limits php.test
+x grep -q client_max_body_size /etc/nginx/sites-available/php.test.conf && fail "limit not reset"
 t site rm --user php.test
 
 echo "=== settings"

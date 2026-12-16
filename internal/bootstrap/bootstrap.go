@@ -18,6 +18,8 @@ import (
 
 	"tuimgmt/internal/certs"
 	"tuimgmt/internal/fail2ban"
+	"tuimgmt/internal/sites"
+	"tuimgmt/internal/supervisor"
 	"tuimgmt/internal/sys"
 )
 
@@ -503,6 +505,25 @@ func stepCertbot(ctx context.Context, e *Env, _ Options) (bool, error) {
 	changed, err := e.Files.WriteFile(certs.HookPath, []byte(certs.HookScript), 0o755)
 	if err != nil {
 		return false, err
+	}
+	// HTTP challenges come from a root-owned folder (older versions used
+	// each site's public/): rewrite the vhosts, then the renewal configs.
+	cm := certs.NewManager(e.Runner, e.Files, "")
+	cm.Log = e.Log
+	if err := cm.EnsureACMERoot(ctx); err != nil { // install -d: idempotent
+		return changed, err
+	}
+	sm := sites.NewManager(e.Runner, e.Files, supervisor.NewManager(e.Runner, e.Files, e.DryRun))
+	sm.Log = e.Log
+	if n, err := sm.RewriteAll(ctx); err != nil {
+		return changed, err
+	} else if n > 0 {
+		changed = true
+	}
+	if names, err := cm.MigrateWebroots(); err != nil {
+		return changed, err
+	} else if len(names) > 0 {
+		changed = true
 	}
 	_, err = e.exec(ctx, "systemctl", "enable", "--now", "certbot.timer")
 	return changed, err

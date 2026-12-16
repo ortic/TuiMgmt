@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -187,15 +188,65 @@ func (m *Manager) ensureHook() error {
 	return err
 }
 
+// ACMERoot is the webroot of every site's HTTP challenge. It belongs to
+// root, so certbot (root) never writes into a folder a site user controls.
+const ACMERoot = "/var/www/acme"
+
+// EnsureACMERoot makes the challenge folder (0755, root).
+func (m *Manager) EnsureACMERoot(ctx context.Context) error {
+	_, err := m.exec(ctx, "install", "-d", "-m", "755", "-o", "root", "-g", "root", ACMERoot, ACMERoot+"/.well-known", ACMERoot+"/.well-known/acme-challenge")
+	return err
+}
+
+var webrootLine = regexp.MustCompile(`(?m)^([ \t]*[A-Za-z0-9_.*-]+[ \t]*=[ \t]*)/home/[^,\n]*(,?)[ \t]*$`)
+
+// MigrateWebroots points the renewal configs that still use a site's own
+// folder (/home/…/public) at ACMERoot. It returns the names it changed.
+func (m *Manager) MigrateWebroots() ([]string, error) {
+	const dir = "/etc/letsencrypt/renewal"
+	files, err := m.F.ReadDir(dir)
+	if err != nil {
+		return nil, nil // no certificates yet
+	}
+	var changed []string
+	for _, f := range files {
+		if !strings.HasSuffix(f, ".conf") {
+			continue
+		}
+		p := dir + "/" + f
+		b, err := m.F.ReadFile(p)
+		if err != nil {
+			return changed, err
+		}
+		if !strings.Contains(string(b), "authenticator = webroot") {
+			continue
+		}
+		out := webrootLine.ReplaceAll(b, []byte("${1}"+ACMERoot+"${2}"))
+		if string(out) == string(b) {
+			continue
+		}
+		m.log("renewal of %s: webroot → %s", strings.TrimSuffix(f, ".conf"), ACMERoot)
+		if _, err := m.F.WriteFile(p, out, 0o644); err != nil {
+			return changed, err
+		}
+		changed = append(changed, strings.TrimSuffix(f, ".conf"))
+	}
+	return changed, nil
+}
+
 // Request gets (or extends) the certificate name for domains with the
 // webroot method: certbot puts the challenge into webroot/.well-known/.
-func (m *Manager) Request(ctx context.Context, name string, domains []string, webroot string) error {
+func (m *Manager) Request(ctx context.Context, name string, domains []string) error {
+	webroot := ACMERoot
 	for _, d := range append([]string{name}, domains...) {
 		if err := validate.Domain(d); err != nil {
 			return err
 		}
 	}
 	if err := m.ensureHook(); err != nil {
+		return err
+	}
+	if err := m.EnsureACMERoot(ctx); err != nil {
 		return err
 	}
 	args := []string{"certonly", "--webroot", "-w", webroot, "--cert-name", name,
@@ -217,17 +268,41 @@ func (m *Manager) Request(ctx context.Context, name string, domains []string, we
 
 // Renew renews one certificate if it is due; test only tries it (--dry-run).
 func (m *Manager) Renew(ctx context.Context, name string, test bool) error {
-	if err := validate.Domain(name); err != nil {
+	return m.RenewOpts(ctx, name, RenewOptions{Test: test})
+}
+
+// RenewOptions: Test is a dry run against the staging server, Force renews
+// even when the certificate isn't due.
+type RenewOptions struct{ Test, Force bool }
+
+// RenewOpts renews one certificate, or all when name is empty.
+func (m *Manager) RenewOpts(ctx context.Context, name string, o RenewOptions) error {
+	if name != "" {
+		if err := validate.Domain(name); err != nil {
+			return err
+		}
+	}
+	if _, err := m.MigrateWebroots(); err != nil {
+		return err
+	}
+	if err := m.EnsureACMERoot(ctx); err != nil {
 		return err
 	}
 	// Started by hand: no random delay (certbot waits up to 8 min without a TTY).
-	args := []string{"renew", "--cert-name", name, "--non-interactive", "--no-random-sleep-on-renew"}
-	if test {
+	args := []string{"renew", "--non-interactive", "--no-random-sleep-on-renew"}
+	if name != "" {
+		args = append(args, "--cert-name", name)
+	}
+	if o.Force && !o.Test {
+		args = append(args, "--force-renewal")
+	}
+	if o.Test {
 		args = append(args, "--dry-run")
-		// --dry-run switches to Let's Encrypt's staging server unless told otherwise.
-		if m.Server != "" {
-			args = append(args, "--server", m.Server, "--no-verify-ssl")
-		}
+	}
+	// Another ACME server (tests): --dry-run would switch to Let's Encrypt's
+	// staging server, and its certificate isn't trusted.
+	if m.Server != "" {
+		args = append(args, "--server", m.Server, "--no-verify-ssl")
 	}
 	_, err := m.exec(ctx, "certbot", args...)
 	return err

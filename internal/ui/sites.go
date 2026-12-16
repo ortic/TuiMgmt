@@ -39,6 +39,7 @@ var (
 	kDelete  = key.NewBinding(key.WithKeys("d"), key.WithHelp("d", "delete"))
 	kRefresh = key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "refresh"))
 	kHTTPS   = key.NewBinding(key.WithKeys("h"), key.WithHelp("h", "HTTPS"))
+	kLimits  = key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "limits"))
 	kSitePHP = key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "PHP version"))
 	kSiteLog = key.NewBinding(key.WithKeys("l", "L"), key.WithHelp("l/L", "access/error log"))
 	kMove    = key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑↓", "select"))
@@ -76,7 +77,7 @@ func (s *sitesScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kSiteLog, kSitePHP, kDelete, kRefresh}
+	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kSiteLog, kSitePHP, kLimits, kDelete, kRefresh}
 }
 
 func (s *sitesScreen) load() tea.Cmd {
@@ -134,6 +135,22 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 			if s.form.title == "New site" {
 				return s.submitNew()
 			}
+			if strings.HasPrefix(s.form.title, "Limits of ") {
+				site, f := s.target, s.form
+				up, err1 := atoiOrZero(f.val("upload"))
+				mem := 0
+				var err2 error
+				if site.Type == sites.PHP {
+					mem, err2 = atoiOrZero(f.val("memory"))
+				}
+				if err1 != nil || err2 != nil {
+					f.err = "numbers in MB, or empty for the default"
+					return nil
+				}
+				return s.start("limits of "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
+					return sm.SetLimits(ctx, site, up, mem)
+				})
+			}
 			if strings.HasPrefix(s.form.title, "PHP version of ") {
 				site, v := s.target, s.form.val("version")
 				return s.start("PHP "+v+" for "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
@@ -183,6 +200,20 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 			f := newForm("PHP version of "+site.Domain, "Switch")
 			f.intro = "Now PHP " + site.PHPVersion + ". The site's pool moves to the other PHP-FPM; it is down for a moment."
 			f.choice("version", "Version", others, 0, "")
+			s.form, s.target, s.mode = f, site, modeForm
+		}
+	case "m":
+		if site, ok := s.selected(); ok {
+			if !site.Managed {
+				s.msg, s.msgErr, s.logs = "tuimgmt didn't make "+site.Domain, true, nil
+				return nil
+			}
+			f := newForm("Limits of "+site.Domain, "Save")
+			f.intro = "Empty: the default (uploads 64 MB; PHP memory as in php.ini)."
+			f.text("upload", "Upload (MB)", zeroEmpty(site.UploadMB), "largest request body nginx (and PHP) accept")
+			if site.Type == sites.PHP {
+				f.text("memory", "PHP memory (MB)", zeroEmpty(site.MemoryMB), "memory_limit of the site's pool")
+			}
 			s.form, s.target, s.mode = f, site, modeForm
 		}
 	case "l", "L":
@@ -472,4 +503,18 @@ func countLines(s string) int {
 		return 0
 	}
 	return strings.Count(strings.TrimRight(s, "\n"), "\n") + 1
+}
+
+func zeroEmpty(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return strconv.Itoa(n)
+}
+
+func atoiOrZero(v string) (int, error) {
+	if v == "" {
+		return 0, nil
+	}
+	return strconv.Atoi(v)
 }

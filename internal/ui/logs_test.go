@@ -125,3 +125,26 @@ func TestOpenLogSwitchesScreen(t *testing.T) {
 		t.Fatalf("active %q", mm.screens[mm.active].Title())
 	}
 }
+
+func TestLogsUnitJournal(t *testing.T) {
+	_, ls := logsFixture(t)
+	var s Screen = ls
+	s = runCmds(t, s, s.Init())
+	s, _ = s.Update(press("u"))
+	if !ls.CapturesInput() {
+		t.Fatal("unit input should capture keys")
+	}
+	s = typeText(t, s, "php8.6-fpm")
+	s, cmd := s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	_ = runCmds(t, s, cmd)
+	if ls.v == nil || strings.Join(ls.v.src.Journal, " ") != "-u php8.6-fpm" {
+		t.Fatalf("journal source: %+v", ls.v)
+	}
+	ls.v = nil
+	s, _ = s.Update(press("u"))
+	s = typeText(t, s, "x;rm -rf")
+	_, _ = s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if ls.v != nil {
+		t.Fatal("opened an invalid unit name")
+	}
+}

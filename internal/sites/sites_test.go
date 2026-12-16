@@ -64,7 +64,7 @@ func TestRenderVhost(t *testing.T) {
 	}
 	c := string(b)
 	for _, want := range []string{"server_name shop.ch www.shop.ch;", "listen [::]:80;", "proxy_pass http://127.0.0.1:8001;",
-		"alias /home/shop/htdocs/shop.ch/public/;", "Connection $connection_upgrade", "root /home/shop/htdocs/shop.ch/public;"} {
+		"alias /home/shop/htdocs/shop.ch/public/;", "Connection $connection_upgrade", "root /var/www/acme;"} {
 		if !strings.Contains(c, want) {
 			t.Errorf("proxy vhost lacks %q:\n%s", want, c)
 		}
@@ -200,7 +200,7 @@ func TestHTTPS(t *testing.T) {
 		t.Fatalf("not https:\n%s", conf)
 	}
 	calls := strings.Join(f.Calls(), "\n")
-	if !strings.Contains(calls, "certbot certonly --webroot -w /home/shop/htdocs/shop.ch/public --cert-name shop.ch") || !strings.Contains(calls, "--email a@b.ch") {
+	if !strings.Contains(calls, "certbot certonly --webroot -w /var/www/acme --cert-name shop.ch") || !strings.Contains(calls, "--email a@b.ch") {
 		t.Fatalf("certbot not called:\n%s", calls)
 	}
 	ss, _ := m.List()
@@ -215,5 +215,24 @@ func TestHTTPS(t *testing.T) {
 	ss[0].Enabled = false
 	if err := m.EnableHTTPS(ctx, ss[0], HTTPSOptions{SkipDNS: true}); err == nil {
 		t.Fatal("a disabled site can't get a certificate")
+	}
+}
+
+func TestLimits(t *testing.T) {
+	s := Site{Domain: "shop.ch", User: "shop", Type: PHP, PHPVersion: "8.6"}
+	plain, _ := RenderVhost(s, VhostEnv{})
+	if strings.Contains(string(plain), "client_max_body_size") || !strings.Contains(string(RenderPool(s)), "upload_max_filesize] = 64M") ||
+		strings.Contains(string(RenderPool(s)), "memory_limit") {
+		t.Fatal("defaults must not change the configs")
+	}
+	s.UploadMB, s.MemoryMB = 512, 256
+	v, _ := RenderVhost(s, VhostEnv{})
+	pool := string(RenderPool(s))
+	if !strings.Contains(string(v), "client_max_body_size 512m;") || !strings.Contains(pool, "post_max_size] = 512M") || !strings.Contains(pool, "memory_limit] = 256M") {
+		t.Fatalf("limits missing:\n%s\n%s", v, pool)
+	}
+	s.MemoryMB = 5
+	if s.Validate() == nil {
+		t.Fatal("accepted 5 MB of memory")
 	}
 }

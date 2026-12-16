@@ -94,7 +94,8 @@ Runs when `/etc/tuimgmt/state.json` is missing (or with `--bootstrap`). A wizard
 - [x] Works in 80×24 and adapts when the window is resized; works in a plain SSH terminal (16-color fallback, `NO_COLOR`)
 - [x] Long jobs run in a goroutine and report back via `tea.Msg`; the UI never freezes
 - [x] **Dashboard** (read-only): hostname, OS, kernel, uptime, load, RAM, swap, disk; status of the services (nginx, supervisor, mariadb, php-fpm if installed, ufw, fail2ban, certbot timer); pending apt updates, reboot required; refreshes every 5 s; scrolls on small terminals
-- [ ] Dashboard: restart/reload of services; numbers of sites, apps, DBs, banned IPs; certificates that expire within 14 days
+- [x] Dashboard: numbers of sites, apps (running), DBs, banned IPs; certificates that expire within 14 days
+- [ ] Dashboard: restart/reload of services
 
 ## 5. Sites (nginx)
 
@@ -134,7 +135,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 
 - [x] List programs: name, state (RUNNING, STOPPED, FATAL, …), port, site, pid, uptime; refreshes every 5 s (`supervisorctl status`; XML-RPC not needed so far)
 - [x] Start / stop / restart a program (all of its processes)
-- [ ] Start / stop / restart all programs at once
+- [x] Restart all apps at once (`A`)
 - [x] Create program: **Rust app** preset with the site (binary `app/<name>`, `PORT`, `HOME`, `USER`, `.env` in the environment); generic program (name, user, command, directory, processes) on the Apps screen
 - [ ] Edit program; presets Node app, Laravel queue worker
 - [x] Write `/etc/supervisor/conf.d/<name>.conf` (mode 600, it holds the environment) → `supervisorctl reread && update`; rolled back if reread fails
@@ -152,7 +153,8 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Highlighting: HTTP 4xx/5xx, `error`/`warn`, fail2ban bans/unbans, SSH logins; escape sequences and control characters in log lines are neutralised
 - [x] Access log statistics (`s`): top IPs, paths, status codes in the last hour (of the loaded lines)
 - [x] Sites (`l`/`L`) and Apps (`l`/`o`) open their logs in the viewer
-- [ ] `journalctl -u <unit>` for any unit; picking a time range
+- [x] `journalctl -u <unit>` for any unit (`u` in the list)
+- [ ] Picking a time range
 
 ## 8. Users
 
@@ -192,7 +194,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] List certificates (`certbot certificates`): name, days left (yellow under 14, red under 7), expiry date, domains, which site uses it, status
 - [x] Request a certificate for a site (`certbot certonly --webroot`, cert name = domain, all names of the site); before that, check that each domain resolves to an address of this server (can be skipped for NAT/proxies)
 - [x] Renew one (`certbot renew --cert-name`, only if due) and test the renewal (`--dry-run`)
-- [ ] Renew all at once; force a renewal
+- [x] Renew all at once (`A`, `tuimgmt cert renew --all`); force a renewal (`F`, `--force`)
 - [x] Delete a certificate (type the name; a site using it goes back to HTTP first). Revoking: not planned
 - [x] Status of the renewal timer (`certbot.timer`) and its next run
 - [ ] Result of the last renewal (from the certbot log)
@@ -201,7 +203,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Sites screen: HTTPS column with days left, `h` to get a certificate, renew it or turn HTTPS off; "HTTPS" checkbox when creating a site; deleting a site deletes its certificate
 - [x] Also without the TUI: `tuimgmt site https|nohttps <domain>`, `site add --https`, `tuimgmt cert list|renew|test|rm`
 - [x] nginx < 1.25.1 (Debian 12) gets `listen 443 ssl http2`, newer `http2 on;`
-- [ ] Dashboard: certificates that expire within 14 days
+- [x] Dashboard: certificates that expire within 14 days
 
 ## 12. Fail2ban
 
@@ -211,14 +213,14 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Turn jails on/off (sshd, nginx-http-auth, nginx-botsearch, nginx-limit-req, recidive)
 - [x] Warns if the IP of the current SSH session is banned (u unbans it) or not in ignoreip
 - [x] Also without the TUI: `tuimgmt ban list|ban|unban|settings`
-- [ ] Dashboard: number of banned IPs
+- [x] Dashboard: number of banned IPs
 
 ## 13. Settings
 
 - [x] Install PHP later (sury repo; the latest or a chosen version; several side by side, the newest is the default) and remove a version (refused while sites use it; purges `phpX.Y-*` and `/etc/php/X.Y`)
 - [x] Move a PHP site to another installed version (Sites `p`, `tuimgmt site php`): the pool moves to the other FPM, same socket, short downtime; rolled back if `php-fpmX.Y -t` fails
 - [x] Email for Let's Encrypt (also updates the certbot account), port range for new apps (kept in state.json; a setup run keeps both)
-- [ ] Default limits (upload size, PHP memory) per site
+- [x] Limits per site (`m` in Sites, `tuimgmt site limits`): upload size (nginx `client_max_body_size` + PHP), PHP `memory_limit`; unset = the defaults, configs unchanged
 - [x] unattended-upgrades on/off; run `apt-get dist-upgrade` with live output in the UI; show pending updates and whether a reboot is needed; reboot (type `reboot` to confirm)
 - [x] Also without the TUI: `tuimgmt php list|install|remove`, `tuimgmt settings list|email|ports|auto-updates|upgrade`
 
@@ -234,7 +236,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Admins (sudo members, you) never become site users nor get deleted with a site
 - [x] The SSH client address is found also under `sudo` (parent processes' `SSH_CONNECTION`); with an unknown address the last SSH allow rule can't be deleted
 - [x] Escape sequences from untrusted text (logs, key comments, command output) are neutralised
-- [ ] certbot's webroot is the site's own `public/.well-known` (low risk; a root-owned webroot would be cleaner)
+- [x] HTTP challenges come from the root-owned `/var/www/acme`, not a site's `public/` (certbot never writes into a user's folder); the setup migrates older sites (vhosts rewritten, renewal configs pointed there) — `test/itest-acme.sh` upgrades from an older build
 
 ## 15. Tests
 

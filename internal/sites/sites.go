@@ -52,7 +52,9 @@ type Site struct {
 	PHPVersion string   `json:"php_version,omitempty"` // php
 	HTTPS      bool     `json:"https,omitempty"`       // certificate /etc/letsencrypt/live/<domain>
 	HSTS       bool     `json:"hsts,omitempty"`
-	DB         string   `json:"db,omitempty"` // MariaDB database and user made with the site
+	DB         string   `json:"db,omitempty"`        // MariaDB database and user made with the site
+	UploadMB   int      `json:"upload_mb,omitempty"` // largest request body; 0: the server's 64
+	MemoryMB   int      `json:"memory_mb,omitempty"` // php: memory_limit; 0: PHP's default
 
 	Managed bool   `json:"-"`
 	Enabled bool   `json:"-"`
@@ -72,7 +74,28 @@ func (s Site) ProgramName() string { return strings.ReplaceAll(s.Domain, ".", "-
 func (s Site) Names() []string { return append([]string{s.Domain}, s.Aliases...) }
 
 // Validate checks everything that goes into files and commands.
+// Upload is the largest upload in MB (64 unless set).
+func (s Site) Upload() int {
+	if s.UploadMB > 0 {
+		return s.UploadMB
+	}
+	return 64
+}
+
+func (s Site) validLimits() error {
+	if s.UploadMB != 0 && (s.UploadMB < 1 || s.UploadMB > 10240) {
+		return errors.New("upload: 1 to 10240 MB")
+	}
+	if s.MemoryMB != 0 && (s.MemoryMB < 32 || s.MemoryMB > 8192) {
+		return errors.New("PHP memory: 32 to 8192 MB")
+	}
+	return nil
+}
+
 func (s Site) Validate() error {
+	if err := s.validLimits(); err != nil {
+		return err
+	}
 	for _, d := range s.Names() {
 		if err := validate.Domain(d); err != nil {
 			return err
@@ -117,7 +140,7 @@ server {
 {{- if .S.HTTPS}}
 
     location ^~ /.well-known/acme-challenge/ {
-        root {{.Public}};
+        root /var/www/acme;
         default_type text/plain;
     }
 
@@ -145,13 +168,16 @@ server {
 {{- end}}
 {{- end}}
 
+{{- if .S.UploadMB}}
+    client_max_body_size {{.S.UploadMB}}m;
+{{- end}}
     access_log /var/log/nginx/{{.S.Domain}}.access.log;
     error_log  /var/log/nginx/{{.S.Domain}}.error.log;
 {{- if not .S.HTTPS}}
 
     # Let's Encrypt (certbot --webroot)
     location ^~ /.well-known/acme-challenge/ {
-        root {{.Public}};
+        root /var/www/acme;
         default_type text/plain;
     }
 {{- end}}
@@ -251,8 +277,11 @@ pm.max_children = 10
 pm.process_idle_timeout = 30s
 pm.max_requests = 500
 php_admin_value[open_basedir] = {{.S.Dir}}/:/tmp/
-php_admin_value[upload_max_filesize] = 64M
-php_admin_value[post_max_size] = 64M
+php_admin_value[upload_max_filesize] = {{.S.Upload}}M
+php_admin_value[post_max_size] = {{.S.Upload}}M
+{{- if .S.MemoryMB}}
+php_admin_value[memory_limit] = {{.S.MemoryMB}}M
+{{- end}}
 php_admin_value[error_log] = /var/log/php{{.S.PHPVersion}}-fpm-{{.Name}}.log
 `))
 
@@ -607,6 +636,59 @@ func (m *Manager) rewrite(ctx context.Context, s Site) error {
 	return m.testAndReload(ctx, tx)
 }
 
+// SetLimits changes the upload size and PHP memory of a site (0: default).
+func (m *Manager) SetLimits(ctx context.Context, s Site, uploadMB, memoryMB int) error {
+	if !s.Managed {
+		return errors.New("tuimgmt didn't make this site")
+	}
+	s.UploadMB, s.MemoryMB = uploadMB, memoryMB
+	if err := s.validLimits(); err != nil {
+		return err
+	}
+	if s.Type != PHP && memoryMB != 0 {
+		return errors.New("PHP memory is only for PHP sites")
+	}
+	if s.Type == PHP {
+		if err := m.writePool(ctx, s); err != nil {
+			return err
+		}
+	}
+	return m.rewrite(ctx, s)
+}
+
+// RewriteAll writes the vhosts of all managed sites again with the
+// current template (after an update of tuimgmt); one nginx test and reload.
+func (m *Manager) RewriteAll(ctx context.Context) (int, error) {
+	ss, err := m.List()
+	if err != nil {
+		return 0, err
+	}
+	env := m.vhostEnv(ctx)
+	tx := sys.NewTxn(m.F)
+	n := 0
+	for _, s := range ss {
+		if !s.Managed {
+			continue
+		}
+		conf, err := RenderVhost(s, env)
+		if err != nil {
+			return 0, errors.Join(err, tx.Rollback())
+		}
+		ch, err := tx.WriteFile(s.Conf, conf, 0o644)
+		if err != nil {
+			return 0, errors.Join(err, tx.Rollback())
+		}
+		if ch {
+			m.log("rewrote %s", s.Conf)
+			n++
+		}
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	return n, m.testAndReload(ctx, tx)
+}
+
 // EnableHTTPS gets a certificate for all names of the site and switches it
 // to HTTPS; HTTP then redirects. Also used to extend the certificate after
 // the names changed.
@@ -625,7 +707,7 @@ func (m *Manager) EnableHTTPS(ctx context.Context, s Site, o HTTPSOptions) error
 			return err
 		}
 	}
-	if err := m.Certs.Request(ctx, s.Domain, s.Names(), s.Public()); err != nil {
+	if err := m.Certs.Request(ctx, s.Domain, s.Names()); err != nil {
 		return err
 	}
 	s.HTTPS, s.HSTS = true, o.HSTS
@@ -770,6 +852,17 @@ func (m *Manager) Delete(ctx context.Context, s Site, o DeleteOptions) error {
 	}
 	if err := s.Validate(); err != nil {
 		return err
+	}
+	if o.Files {
+		// Refuse before anything is removed: the site folder must be a
+		// real folder of the user, not reached through a symlink.
+		dir := s.Dir()
+		if !strings.HasPrefix(dir, "/home/"+s.User+"/htdocs/") || strings.Contains(dir, "..") {
+			return fmt.Errorf("refusing to delete %s", dir)
+		}
+		if _, err := sys.AsUser(ctx, m.R, s.User, "", `[ ! -e "$1" ] || { cd -P -- "$1" && [ "$(pwd -P)" = "$1" ]; }`, dir); err != nil {
+			return fmt.Errorf("%s isn't a plain folder of %s (a symlink on the way?); nothing was deleted", dir, s.User)
+		}
 	}
 	if o.User {
 		all, _ := m.List()
