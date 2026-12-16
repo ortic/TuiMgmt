@@ -32,25 +32,60 @@ func main() {
 	}
 }
 
+// overview lists what tuimgmt can do without the TUI.
+const overview = `tuimgmt manages this Debian server: start it without arguments for the TUI
+(over SSH: ssh -t <server> sudo tuimgmt), or run one of these as root:
+
+  setup      install and configure nginx, Supervisor, MariaDB, certbot, ufw, fail2ban
+             (--php, --postgres, --redis)
+  site       sites: add, list, edit, rm, https, php, limits, nginx, attach a database/Redis
+  app        apps (Supervisor): list, start/stop/restart, deploy (from a file or stdin), rollback, queue, edit
+  task       scheduled tasks of a site (systemd timers), e.g. the Laravel scheduler
+  cert       certificates: list, renew
+  fw         firewall (ufw) rules
+  ban        fail2ban: banned addresses, unban
+  db         MariaDB: databases, users, grants, dump, import, query
+  user       Linux users and their SSH keys
+  sftp       SFTP-only access for a site user
+  php        PHP versions (sury.org)
+  backup     site backups: run, list, restore, schedule, copy to another host, restic
+  alerts     webhook alerts when services, apps, disk, certificates, backups or tasks fail
+  settings   email, app ports, automatic updates, upgrade, PostgreSQL, Redis
+  update     update tuimgmt itself
+
+"tuimgmt <command>" without arguments shows its usage. Flags of the TUI:
+`
+
 func run() error {
+	if len(os.Args) > 1 && (os.Args[1] == "help" || os.Args[1] == "-h" || os.Args[1] == "--help" || os.Args[1] == "-help") {
+		fmt.Print(overview)
+		flag.CommandLine.SetOutput(os.Stdout)
+		defineFlags()
+		flag.PrintDefaults()
+		return nil
+	}
 	if len(os.Args) > 1 {
 		sub := map[string]func([]string) error{"setup": runSetup, "site": runSite, "app": runApp, "cert": runCert, "fw": runFW, "ban": runBan, "db": runDB, "user": runUser, "sftp": runSFTP, "php": runPHP, "settings": runSettings, "update": runUpdate, "backup": runBackup, "alerts": runAlerts, "task": runTask}[os.Args[1]]
 		if sub != nil {
+			if len(os.Args) == 2 && os.Args[1] != "setup" && os.Args[1] != "update" {
+				return sub(nil) // its usage
+			}
 			if !sys.IsRoot() && !slices.Contains(os.Args, "--dry-run") && !slices.Contains(os.Args, "list") {
 				return fmt.Errorf("must run as root: sudo tuimgmt %s", os.Args[1])
 			}
 			return sub(os.Args[2:])
 		}
 	}
-	var (
-		showVersion = flag.Bool("version", false, "print the version and exit")
-		dryRun      = flag.Bool("dry-run", false, "show what would change, change nothing")
-		dev         = flag.Bool("dev", false, "development mode: no root or OS checks, implies --dry-run, state in a temp folder")
-		force       = flag.Bool("force", false, "start on an OS that isn't a supported Debian version")
-		bootstrapF  = flag.Bool("bootstrap", false, "run the setup wizard even if the server is set up")
-		noBootstrap = flag.Bool("no-bootstrap", false, "don't start the setup wizard on a server that isn't set up")
-	)
+	showVersion, dryRun, dev, force, bootstrapF, noBootstrap := defineFlags()
+	flag.Usage = func() {
+		fmt.Fprint(flag.CommandLine.Output(), overview)
+		flag.PrintDefaults()
+	}
 	flag.Parse()
+	if flag.NArg() > 0 {
+		flag.Usage()
+		return fmt.Errorf("unknown command %q", flag.Arg(0))
+	}
 	if *showVersion {
 		fmt.Println("tuimgmt", version)
 		return nil
@@ -111,3 +146,12 @@ func run() error {
 }
 
 func userFromDomain(d string) string { return validate.UserFromDomain(d) }
+
+func defineFlags() (showVersion, dryRun, dev, force, bootstrap, noBootstrap *bool) {
+	return flag.Bool("version", false, "print the version and exit"),
+		flag.Bool("dry-run", false, "show what would change, change nothing"),
+		flag.Bool("dev", false, "development mode: no root or OS checks, implies --dry-run, state in a temp folder"),
+		flag.Bool("force", false, "start on an OS that isn't a supported Debian version"),
+		flag.Bool("bootstrap", false, "run the setup wizard even if the server is set up"),
+		flag.Bool("no-bootstrap", false, "don't start the setup wizard on a server that isn't set up")
+}

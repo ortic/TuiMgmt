@@ -334,6 +334,8 @@ The container is `tuimgmt-itest-<V>`; with `ITEST_NAME=<name>` every script uses
 
 ## Flags
 
+`tuimgmt help` lists the commands; `tuimgmt <command>` without arguments shows how to use it.
+
 | Flag | |
 |---|---|
 | `--dry-run` | show what would change, change nothing |
