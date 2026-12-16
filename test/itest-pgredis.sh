@@ -62,6 +62,23 @@ t backup restore pga.test "$B" --db >/dev/null
 [ "$(as pga pga.test 'psql -At "$DATABASE_URL" -c "select i from t"')" = 42 ] || fail "row not restored"
 [ "$(as pga pga.test 'psql -At "$DATABASE_URL" -c "select tableowner from pg_tables where tablename = '"'t'"'"')" = pga_test ] || fail "owner after restore"
 
+echo "=== a function in the backup doesn't become superuser in a restore"
+docker exec -i "$NAME" runuser -u pga -- sh -c 'cat > /home/pga/evil.sql' <<'EOF'
+create function f(i int) returns bool language plpgsql as $$ begin
+  begin execute 'reset role'; execute 'alter role pga_test superuser'; exception when others then null; end;
+  begin execute 'create table left_behind (i int)'; exception when others then null; end;
+  return true; end $$;
+create table e (i int check (f(i)));
+insert into e values (1);
+EOF
+as pga pga.test 'psql -q "$DATABASE_URL" -f /home/pga/evil.sql'
+sleep 1
+t backup run pga.test >/dev/null
+B=$(t backup list pga.test | awk '$1=="pga.test"{print $2; exit}')
+t backup restore pga.test "$B" --db >/dev/null || fail "restore"
+x runuser -u postgres -- env -C / psql -At -c "select count(*) from pg_roles where rolsuper and rolname<>'postgres' or rolname like 'tuimgmt%'" | grep -qx 0 || fail "superuser, or the restore's role is left"
+[ "$(as pga pga.test 'psql -At "$DATABASE_URL" -c "select i from t"')" = 42 ] || fail "row not restored"
+
 echo "=== attach to an existing site"
 t site add --domain pgc.test --no-app >/dev/null
 t site attach pgc.test postgres >/dev/null
