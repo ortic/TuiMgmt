@@ -331,7 +331,7 @@ func (s *usersScreen) keysKey(k string) tea.Cmd {
 		if s.keyCursor < len(s.keys) {
 			kk := s.keys[s.keyCursor]
 			f := newForm("Remove SSH key of "+u.Name, "Remove")
-			f.intro = kk.ShortType() + " " + kk.Fingerprint() + " " + kk.Comment + "\nThis key can't log in as " + u.Name + " any more."
+			f.intro = kk.ShortType() + " " + kk.Fingerprint() + " " + lg.Clean(kk.Comment) + "\nThis key can't log in as " + u.Name + " any more."
 			s.form, s.formKind, s.mode, s.pendingFP = f, "rmkey", modeForm, kk.Fingerprint()
 		}
 	}

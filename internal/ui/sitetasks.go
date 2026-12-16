@@ -137,7 +137,7 @@ func (s *sitesScreen) tasksKey(k string) tea.Cmd {
 			if strings.TrimSpace(out) == "" || strings.HasPrefix(out, "-- No entries --") {
 				out = "no output yet"
 			}
-			tk.log = out
+			tk.log = cleanLines(out) // the task's output is the site user's: no escape sequences to the terminal
 		}
 	}
 	return nil
