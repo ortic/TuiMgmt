@@ -31,6 +31,14 @@ curl -fsSL https://github.com/ortic/TuiMgmt/releases/latest/download/install.sh 
 
 The release files are public only if the repository is; for a private one, download them with `gh release download` and run `TUIMGMT_BASE=file:///path/to/files sh install.sh`.
 
+Or the Debian package of a release (puts it into `/usr/bin`; update it the same way):
+
+```
+sudo apt install ./tuimgmt_1.0.0_amd64.deb
+```
+
+Installed with `install.sh` or by hand, it updates itself: `sudo tuimgmt update` downloads the newest release (or `--version v1.2.0`), checks its SHA-256 sum and that it runs, then replaces the binary. `--check` only tells you whether there is a newer one. A binary that came from the `.deb` isn't replaced; update the package instead.
+
 Or a build of your own:
 
 ```
@@ -60,7 +68,7 @@ Log in as your own user with sudo, not as root: tuimgmt knows you from `SUDO_USE
 
 ## Releases
 
-`VERSION=v1.0.0 make release` puts the binaries, `install.sh` and `SHA256SUMS` in `dist/`. Pushing a tag `v*` to GitHub makes the release workflow (`.github/workflows/release.yml`) build them and publish a GitHub release. `make check` runs staticcheck and govulncheck on top of `make lint`.
+`VERSION=v1.0.0 make release` puts the binaries, the `.deb` packages (`scripts/mkdeb.sh`, needs `dpkg-deb`), `install.sh` and `SHA256SUMS` in `dist/`. `test/itest-dist.sh 12|13` tests the package and `tuimgmt update` against them. Pushing a tag `v*` to GitHub makes the release workflow (`.github/workflows/release.yml`) build them and publish a GitHub release. `make check` runs staticcheck and govulncheck on top of `make lint`.
 
 ## First start
 

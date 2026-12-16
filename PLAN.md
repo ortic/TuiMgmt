@@ -260,8 +260,8 @@ An app is a Supervisor program, usually the Rust binary of a site.
 
 - [x] Release with binaries + checksums (`make release`; GitHub workflow on tags `v*`)
 - [x] `install.sh` (downloads the right binary into `/usr/local/bin`, checks SHA256SUMS)
-- [ ] Optional `.deb` package (nfpm)
-- [ ] Optional self-update (`tuimgmt --update`)
+- [x] Optional `.deb` package (`scripts/mkdeb.sh` with dpkg-deb, part of `make release`; /usr/bin/tuimgmt, no dependencies)
+- [x] Optional self-update (`tuimgmt update [--check] [--version v…]`: SHA256SUMS of the release, new binary must run, atomic rename; refused for the .deb binary)
 - [x] Docs: SSH setup (`ssh -t host sudo tuimgmt`, or a host entry in `~/.ssh/config` with `RequestTTY yes` and `RemoteCommand sudo tuimgmt`)
 
 ---
