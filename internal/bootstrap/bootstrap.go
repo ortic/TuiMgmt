@@ -42,6 +42,8 @@ type State struct {
 	AutoUpdates bool      `json:"auto_updates"`
 	Email       string    `json:"email,omitempty"`
 	SSHPorts    []int     `json:"ssh_ports"`
+	PortMin     int       `json:"port_min,omitempty"` // app ports; 0: the default
+	PortMax     int       `json:"port_max,omitempty"`
 }
 
 // LoadState reads state.json.
@@ -66,6 +68,9 @@ type Env struct {
 	SSHPorts []int
 	// Log gets a line for every command and its output.
 	Log func(string)
+
+	// WantPHP is the PHP version to install; empty: the latest.
+	WantPHP string
 
 	// Found while running.
 	PHPVersion string
@@ -325,6 +330,12 @@ func stepPHP(ctx context.Context, e *Env, _ Options) (bool, error) {
 		return false, err
 	}
 	v := LatestPHP(res.Stdout)
+	if e.WantPHP != "" {
+		if !strings.Contains(res.Stdout, "php"+e.WantPHP+"-fpm") && !e.DryRun {
+			return false, fmt.Errorf("the repositories have no php%s-fpm (latest: %s)", e.WantPHP, v)
+		}
+		v = e.WantPHP
+	}
 	if v == "" {
 		if !e.DryRun {
 			return false, errors.New("no phpX.Y-fpm package found in the repositories")
@@ -541,6 +552,10 @@ func stepState(_ context.Context, e *Env, o Options) (bool, error) {
 		if s.PHPVersion == "" {
 			s.PHPVersion = old.PHPVersion
 		}
+		if s.Email == "" {
+			s.Email = old.Email
+		}
+		s.PortMin, s.PortMax = old.PortMin, old.PortMax
 	}
 	if s.SetupAt.IsZero() {
 		s.SetupAt = time.Now().UTC().Truncate(time.Second)

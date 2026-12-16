@@ -215,9 +215,12 @@ An app is a Supervisor program, usually the Rust binary of a site.
 
 ## 13. Settings
 
-- [ ] Install / remove PHP later (sury repo, latest version)
-- [ ] Email for Let's Encrypt, port range for apps, default limits
-- [ ] unattended-upgrades on/off; run `apt upgrade` with output in the UI; show whether a reboot is needed
+- [x] Install PHP later (sury repo; the latest or a chosen version; several side by side, the newest is the default) and remove a version (refused while sites use it; purges `phpX.Y-*` and `/etc/php/X.Y`)
+- [x] Move a PHP site to another installed version (Sites `p`, `tuimgmt site php`): the pool moves to the other FPM, same socket, short downtime; rolled back if `php-fpmX.Y -t` fails
+- [x] Email for Let's Encrypt (also updates the certbot account), port range for new apps (kept in state.json; a setup run keeps both)
+- [ ] Default limits (upload size, PHP memory) per site
+- [x] unattended-upgrades on/off; run `apt-get dist-upgrade` with live output in the UI; show pending updates and whether a reboot is needed; reboot (type `reboot` to confirm)
+- [x] Also without the TUI: `tuimgmt php list|install|remove`, `tuimgmt settings list|email|ports|auto-updates|upgrade`
 
 ## 14. Security
 
@@ -234,6 +237,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] UI tests for the main flows (own harness: keys in, view checked against the terminal size)
 - [ ] Integration tests in **Debian 12 and 13 containers with systemd** (Incus or a systemd Docker image): bootstrap from scratch, create a site with a small test app (a tiny Rust/Go HTTP server) and request it with curl, DB + user, ufw rule, fail2ban unban, user with SSH key, delete everything
 - [x] Sites + apps: `test/itest-sites.sh 12|13` (proxy site, deploy v1/v2, broken build rolls back, static files, `.env` denied, static site, disable, PHP site, delete with user)
+- [x] PHP + settings: `test/itest-settings.sh 12|13` (install PHP later, two versions, site switches and really runs the other version, removal refused while used, port range used by new apps, email, auto updates, setup keeps settings, upgrade)
 - [x] Users: `test/itest-users.sh 12|13` (SSH login with the key, 700/600, sudo with the generated password, key add/remove, lock stops key logins, nologin, self-protection, symlinked authorized_keys doesn't touch /etc/shadow, users with sites aren't deleted)
 - [x] MariaDB: `test/itest-db.sh 12|13` (grants, read-only can't write, revoke, passwd, dump/import round trip, site with `--db`, password not in `ps` or audit log)
 - [x] Firewall + fail2ban: `test/itest-fw.sh 12|13` (rules, lockout refusals with a faked SSH_CONNECTION, off/on, ban/unban, settings incl. recidive, setup keeps them)
@@ -260,5 +264,5 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] **M6 – MariaDB**: databases, users, grants, dump/import
 - [x] **M7 – Logs**: viewer with follow/search
 - [x] **M8 – Users**: Linux users + SSH keys
-- [ ] **M9 – PHP (optional) + Settings**
+- [x] **M9 – PHP (optional) + Settings**
 - [ ] **M10 – Hardening & release**: security review, integration tests, release builds, docs

@@ -38,6 +38,7 @@ func (d Deps) managers(log func(string)) (*sites.Manager, *supervisor.Manager) {
 	email := ""
 	if st, err := bootstrap.LoadState(d.Files, d.Paths.StateFile); err == nil {
 		email = st.Email
+		sm.PortMin, sm.PortMax = st.Ports()
 	}
 	sm.Certs = certs.NewManager(d.Runner, d.Files, email)
 	sm.Certs.Log = log

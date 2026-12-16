@@ -37,6 +37,7 @@ func managers(dryRun bool) (*sites.Manager, *supervisor.Manager, *sys.DryRunner)
 	email := ""
 	if st, err := bootstrap.LoadState(f, paths.StateFile); err == nil {
 		email = st.Email
+		sm.PortMin, sm.PortMax = st.Ports()
 	}
 	sm.Certs = certs.NewManager(r, f, email)
 	sm.Certs.Log = logf
@@ -73,7 +74,7 @@ func signalCtx() (context.Context, context.CancelFunc) {
 // runSite is `tuimgmt site list|add|rm|enable|disable`.
 func runSite(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: tuimgmt site list|add|rm|enable|disable|https|nohttps [flags]")
+		return fmt.Errorf("usage: tuimgmt site list|add|rm|enable|disable|https|nohttps [flags]\n       tuimgmt site php <domain> <version>")
 	}
 	ctx, cancel := signalCtx()
 	defer cancel()
@@ -148,6 +149,20 @@ func runSite(args []string) error {
 			fmt.Printf("The app gets PORT=%d. Deploy it with: tuimgmt app deploy %s <binary>\n", s.Port, s.ProgramName())
 		}
 		return nil
+	case "php":
+		pos := parseInterspersed(fs, args[1:])
+		if len(pos) != 2 {
+			return fmt.Errorf("usage: tuimgmt site php <domain> <version>")
+		}
+		sm, _, d := managers(*dryRun)
+		s, ok := sm.Get(pos[0])
+		if !ok {
+			return fmt.Errorf("no site %s", pos[0])
+		}
+		err := sm.SetPHPVersion(ctx, s, pos[1])
+		audit(*dryRun, "site php "+s.Domain+" "+pos[1], err)
+		printPlanned(d)
+		return err
 	case "rm", "enable", "disable", "https", "nohttps":
 		files := fs.Bool("files", false, "rm: delete the site's folder too")
 		user := fs.Bool("user", false, "rm: delete the Linux user and its home too")

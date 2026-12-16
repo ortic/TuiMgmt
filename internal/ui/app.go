@@ -90,7 +90,7 @@ func New(deps Deps) Model {
 		newFirewallScreen(deps),
 		newFail2banScreen(deps),
 		newCertsScreen(deps),
-		newPlaceholder("Settings", "M9", "Optional PHP, Let's Encrypt email, app port range, updates."),
+		newSettingsScreen(deps),
 	}
 	m := Model{deps: deps, screens: screens, help: help.New()}
 	if deps.Wizard {

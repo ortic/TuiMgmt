@@ -267,14 +267,16 @@ type Manager struct {
 	NginxDir string // /etc/nginx
 	PHPDir   string // /etc/php
 	IPv6     bool
-	Log      func(string)
-	Certs    *certs.Manager   // nil: HTTPS can't be turned on
-	DB       *mariadb.Manager // nil: no databases
+	// PortMin and PortMax: the range FreePort picks from (Settings).
+	PortMin, PortMax int
+	Log              func(string)
+	Certs            *certs.Manager   // nil: HTTPS can't be turned on
+	DB               *mariadb.Manager // nil: no databases
 }
 
 // NewManager uses the Debian paths.
 func NewManager(r sys.Runner, f sys.Files, sup *supervisor.Manager) *Manager {
-	return &Manager{R: r, F: f, Sup: sup, NginxDir: "/etc/nginx", PHPDir: "/etc/php", IPv6: sys.HasIPv6()}
+	return &Manager{R: r, F: f, Sup: sup, NginxDir: "/etc/nginx", PHPDir: "/etc/php", IPv6: sys.HasIPv6(), PortMin: PortMin, PortMax: PortMax}
 }
 
 func (m *Manager) log(format string, a ...any) {
@@ -374,12 +376,16 @@ func (m *Manager) FreePort(ctx context.Context) (int, error) {
 			used[p.Port] = true
 		}
 	}
-	for p := PortMin; p <= PortMax; p++ {
+	lo, hi := m.PortMin, m.PortMax
+	if lo == 0 || hi == 0 {
+		lo, hi = PortMin, PortMax
+	}
+	for p := lo; p <= hi; p++ {
 		if !used[p] {
 			return p, nil
 		}
 	}
-	return 0, fmt.Errorf("no free port between %d and %d", PortMin, PortMax)
+	return 0, fmt.Errorf("no free port between %d and %d (Settings has the range)", lo, hi)
 }
 
 // PHPVersions are the installed PHP-FPM versions, e.g. ["8.6"].
@@ -662,6 +668,48 @@ func (m *Manager) writePool(ctx context.Context, s Site) error {
 	}
 	_, err = m.exec(ctx, "systemctl", "reload", "php"+s.PHPVersion+"-fpm")
 	return err
+}
+
+// SetPHPVersion moves a PHP site to another installed PHP version: its
+// pool goes from the old FPM to the new one (the socket stays the same, so
+// nginx needs no change but the metadata). The site is down for a moment.
+func (m *Manager) SetPHPVersion(ctx context.Context, s Site, v string) error {
+	if !s.Managed || s.Type != PHP {
+		return fmt.Errorf("%s isn't a PHP site made by tuimgmt", s.Domain)
+	}
+	if v == s.PHPVersion {
+		return fmt.Errorf("%s uses PHP %s already", s.Domain, v)
+	}
+	if !slices.Contains(m.PHPVersions(), v) {
+		return fmt.Errorf("PHP %s isn't installed (Settings installs it)", v)
+	}
+	old := s
+	s.PHPVersion = v
+	// Two pools can't share the socket: stop the old one first.
+	tx := sys.NewTxn(m.F)
+	if _, err := tx.Remove(m.poolPath(old)); err != nil {
+		return err
+	}
+	if _, err := m.exec(ctx, "systemctl", "reload", "php"+old.PHPVersion+"-fpm"); err != nil {
+		return errors.Join(err, tx.Rollback())
+	}
+	undo := func(err error) error {
+		_, _ = m.F.Remove(m.poolPath(s))
+		_, _ = m.exec(ctx, "systemctl", "reload", "php"+s.PHPVersion+"-fpm")
+		err = errors.Join(err, tx.Rollback())
+		_, e := m.exec(ctx, "systemctl", "reload", "php"+old.PHPVersion+"-fpm")
+		return errors.Join(err, e)
+	}
+	if _, err := m.F.WriteFile(m.poolPath(s), RenderPool(s), 0o644); err != nil {
+		return undo(err)
+	}
+	if _, err := m.exec(ctx, "php-fpm"+v, "-t"); err != nil {
+		return undo(err)
+	}
+	if _, err := m.exec(ctx, "systemctl", "reload", "php"+v+"-fpm"); err != nil {
+		return undo(err)
+	}
+	return m.rewrite(ctx, s)
 }
 
 // testAndReload checks nginx's config; on failure the transaction is undone.

@@ -1,0 +1,58 @@
+#!/bin/sh
+# Integration test of PHP versions and settings, in the container test/itest.sh
+# left running (set up WITHOUT --php):
+#   make build-all && test/itest.sh 13 && test/itest-settings.sh 13
+set -eu
+V=${1:-13}
+NAME=tuimgmt-itest-$V
+docker cp bin/tuimgmt-linux-amd64 "$NAME":/usr/local/bin/tuimgmt
+x() { docker exec "$NAME" "$@"; }
+t() { docker exec "$NAME" sh -c 'echo "exec docker-default" > /proc/self/attr/apparmor/exec 2>/dev/null || true; exec tuimgmt "$@"' sh "$@"; }
+fail() { echo "FAIL: $*"; exit 1; }
+get() { for i in 1 2 3 4 5; do out=$(x curl -s -H "Host: $1" http://127.0.0.1/) && [ -n "$out" ] && echo "$out" | grep -q "$2" && { echo "$out"; return 0; }; sleep 1; done; echo "$out"; return 1; }
+
+echo "=== PHP later"
+t php list | grep -q "isn't installed" || fail "PHP already installed"
+t php install
+latest=$(t php list | sed -n 's/^\([0-9.]*\) (default).*/\1/p')
+[ -n "$latest" ] || fail "no default PHP"
+x systemctl is-active "php$latest-fpm" || fail "fpm not running"
+older=$(t php list | sed -n 's/^available: //p' | tr ' ' '\n' | grep -vx "$latest" | head -1)
+echo "latest $latest, older $older"
+t php install "$older"
+t php install 5.0 2>/dev/null && fail "installed a missing version"
+
+echo "=== a site switches PHP version"
+t site add --domain php.test --type php --php "$latest" --skip-dns-check >/dev/null
+x sh -c 'echo "<?php echo \"v=\" . PHP_MAJOR_VERSION . \".\" . PHP_MINOR_VERSION;" > /home/php/htdocs/php.test/public/index.php'
+get php.test "v=$latest" || fail "site doesn't run PHP $latest"
+t php remove "$latest" 2>&1 | grep -q "used by php.test" || fail "removed a version in use"
+t site php php.test "$older"
+get php.test "v=$older" || fail "site didn't switch to $older"
+x test -f "/etc/php/$latest/fpm/pool.d/php-test.conf" && fail "old pool left"
+t site list | grep php.test
+t php remove "$latest"
+x test -d "/etc/php/$latest" && fail "/etc/php/$latest left"
+t php list | grep -q "^$older (default)" || fail "default not moved to $older"
+get php.test "v=$older" || fail "site broken after removing the other version"
+t site rm --user php.test
+
+echo "=== settings"
+t settings ports 9100 9110
+t site add --domain port.test --no-app --skip-dns-check | grep -q 9100 || fail "port range not used"
+t site rm --user port.test
+t settings ports 80 90 2>/dev/null && fail "accepted low ports"
+t settings email ops@example.ch
+t settings email nonsense 2>/dev/null && fail "accepted a bad email"
+t settings auto-updates off
+x apt-config dump APT::Periodic::Unattended-Upgrade | grep -q '"0"' || fail "auto updates still on"
+t settings auto-updates on
+x apt-config dump APT::Periodic::Unattended-Upgrade | grep -q '"1"' || fail "auto updates off"
+t settings list
+t settings list | grep -q 'ops@example.ch' || fail "email not saved"
+t setup --yes >/dev/null
+t settings list | grep -q '9100-9110' || fail "setup lost the port range"
+
+echo "=== upgrade"
+t settings upgrade | tail -3
+echo "PASS settings debian $V"
