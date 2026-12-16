@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"tuimgmt/internal/alerts"
 	"tuimgmt/internal/backup"
 	"tuimgmt/internal/bootstrap"
 	"tuimgmt/internal/sites"
@@ -29,6 +30,7 @@ type (
 		reboot   bool
 		pg       string // "": not installed; else version and databases
 		redis    string // "": not installed; else version, users, memory
+		alerts   *alerts.Config
 	}
 	settingsPendingMsg struct {
 		n   int
@@ -58,6 +60,7 @@ var (
 	kRestic     = key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "restic"))
 	kPostgres   = key.NewBinding(key.WithKeys("P"), key.WithHelp("P", "PostgreSQL"))
 	kRedis      = key.NewBinding(key.WithKeys("K"), key.WithHelp("K", "Redis"))
+	kAlerts     = key.NewBinding(key.WithKeys("w"), key.WithHelp("w", "alerts"))
 	kUpgrade    = key.NewBinding(key.WithKeys("u"), key.WithHelp("u", "upgrade now"))
 	kReboot     = key.NewBinding(key.WithKeys("R"), key.WithHelp("R", "reboot"))
 )
@@ -118,7 +121,7 @@ func (s *settingsScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kInstallPHP, kRemovePHP, kEmail, kPorts, kAuto, kBackupSch, kBackupRem, kRestic, kPostgres, kRedis, kUpgrade, kReboot, kRefresh}
+	return []key.Binding{kMove, kInstallPHP, kRemovePHP, kEmail, kPorts, kAuto, kBackupSch, kBackupRem, kRestic, kPostgres, kRedis, kAlerts, kUpgrade, kReboot, kRefresh}
 }
 
 func (s *settingsScreen) env(log func(string)) *bootstrap.Env {
@@ -159,6 +162,9 @@ func (s *settingsScreen) load() tea.Cmd {
 			if err != nil {
 				m.redis = "installed, not set up by tuimgmt (K sets it up)"
 			}
+		}
+		if c, ok := alerts.NewManager(d.Runner, d.Files).Config(); ok {
+			m.alerts = &c
 		}
 		m.auto = bootstrap.AutoUpdatesOn(ctx, d.Runner)
 		m.backups = backup.NewManager(d.Runner, d.Files, nil).Scheduled()
@@ -356,6 +362,21 @@ func (s *settingsScreen) key(msg tea.KeyMsg) tea.Cmd {
 			f.intro = "Writes tuimgmt's Redis ACL settings again (the site users stay) and restarts Redis."
 		}
 		s.form, s.formKind, s.mode = f, "redis", modeForm
+	case "w":
+		f := newForm("Alerts", "Save")
+		f.intro = fmt.Sprintf("Every 5 minutes tuimgmt checks the services, the apps, the disk (from %d%% full), the certificates (fewer than %d days left) and the daily backup, and posts to a webhook when a problem appears or is resolved. "+
+			"json suits Slack, Discord, Mattermost and Rocket.Chat; text suits ntfy (e.g. https://ntfy.sh/<your topic>). A test message is sent first; nothing is saved if it fails.", alerts.DiskPercent, alerts.CertDays)
+		hint, sel := "https://…", 0
+		if c := s.data.alerts; c != nil {
+			hint = "empty: keep the one to " + c.Host()
+			sel = slices.Index(alerts.Formats, c.Format)
+		}
+		f.text("url", "Webhook URL", "", hint)
+		f.choice("format", "Format", alerts.Formats, max(sel, 0), "")
+		if s.data.alerts != nil {
+			f.check("off", "Turn alerts off", false, "")
+		}
+		s.form, s.formKind, s.mode = f, "alerts", modeForm
 	case "u":
 		return s.start("install updates", true, func(ctx context.Context, e *bootstrap.Env, note *string) error {
 			err := bootstrap.Upgrade(ctx, e)
@@ -506,6 +527,31 @@ func (s *settingsScreen) submit() tea.Cmd {
 			}
 			return nil
 		})
+	case "alerts":
+		if f.has("off") && f.on("off") {
+			return s.start("alerts off", false, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
+				am := alerts.NewManager(e.Runner, e.Files)
+				am.Log = e.Log
+				return am.Off(ctx)
+			})
+		}
+		c := alerts.Config{URL: f.val("url"), Format: f.val("format")}
+		if c.URL == "" && s.data.alerts != nil {
+			c.URL = s.data.alerts.URL
+		}
+		if err := c.Validate(); err != nil {
+			f.err = err.Error()
+			return nil
+		}
+		return s.start("alerts to "+c.Host(), false, func(ctx context.Context, e *bootstrap.Env, note *string) error {
+			am := alerts.NewManager(e.Runner, e.Files)
+			am.Log = e.Log
+			if err := am.Send(ctx, c, "tuimgmt on "+am.Host+": alerts are on"); err != nil {
+				return fmt.Errorf("test message: %w (nothing saved)", err)
+			}
+			*note = "A test message was sent to " + c.Host() + "."
+			return am.Set(ctx, c, sys.Executable())
+		})
 	case "postgres":
 		return s.start("install PostgreSQL", true, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
 			return bootstrap.InstallPostgres(ctx, e)
@@ -644,6 +690,11 @@ func (s *settingsScreen) View(width, height int) string {
 		rd = styleOK.Render(d.redis)
 	}
 	row("Redis", rd+styleDim.Render("  K"))
+	al := styleWarn.Render("off")
+	if c := d.alerts; c != nil {
+		al = styleOK.Render(c.Host()) + styleDim.Render(" ("+c.Format+", checks every 5 min)")
+	}
+	row("Alerts", al+styleDim.Render("  w"))
 	upd := styleDim.Render("checking…")
 	if p := s.pending; p != nil {
 		switch {
