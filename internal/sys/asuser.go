@@ -71,6 +71,15 @@ type UserFileReader interface {
 }
 
 // Mode is the permission bits of a file (for undoing changes).
+// Size is the size of a file in bytes, -1 if it can't be read.
+func (f *RealFiles) Size(path string) int64 {
+	fi, err := os.Stat(f.p(path))
+	if err != nil {
+		return -1
+	}
+	return fi.Size()
+}
+
 func (f *RealFiles) Mode(path string) (os.FileMode, error) {
 	fi, err := os.Lstat(f.p(path))
 	if err != nil {

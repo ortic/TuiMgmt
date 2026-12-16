@@ -271,3 +271,43 @@ func TestListFilter(t *testing.T) {
 		t.Fatalf("esc should clear: %d", len(ss.list))
 	}
 }
+
+func TestSiteBackupsView(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"etc/nginx/sites-available", "etc/nginx/sites-enabled", "etc/supervisor/conf.d", "var/backups/tuimgmt/sites/shop.ch/20261215-033000"} {
+		os.MkdirAll(filepath.Join(root, d), 0o755)
+	}
+	os.WriteFile(filepath.Join(root, "var/backups/tuimgmt/sites/shop.ch/20261215-033000/files.tar.gz"), []byte("x"), 0o600)
+	os.WriteFile(filepath.Join(root, "var/backups/tuimgmt/sites/shop.ch/20261215-033000/db.sql.gz"), []byte("y"), 0o600)
+	st := sites.Site{Domain: "shop.ch", User: "shop", Type: sites.Static, DB: "shop_ch"}
+	conf, _ := sites.RenderVhost(st, sites.VhostEnv{})
+	os.WriteFile(filepath.Join(root, "etc/nginx/sites-available/shop.ch.conf"), conf, 0o644)
+	f := &sys.FakeRunner{}
+	f.Default(sys.Result{})
+	ss := newSitesScreen(Deps{Runner: f, Files: sys.NewRealFiles(root, ""), Paths: sys.PathsUnder(root)})
+	var s Screen = ss
+	s = runCmds(t, s, s.Init())
+	s, _ = s.Update(press("b"))
+	v := s.View(90, 20)
+	checkSize(t, fit(v, 90, 20), 90, 20)
+	if !strings.Contains(v, "Backups of shop.ch") || !strings.Contains(v, "2026-12-15 03:30:00") || !strings.Contains(v, "files + database") || !ss.InSubView() {
+		t.Fatalf("backups view:\n%s", v)
+	}
+	// restore the database: needs the domain typed
+	s, _ = s.Update(press("D"))
+	ss.form.cursor = len(ss.form.fields)
+	s, _ = s.Update(press("enter"))
+	if !strings.Contains(s.View(90, 20), "type shop.ch to confirm") {
+		t.Fatalf("no confirmation:\n%s", s.View(90, 20))
+	}
+	ss.form.get("confirm").input.SetValue("shop.ch")
+	s, cmd := s.Update(press("enter"))
+	s = runCmds(t, s, cmd)
+	if calls := strings.Join(f.Calls(), "\n"); !strings.Contains(calls, `mariadb --sandbox "$2"`) || !strings.Contains(calls, "db.sql.gz shop_ch") {
+		t.Fatalf("restore not run:\n%s", calls)
+	}
+	_, _ = s.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if ss.bk != nil {
+		t.Fatal("esc should close the backups view")
+	}
+}

@@ -1,0 +1,323 @@
+// Package backup backs up sites: the site's folder (as a tar.gz made by the
+// site user, so root never reads through a symlink the user planted) and
+// its MariaDB database, into Root/<domain>/<time>/. Old backups are pruned
+// by count; a systemd timer runs them daily.
+package backup
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"tuimgmt/internal/mariadb"
+	"tuimgmt/internal/sites"
+	"tuimgmt/internal/sys"
+)
+
+const (
+	Root        = "/var/backups/tuimgmt/sites"
+	DefaultKeep = 7
+	ServiceFile = "/etc/systemd/system/tuimgmt-backup.service"
+	TimerFile   = "/etc/systemd/system/tuimgmt-backup.timer"
+	stampFormat = "20060102-150405"
+	FilesName   = "files.tar.gz"
+	DBName      = "db.sql.gz"
+)
+
+var reStamp = regexp.MustCompile(`^\d{8}-\d{6}$`)
+
+// Backup is one backup of a site.
+type Backup struct {
+	Site  string
+	Stamp string
+	Time  time.Time
+	Dir   string
+	Files string // path of files.tar.gz, "" if missing
+	DB    string // path of db.sql.gz, "" if none
+	Size  int64  // bytes of both; -1 unknown
+}
+
+// Manager makes, lists and restores backups.
+type Manager struct {
+	R    sys.Runner
+	F    sys.Files
+	DB   *mariadb.Manager
+	Root string
+	Log  func(string)
+	Now  func() time.Time
+}
+
+// NewManager uses Root.
+func NewManager(r sys.Runner, f sys.Files, db *mariadb.Manager) *Manager {
+	return &Manager{R: r, F: f, DB: db, Root: Root, Now: time.Now}
+}
+
+func (m *Manager) log(f string, a ...any) {
+	if m.Log != nil {
+		m.Log(fmt.Sprintf(f, a...))
+	}
+}
+
+func (m *Manager) exec(ctx context.Context, name string, args ...string) error {
+	m.log("$ %s", sys.CommandLine(name, args...))
+	_, err := m.R.Exec(ctx, name, args...)
+	return err
+}
+
+func (m *Manager) size(p string) int64 {
+	if s, ok := m.F.(interface{ Size(string) int64 }); ok {
+		return s.Size(p)
+	}
+	return -1
+}
+
+// List returns the backups of a site, newest first.
+func (m *Manager) List(domain string) ([]Backup, error) {
+	if strings.ContainsAny(domain, "/\x00") || domain == "" || domain[0] == '.' {
+		return nil, errors.New("bad site name")
+	}
+	dir := path.Join(m.Root, domain)
+	names, err := m.F.ReadDir(dir)
+	if err != nil {
+		if !m.F.Exists(dir) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []Backup
+	for _, n := range names {
+		if !reStamp.MatchString(n) {
+			continue
+		}
+		t, _ := time.ParseInLocation(stampFormat, n, time.Local)
+		b := Backup{Site: domain, Stamp: n, Time: t, Dir: path.Join(dir, n), Size: 0}
+		for _, f := range []struct {
+			name string
+			dst  *string
+		}{{FilesName, &b.Files}, {DBName, &b.DB}} {
+			p := path.Join(b.Dir, f.name)
+			if m.F.Exists(p) {
+				*f.dst = p
+				if sz := m.size(p); sz >= 0 && b.Size >= 0 {
+					b.Size += sz
+				} else {
+					b.Size = -1
+				}
+			}
+		}
+		out = append(out, b)
+	}
+	slices.Reverse(out) // ReadDir is sorted; stamps sort by time
+	return out, nil
+}
+
+// Get finds one backup.
+func (m *Manager) Get(domain, stamp string) (Backup, error) {
+	bs, err := m.List(domain)
+	if err != nil {
+		return Backup{}, err
+	}
+	for _, b := range bs {
+		if b.Stamp == stamp {
+			return b, nil
+		}
+	}
+	return Backup{}, fmt.Errorf("no backup %s of %s", stamp, domain)
+}
+
+// Run backs up a site (its folder and, if it has one, its database), then
+// keeps only the newest keep backups of it.
+func (m *Manager) Run(ctx context.Context, s sites.Site, keep int) (Backup, error) {
+	if !s.Managed {
+		return Backup{}, fmt.Errorf("%s wasn't made by tuimgmt", s.Domain)
+	}
+	stamp := m.Now().Format(stampFormat)
+	// one backup per second: never write into an existing one
+	for i := 0; m.F.Exists(path.Join(m.Root, s.Domain, stamp)); i++ {
+		if i == 3 {
+			return Backup{}, fmt.Errorf("a backup %s of %s exists already", stamp, s.Domain)
+		}
+		time.Sleep(time.Second)
+		stamp = m.Now().Format(stampFormat)
+	}
+	b := Backup{Site: s.Domain, Stamp: stamp, Dir: path.Join(m.Root, s.Domain, stamp)}
+	for _, d := range []string{path.Dir(m.Root), m.Root, path.Dir(b.Dir), b.Dir} {
+		if err := m.exec(ctx, "install", "-d", "-m", "700", "-o", "root", "-g", "root", d); err != nil {
+			return b, err
+		}
+	}
+	fail := func(err error) (Backup, error) {
+		_ = m.exec(ctx, "rm", "-rf", "--", b.Dir) // no half backups
+		return b, err
+	}
+	// tar runs as the site user and writes to stdout; root's shell puts it
+	// into the root-only backup folder.
+	b.Files = path.Join(b.Dir, FilesName)
+	m.log("$ as %s: tar -czf - %s > %s", s.User, s.Dir(), b.Files)
+	if _, err := m.R.Exec(ctx, "sh", "-c", `umask 077; rc=0; runuser -u "$1" -- tar -C "$2" -czf - --one-file-system -- "$3" > "$4" || rc=$?; [ "$rc" -le 1 ]`, /* 1: a file changed while read */
+		"backup", s.User, path.Dir(s.Dir()), s.Domain, b.Files); err != nil {
+		return fail(fmt.Errorf("files: %w", err))
+	}
+	if s.DB != "" && m.DB != nil {
+		b.DB = path.Join(b.Dir, DBName)
+		m.log("$ mariadb-dump %s | gzip > %s", s.DB, b.DB)
+		if _, err := m.R.Exec(ctx, "bash", "-c", `set -o pipefail; umask 077; mariadb-dump --single-transaction --routines --triggers --events -- "$1" | gzip > "$2"`,
+			"backup", s.DB, b.DB); err != nil {
+			return fail(fmt.Errorf("database %s: %w", s.DB, err))
+		}
+	}
+	m.log("backup of %s written to %s", s.Domain, b.Dir)
+	return b, m.Prune(ctx, s.Domain, keep)
+}
+
+// Prune removes all but the newest keep backups of a site.
+func (m *Manager) Prune(ctx context.Context, domain string, keep int) error {
+	if keep < 1 {
+		keep = DefaultKeep
+	}
+	bs, err := m.List(domain)
+	if err != nil {
+		return err
+	}
+	for _, b := range bs[min(keep, len(bs)):] {
+		if err := m.exec(ctx, "rm", "-rf", "--", b.Dir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RestoreFiles unpacks a backup's folder as the site user, next to the site
+// as <domain>.restored-<stamp>; with replace, the current folder becomes
+// <domain>.before-restore-<now> and the restored one takes its place.
+// It returns the folder the files went to.
+func (m *Manager) RestoreFiles(ctx context.Context, s sites.Site, b Backup, replace bool) (string, error) {
+	if b.Files == "" {
+		return "", errors.New("this backup has no files")
+	}
+	parent := path.Dir(s.Dir())
+	dest := path.Join(parent, s.Domain+".restored-"+b.Stamp)
+	m.log("$ as %s: tar -xzf %s into %s", s.User, b.Files, dest)
+	// root opens the archive and gives it to tar on stdin; tar runs as the
+	// user, so it can only write what the user may.
+	if _, err := m.R.Exec(ctx, "sh", "-c", `runuser -u "$1" -- sh -c 'set -e; t=$(mktemp -d "$1.XXXXXX"); trap "rm -rf -- \"$t\"" EXIT; tar -xzf - -C "$t" --no-same-owner; [ ! -e "$1" ]; mv -T -- "$t/$2" "$1"' sh "$2" "$4" < "$3"`,
+		"restore", s.User, dest, b.Files, s.Domain); err != nil {
+		return "", err
+	}
+	if !replace {
+		return dest, nil
+	}
+	old := path.Join(parent, s.Domain+".before-restore-"+m.Now().Format(stampFormat))
+	m.log("$ as %s: mv %s %s; mv %s %s", s.User, s.Dir(), old, dest, s.Dir())
+	if _, err := sys.AsUser(ctx, m.R, s.User, "", `set -e; mv -T -- "$1" "$2"; mv -T -- "$3" "$1"`, s.Dir(), old, dest); err != nil {
+		return "", err
+	}
+	m.log("the previous files are in %s; delete that folder when all is well", old)
+	return s.Dir(), nil
+}
+
+// RestoreDB loads a backup's dump into the site's database (its tables are
+// replaced by those of the backup).
+func (m *Manager) RestoreDB(ctx context.Context, s sites.Site, b Backup) error {
+	if b.DB == "" || s.DB == "" {
+		return errors.New("this backup has no database")
+	}
+	return m.DB.Import(ctx, s.DB, b.DB)
+}
+
+func unit(exe string, keep int) string {
+	return `# Managed by tuimgmt
+[Unit]
+Description=tuimgmt: back up all sites
+After=mariadb.service
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=` + exe + ` backup run --all --keep ` + strconv.Itoa(keep) + `
+`
+}
+
+const timer = `# Managed by tuimgmt
+[Unit]
+Description=tuimgmt: back up all sites daily
+
+[Timer]
+OnCalendar=*-*-* 03:30
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+`
+
+// Schedule turns the daily backup on (keeping keep backups per site) or off.
+func (m *Manager) Schedule(ctx context.Context, on bool, exe string, keep int) error {
+	if !on {
+		if m.F.Exists(TimerFile) {
+			if err := m.exec(ctx, "systemctl", "disable", "--now", "--quiet", "tuimgmt-backup.timer"); err != nil {
+				return err
+			}
+		}
+		for _, f := range []string{TimerFile, ServiceFile} {
+			if _, err := m.F.Remove(f); err != nil {
+				return err
+			}
+		}
+		return m.exec(ctx, "systemctl", "daemon-reload")
+	}
+	if keep < 1 {
+		keep = DefaultKeep
+	}
+	if _, err := m.F.WriteFile(ServiceFile, []byte(unit(exe, keep)), 0o644); err != nil {
+		return err
+	}
+	if _, err := m.F.WriteFile(TimerFile, []byte(timer), 0o644); err != nil {
+		return err
+	}
+	if err := m.exec(ctx, "systemctl", "daemon-reload"); err != nil {
+		return err
+	}
+	return m.exec(ctx, "systemctl", "enable", "--now", "--quiet", "tuimgmt-backup.timer")
+}
+
+// Scheduled tells whether the daily backup is on.
+func (m *Manager) Scheduled() bool { return m.F.Exists(TimerFile) }
+
+// LastRun is how the last scheduled backup went.
+type LastRun struct {
+	When string // empty: never ran
+	OK   bool
+}
+
+// Summary is one line about it.
+func (r LastRun) Summary() string {
+	switch {
+	case r.When == "":
+		return "no scheduled backup has run yet"
+	case r.OK:
+		return "last scheduled backup " + r.When + ": ok"
+	}
+	return "last scheduled backup " + r.When + ": FAILED (journalctl -u tuimgmt-backup)"
+}
+
+// Last asks systemd about the last run of tuimgmt-backup.service.
+func (m *Manager) Last(ctx context.Context) LastRun {
+	res, err := m.R.Query(ctx, "systemctl", "show", "tuimgmt-backup.service", "--property=Result,ExecMainStatus,ExecMainExitTimestamp")
+	if err != nil {
+		return LastRun{}
+	}
+	b := sys.ParseSystemctlShow(res.Stdout)
+	if len(b) == 0 || b[0]["ExecMainExitTimestamp"] == "" || b[0]["ExecMainExitTimestamp"] == "n/a" {
+		return LastRun{}
+	}
+	p := b[0]
+	return LastRun{When: p["ExecMainExitTimestamp"], OK: p["Result"] == "success" && (p["ExecMainStatus"] == "" || p["ExecMainStatus"] == "0")}
+}

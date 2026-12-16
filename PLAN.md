@@ -264,6 +264,16 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Optional self-update (`tuimgmt update [--check] [--version v…]`: SHA256SUMS of the release, new binary must run, atomic rename; refused for the .deb binary)
 - [x] Docs: SSH setup (`ssh -t host sudo tuimgmt`, or a host entry in `~/.ssh/config` with `RequestTTY yes` and `RemoteCommand sudo tuimgmt`)
 
+## 17. Backups (after v1 plan)
+
+- [x] Back up a site: folder as tar.gz made by the site user (symlinks stay links), database with mariadb-dump; `/var/backups/tuimgmt/sites/<domain>/<time>/`, root-only; no half backups on failure; one per second at most
+- [x] Keep the newest N per site (default 7, `backup_keep` in state.json)
+- [x] Daily schedule: `tuimgmt-backup.timer` (03:30 ± 30 min, Persistent), Settings `b` / `tuimgmt backup schedule on|off`; a failed run shows on the Dashboard
+- [x] Restore files as the site user next to the site or in its place (old folder kept, app restarted); restore the database (import)
+- [x] Sites `b`: list, back up now, restore; CLI `tuimgmt backup run|list|restore|schedule`
+- [x] Tests: unit tests, `test/itest-backup.sh` (incl. a symlink to /etc/shadow in the site, folder mode after restore, keep, timer run)
+- [ ] Optional: copy backups to another host (rsync/SFTP) or S3 (restic)
+
 ---
 
 ## Milestones

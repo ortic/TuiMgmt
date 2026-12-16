@@ -46,6 +46,7 @@ type State struct {
 	SSHPorts    []int     `json:"ssh_ports"`
 	PortMin     int       `json:"port_min,omitempty"` // app ports; 0: the default
 	PortMax     int       `json:"port_max,omitempty"`
+	BackupKeep  int       `json:"backup_keep,omitempty"` // backups per site; 0: the default
 }
 
 // LoadState reads state.json.
@@ -584,7 +585,7 @@ func stepState(_ context.Context, e *Env, o Options) (bool, error) {
 		if s.Email == "" {
 			s.Email = old.Email
 		}
-		s.PortMin, s.PortMax = old.PortMin, old.PortMax
+		s.PortMin, s.PortMax, s.BackupKeep = old.PortMin, old.PortMax, old.BackupKeep
 	}
 	if s.SetupAt.IsZero() {
 		s.SetupAt = time.Now().UTC().Truncate(time.Second)
