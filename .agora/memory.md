@@ -15,4 +15,5 @@
 - Firewall/fail2ban tests: `test/itest-fw.sh V`; lockout logic is tested by passing a fake `SSH_CONNECTION` via `docker exec -e`. Screens with an inner view implement `SubViewer` (esc closes it instead of going to the menu).
 - MariaDB: SQL with passwords goes via `Runner.ExecStdin` (never argv); tests: `test/itest-db.sh V` after itest.sh. CLI subcommands with positional args + flags use `parseInterspersed` (Go's flag stops at the first positional).
 - Logs (M7): files are read directly in Go (`internal/logs`, `Logs.Root` prefix for tests), the journal via `Runner.Query`. `journalctl --grep` with no match exits 1 and prints only a cursor. Minimal Debian images lack logrotate (setup installs it). tmux: sending Escape and an arrow key back to back gets read as alt+arrow; send them separately.
-- Status: M1–M7 done (2026-12-16). Next: M8 Users.
+- Users (M8): authorized_keys is read/written via `runuser -u <user>` (symlink safety), keys parsed in Go (`internal/users`). Self-protection uses `SUDO_USER`; test it with `docker exec -e SUDO_USER=…`. Tests: `test/itest-users.sh V` after itest.sh (container sshd is used for real key logins).
+- Status: M1–M8 done (2026-12-16). Next: M9 PHP + Settings.

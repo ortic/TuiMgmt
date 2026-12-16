@@ -20,6 +20,7 @@ import (
 	"tuimgmt/internal/mariadb"
 	"tuimgmt/internal/supervisor"
 	"tuimgmt/internal/sys"
+	"tuimgmt/internal/users"
 	"tuimgmt/internal/validate"
 )
 
@@ -438,6 +439,9 @@ func (m *Manager) userUID(ctx context.Context, user string) (int, error) {
 	}
 	return strconv.Atoi(strings.TrimSpace(res.Stdout))
 }
+
+// Users is a users manager with the same runner, files and log.
+func (m *Manager) Users() *users.Manager { return &users.Manager{R: m.R, F: m.F, Log: m.Log} }
 
 // EnsureUser makes the site user (no login shell) unless it exists, and
 // lets nginx (www-data) into its group so nginx can read public/.
