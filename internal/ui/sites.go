@@ -206,6 +206,9 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 					return sm.SetLimits(ctx, site, up, mem)
 				})
 			}
+			if s.tk != nil && strings.HasPrefix(s.form.title, "Delete task ") {
+				return s.submitDeleteTask()
+			}
 			if strings.HasPrefix(s.form.title, "Task for ") {
 				return s.submitTask()
 			}

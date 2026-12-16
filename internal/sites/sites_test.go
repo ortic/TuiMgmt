@@ -212,7 +212,9 @@ func TestHTTPS(t *testing.T) {
 		t.Fatalf("still https:\n%s", conf)
 	}
 	ss, _ = m.List()
-	ss[0].Enabled = false
+	if err := m.SetEnabled(ctx, ss[0], false); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.EnableHTTPS(ctx, ss[0], HTTPSOptions{SkipDNS: true}); err == nil {
 		t.Fatal("a disabled site can't get a certificate")
 	}
@@ -293,7 +295,8 @@ func TestCustomDirectives(t *testing.T) {
 	m := NewManager(f, sys.NewRealFiles(root, ""), nil)
 	s.Managed, s.Conf = true, "/etc/nginx/sites-available/shop.ch.conf"
 	// an old vhost without the include gets it
-	m.F.WriteFile(s.Conf, []byte("# old\n"), 0o644)
+	inc := "    include /etc/nginx/tuimgmt/custom/shop.ch/*.conf;\n"
+	m.F.WriteFile(s.Conf, []byte(strings.Replace(string(conf), inc, "", 1)), 0o644)
 	if err := m.SetCustom(context.Background(), s, "add_header X-Test 1;"); err != nil {
 		t.Fatal(err)
 	}

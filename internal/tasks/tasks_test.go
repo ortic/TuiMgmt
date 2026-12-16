@@ -14,8 +14,8 @@ import (
 func TestRenderEscapes(t *testing.T) {
 	tk := Task{Site: "shop.ch", User: "shop", Name: "report", Schedule: "daily", Dir: "/home/shop/htdocs/shop.ch",
 		Command: `echo "50% of $HOME" \ done`}
-	svc := renderService(tk)
-	want := `ExecStart=/bin/sh -c "cd \"/home/shop/htdocs/shop.ch\" && if [ -f .env ]; then set -a; . ./.env; set +a; fi; echo \"50%% of $$HOME\" \\ done"`
+	svc := renderService(tk, "/usr/local/bin/tuimgmt")
+	want := `ExecStart="/usr/local/bin/tuimgmt" env-run "/home/shop/htdocs/shop.ch" "echo \"50%% of $$HOME\" \\ done"`
 	if !strings.Contains(svc, want) {
 		t.Errorf("service:\n%s\nwant line\n%s", svc, want)
 	}
@@ -52,6 +52,21 @@ func TestAddListRemove(t *testing.T) {
 	}
 	if tk := ts[0]; tk.Command != "/usr/bin/php8.6 artisan schedule:run" || tk.Schedule != "minutely" || !tk.Enabled || !tk.Failed() || tk.Dir != "/home/blog/htdocs/blog.ch" {
 		t.Errorf("%+v", tk)
+	}
+	// another PHP version: the command follows, and an off task stays off
+	if us, _ := m.PHPUsers(context.Background(), "8.6"); len(us) != 1 {
+		t.Errorf("php users %v", us)
+	}
+	if err := m.ChangePHP(context.Background(), "blog.ch", "8.6", "8.7"); err != nil {
+		t.Fatal(err)
+	}
+	if ts, _ := m.List(context.Background(), "blog.ch"); ts[0].Command != "/usr/bin/php8.7 artisan schedule:run" {
+		t.Errorf("%+v", ts)
+	}
+	r.On("systemctl is-enabled tuimgmt-task-blog.ch--scheduler.timer", sys.Result{Stdout: "disabled\n", ExitCode: 1})
+	n := len(r.Calls())
+	if err := m.Add(context.Background(), s, Laravel(s)); err != nil || strings.Contains(strings.Join(r.Calls()[n:], "\n"), "enable --now") {
+		t.Errorf("an off task was turned on: %v %v", err, r.Calls()[n:])
 	}
 	if ts, _ := m.List(context.Background(), "other.ch"); len(ts) != 0 {
 		t.Error("other site's tasks")

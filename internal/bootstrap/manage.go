@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
+	"tuimgmt/internal/supervisor"
 	"tuimgmt/internal/sys"
+	"tuimgmt/internal/tasks"
 )
 
 // What can be changed after the setup (Settings): PHP versions, the email
@@ -130,6 +133,22 @@ func InstallPHP(ctx context.Context, e *Env, version string) (string, error) {
 func RemovePHP(ctx context.Context, e *Env, version string, remaining []string) error {
 	if err := ValidPHPVersion(version); err != nil {
 		return err
+	}
+	users, err := tasks.NewManager(e.Runner, e.Files).PHPUsers(ctx, version)
+	if err != nil {
+		return err
+	}
+	if len(users) > 0 {
+		return fmt.Errorf("PHP %s is used by the scheduled task %s: change it first (tuimgmt task add)", version, strings.Join(users, ", "))
+	}
+	ps, err := supervisor.NewManager(e.Runner, e.Files, e.DryRun).List()
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, p := range ps {
+		if strings.HasPrefix(p.Command, "/usr/bin/php"+version+" ") {
+			return fmt.Errorf("PHP %s is used by the program %s: change it first (tuimgmt app edit)", version, p.Name)
+		}
 	}
 	res, _ := e.Runner.Query(ctx, "dpkg-query", "-W", "-f=${Package} ${db:Status-Status}\n", "php"+version+"-*")
 	var pkgs []string

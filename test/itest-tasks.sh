@@ -27,6 +27,36 @@ x grep -qx "hi from tk in $S 100%" "$S/out.txt" || fail "output: $(x cat $S/out.
 x sh -c "[ \$(stat -c %U $S/out.txt) = tk ]" || fail "owner"
 t task list tk.test | grep -q 'hello .*minutely .*on .*success' || fail "list after a run"
 
+echo "=== .env values are the same as for the app"
+x runuser -u tk -- sh -c "cp $S/.env $S/.env.keep; printf '%s\\n' 'V_NAME=My Shop' 'V_URL=https://h/x?a=1&b=2' 'V_PW=pa\$\$w' \"V_MSG=it's\" >> $S/.env"
+t task add tk.test env --schedule hourly --command 'env | grep ^V_ | sort > env2.txt' >/dev/null
+t task run tk.test env >/dev/null
+sleep 2
+[ "$(x cat $S/env2.txt)" = "V_MSG=it's
+V_NAME=My Shop
+V_PW=pa\$\$w
+V_URL=https://h/x?a=1&b=2" ] || fail "env: $(x cat $S/env2.txt)"
+x runuser -u tk -- mv $S/.env.keep $S/.env
+t task disable tk.test env >/dev/null
+t task add tk.test env --schedule daily --command true >/dev/null
+t task list tk.test | grep -q 'env .*daily .*off' || fail "changing an off task turned it on"
+
+echo "=== the Laravel scheduler follows the site's PHP"
+V1=$(x ls /etc/php | sort -V | tail -1)
+t site rm --files --user tkp.test >/dev/null 2>&1 || true
+t site add --domain tkp.test --type php --php "$V1" >/dev/null
+t task add tkp.test scheduler --laravel >/dev/null
+t app queue tkp.test >/dev/null
+t php install 8.4 >/dev/null 2>&1
+t site php tkp.test 8.4 >/dev/null
+t task list tkp.test | grep -q '/usr/bin/php8.4 artisan' || fail "still the old PHP"
+x grep -q '^command=/usr/bin/php8.4 artisan queue' /etc/supervisor/conf.d/tkp-test-queue.conf || fail "queue worker with the old PHP"
+t site php tkp.test "$V1" >/dev/null
+t task add tkp.test own --schedule daily --command 'php8.4 -v' >/dev/null
+t php remove 8.4 >/dev/null 2>&1 && fail "removed a PHP that a task uses"
+t site rm --files --user tkp.test >/dev/null
+t php remove 8.4 >/dev/null 2>&1 || fail "php remove"
+
 echo "=== the timer fires by itself"
 n=$(x sh -c "wc -l < $S/out.txt")
 for _ in $(seq 1 35); do sleep 2; [ "$(x sh -c "wc -l < $S/out.txt")" -gt "$n" ] && break; done

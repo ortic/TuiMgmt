@@ -61,7 +61,13 @@ func TestAuth(t *testing.T) {
 	if err := m.RemoveAuthUser(ctx, s, "anna"); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.RemoveAuthUser(ctx, s, "ben"); err != nil {
+	if err := m.RemoveAuthUser(ctx, s, "ben"); err == nil {
+		t.Fatal("removing the last user would open the site")
+	}
+	if s, _ = m.Get("shop.ch"); !s.Auth {
+		t.Fatal("protection off")
+	}
+	if err := m.AuthOff(ctx, s); err != nil {
 		t.Fatal(err)
 	}
 	s, _ = m.Get("shop.ch")

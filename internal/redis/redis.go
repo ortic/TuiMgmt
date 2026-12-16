@@ -52,8 +52,10 @@ func (u User) Prefix() string { return u.Name + ":" }
 
 // hidden are commands that list the names of all keys or channels, also
 // other sites' (ACL key patterns don't filter them); -@dangerous covers
-// KEYS, FLUSHDB, CONFIG, MONITOR, CLIENT, INFO and the like.
-const hidden = "-scan -randomkey -dbsize -pubsub|channels -pubsub|numsub -pubsub|shardchannels -pubsub|shardnumsub"
+// KEYS, FLUSHDB, CONFIG, MONITOR, CLIENT, INFO and the like. Functions and
+// cached scripts have no owner in Redis: a site could replace another's
+// function, which then runs with the rights of whoever calls it.
+const hidden = "-function -script|flush -script|kill -scan -randomkey -dbsize -pubsub|channels -pubsub|numsub -pubsub|shardchannels -pubsub|shardnumsub"
 
 func (u User) line() string {
 	p := u.Prefix()

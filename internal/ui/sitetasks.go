@@ -29,7 +29,8 @@ type siteTasks struct {
 	list           []tasks.Task
 	err            error
 	cursor, offset int
-	log            string // output of the selected task, when shown
+	log            string     // output of the selected task, when shown
+	deleting       tasks.Task // asked about in the form
 }
 
 func (s *sitesScreen) taskManager(log func(string)) *tasks.Manager {
@@ -60,6 +61,15 @@ func (s *sitesScreen) openTaskForm(site sites.Site, t tasks.Task) {
 	f.text("schedule", "Schedule", t.Schedule, strings.Join(tasks.Presets, " · ")).show = own
 	f.text("command", "Command", t.Command, "e.g. ./app/shop cleanup --days 30").show = own
 	s.form, s.target, s.mode = f, site, modeForm
+}
+
+func (s *sitesScreen) submitDeleteTask() tea.Cmd {
+	t := s.tk.deleting
+	return s.start("delete task "+t.Name, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
+		m := tasks.NewManager(sm.R, sm.F)
+		m.Log = sm.Log
+		return m.Remove(ctx, t)
+	})
 }
 
 func (s *sitesScreen) submitTask() tea.Cmd {
@@ -124,7 +134,9 @@ func (s *sitesScreen) tasksKey(k string) tea.Cmd {
 		}
 	case "d":
 		if has {
-			return run("delete task "+cur.Name, func(ctx context.Context, m *tasks.Manager) error { return m.Remove(ctx, cur) })
+			f := newForm("Delete task "+cur.Name, "Delete")
+			f.intro = "Of " + tk.site.Domain + ", " + cur.Schedule + ": " + cur.Command + "\nA run going on is stopped."
+			s.form, s.target, s.mode, tk.deleting = f, tk.site, modeForm, cur
 		}
 	case "l":
 		if has {

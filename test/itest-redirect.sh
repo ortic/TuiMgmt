@@ -42,6 +42,17 @@ t site edit old.test --port 9000 2>/dev/null && fail "accepted a port for a redi
 t site edit old.test --target 'javascript:alert(1)' 2>/dev/null && fail "accepted a javascript: target"
 want old.test /a '301 https://other.example.com/blog/a' || fail "target changed by a refused edit"
 
+echo "=== password and allowed addresses"
+t site edit old.test --allow 203.0.113.7 >/dev/null
+want old.test /a '403 ' || fail "address that isn't allowed"
+echo pw | t site auth old.test add anna --password - >/dev/null
+want old.test /a '401 ' || fail "no password asked"
+r=$(x curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -u anna:pw -H 'Host: old.test' 'http://127.0.0.1/a%20b?c=1')
+[ "$r" = '301 https://other.example.com/blog/a%20b?c=1' ] || fail "with the password: $r"
+t site auth old.test off >/dev/null
+t site edit old.test --allow none >/dev/null
+want old.test /a '301 https://other.example.com/blog/a' || fail "open again"
+
 echo "=== off and on, delete"
 t site disable old.test >/dev/null
 for i in 1 2 3 4 5; do r=$(loc old.test /); case "$r" in 301*) sleep 1;; *) break;; esac; done
