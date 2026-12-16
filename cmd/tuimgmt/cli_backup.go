@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -42,7 +43,10 @@ func runBackup(args []string) error {
   restore <domain> <time> [--files] [--db] [--replace]
       --files: unpack next to the site (<domain>.restored-<time>); --replace swaps it in
       --db: load the dump into the site's database (its tables are replaced)
-  schedule on|off [--keep N]      daily at about 03:30, keeps N per site (default %d)`, backup.DefaultKeep)
+  schedule on|off [--keep N]      daily at about 03:30, keeps N per site (default %d)
+  remote set user@host:/path [--port 22] | remote off | remote key | remote sync
+      copies the backups there with rsync over SSH after every "run --all";
+      "key" prints the public key to put into the target's authorized_keys`, backup.DefaultKeep)
 	if len(args) == 0 {
 		return usage
 	}
@@ -53,6 +57,7 @@ func runBackup(args []string) error {
 	keep := fs.Int("keep", 0, "backups kept per site")
 	files := fs.Bool("files", false, "restore: the files")
 	db := fs.Bool("db", false, "restore: the database")
+	port := fs.Int("port", 0, "remote set: SSH port of the target (default 22)")
 	replace := fs.Bool("replace", false, "restore --files: put the restored files in place of the current ones")
 	pos := parseInterspersed(fs, args[1:])
 	sm, _, _ := managers(false)
@@ -102,7 +107,20 @@ func runBackup(args []string) error {
 			}
 			fmt.Printf("%s: %s (%s)\n", s.Domain, b.Dir, humanSize(sizeOf(bm, s.Domain, b.Stamp)))
 		}
+		if *all {
+			if r, ok := remoteOf(sm.F); ok {
+				err := bm.Sync(ctx, r)
+				audit(false, "backup sync to "+r.String(), err)
+				if err != nil {
+					errs = append(errs, fmt.Errorf("copy to %s: %w", r, err))
+				} else {
+					fmt.Println("copied to", r)
+				}
+			}
+		}
 		return errors.Join(errs...)
+	case "remote":
+		return runBackupRemote(ctx, bm, sm.F, pos, *port)
 	case "list":
 		var domains []string
 		if len(pos) == 1 {
@@ -135,6 +153,9 @@ func runBackup(args []string) error {
 			}
 		}
 		_ = w.Flush()
+		if r, ok := remoteOf(sm.F); ok {
+			fmt.Println("copied to:", r)
+		}
 		fmt.Println("daily schedule:", map[bool]string{true: "on", false: "off"}[bm.Scheduled()], "·", bm.Last(ctx).Summary())
 		return nil
 	case "restore":
@@ -198,4 +219,69 @@ func sizeOf(bm *backup.Manager, domain, stamp string) int64 {
 		return -1
 	}
 	return b.Size
+}
+
+// remoteOf is the copy target from state.json.
+func remoteOf(f sys.Files) (backup.Remote, bool) {
+	st, err := bootstrap.LoadState(f, sys.DefaultPaths().StateFile)
+	if err != nil || st.BackupRemote == "" {
+		return backup.Remote{}, false
+	}
+	r, err := backup.ParseRemote(st.BackupRemote, st.BackupPort)
+	return r, err == nil
+}
+
+func runBackupRemote(ctx context.Context, bm *backup.Manager, f sys.Files, pos []string, port int) error {
+	usage := errors.New("usage: tuimgmt backup remote set user@host:/path [--port N] | off | key | sync")
+	if len(pos) == 0 {
+		return usage
+	}
+	save := func(target string, port int) error {
+		return bootstrap.UpdateState(f, sys.DefaultPaths().StateFile, func(st *bootstrap.State) error {
+			st.BackupRemote, st.BackupPort = target, port
+			return nil
+		})
+	}
+	switch pos[0] {
+	case "key":
+		k, err := bm.EnsureKey(ctx)
+		if err == nil {
+			fmt.Println(k)
+		}
+		return err
+	case "set":
+		if len(pos) != 2 {
+			return usage
+		}
+		r, err := backup.ParseRemote(pos[1], port)
+		if err != nil {
+			return err
+		}
+		if err := bm.TestRemote(ctx, r); err != nil {
+			k, _ := bm.EnsureKey(ctx)
+			return fmt.Errorf("%w\nput this key into ~%s/.ssh/authorized_keys on %s, then try again:\n%s", err, r.User, r.Host, k)
+		}
+		err = save(r.String(), r.Port)
+		audit(false, "backup remote set "+r.String(), err)
+		if err == nil {
+			fmt.Println("backups are copied to", r, "after every scheduled run; now: tuimgmt backup remote sync")
+		}
+		return err
+	case "off":
+		err := save("", 0)
+		audit(false, "backup remote off", err)
+		return err
+	case "sync":
+		r, ok := remoteOf(f)
+		if !ok {
+			return errors.New("no target: tuimgmt backup remote set user@host:/path")
+		}
+		err := bm.Sync(ctx, r)
+		audit(false, "backup sync to "+r.String(), err)
+		if err == nil {
+			fmt.Println("copied to", r)
+		}
+		return err
+	}
+	return usage
 }

@@ -272,7 +272,8 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Restore files as the site user next to the site or in its place (old folder kept, app restarted); restore the database (import)
 - [x] Sites `b`: list, back up now, restore; CLI `tuimgmt backup run|list|restore|schedule`
 - [x] Tests: unit tests, `test/itest-backup.sh` (incl. a symlink to /etc/shadow in the site, folder mode after restore, keep, timer run)
-- [ ] Optional: copy backups to another host (rsync/SFTP) or S3 (restic)
+- [x] Copy backups to another host: rsync over SSH with a key of its own, mirror after each daily run (`o` in Settings, `tuimgmt backup remote set|key|sync|off`); target validated against option injection; tested with sshd in the container
+- [ ] Optional: S3 / restic (encrypted, deduplicated) targets
 
 ---
 

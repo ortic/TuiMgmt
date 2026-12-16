@@ -36,17 +36,19 @@ func DefaultOptions() Options { return Options{Firewall: true, AutoUpdates: true
 
 // State is written to /etc/tuimgmt/state.json when the bootstrap completes.
 type State struct {
-	SetupAt     time.Time `json:"setup_at"`
-	ToolVersion string    `json:"tool_version"`
-	OS          string    `json:"os"`
-	PHPVersion  string    `json:"php_version,omitempty"`
-	Firewall    bool      `json:"firewall"`
-	AutoUpdates bool      `json:"auto_updates"`
-	Email       string    `json:"email,omitempty"`
-	SSHPorts    []int     `json:"ssh_ports"`
-	PortMin     int       `json:"port_min,omitempty"` // app ports; 0: the default
-	PortMax     int       `json:"port_max,omitempty"`
-	BackupKeep  int       `json:"backup_keep,omitempty"` // backups per site; 0: the default
+	SetupAt      time.Time `json:"setup_at"`
+	ToolVersion  string    `json:"tool_version"`
+	OS           string    `json:"os"`
+	PHPVersion   string    `json:"php_version,omitempty"`
+	Firewall     bool      `json:"firewall"`
+	AutoUpdates  bool      `json:"auto_updates"`
+	Email        string    `json:"email,omitempty"`
+	SSHPorts     []int     `json:"ssh_ports"`
+	PortMin      int       `json:"port_min,omitempty"` // app ports; 0: the default
+	PortMax      int       `json:"port_max,omitempty"`
+	BackupKeep   int       `json:"backup_keep,omitempty"`   // backups per site; 0: the default
+	BackupRemote string    `json:"backup_remote,omitempty"` // user@host:/path the backups are copied to
+	BackupPort   int       `json:"backup_port,omitempty"`   // its SSH port; 0: 22
 }
 
 // LoadState reads state.json.
@@ -235,7 +237,7 @@ func BasePackages(o Options) []string {
 	p := []string{
 		"nginx", "supervisor", "mariadb-server", "mariadb-client",
 		"certbot", "python3-certbot-nginx", "ufw", "fail2ban", "python3-systemd",
-		"curl", "ca-certificates", "rsync", "nano", "logrotate", "sudo",
+		"curl", "ca-certificates", "rsync", "openssh-client", "nano", "logrotate", "sudo",
 	}
 	if o.AutoUpdates {
 		p = append(p, "unattended-upgrades")
@@ -586,6 +588,7 @@ func stepState(_ context.Context, e *Env, o Options) (bool, error) {
 			s.Email = old.Email
 		}
 		s.PortMin, s.PortMax, s.BackupKeep = old.PortMin, old.PortMax, old.BackupKeep
+		s.BackupRemote, s.BackupPort = old.BackupRemote, old.BackupPort
 	}
 	if s.SetupAt.IsZero() {
 		s.SetupAt = time.Now().UTC().Truncate(time.Second)

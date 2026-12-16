@@ -51,6 +51,7 @@ var (
 	kPorts      = key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "app ports"))
 	kAuto       = key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "auto updates"))
 	kBackupSch  = key.NewBinding(key.WithKeys("b"), key.WithHelp("b", "daily backups"))
+	kBackupRem  = key.NewBinding(key.WithKeys("o"), key.WithHelp("o", "copy backups to"))
 	kUpgrade    = key.NewBinding(key.WithKeys("u"), key.WithHelp("u", "upgrade now"))
 	kReboot     = key.NewBinding(key.WithKeys("R"), key.WithHelp("R", "reboot"))
 )
@@ -111,7 +112,7 @@ func (s *settingsScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kInstallPHP, kRemovePHP, kEmail, kPorts, kAuto, kBackupSch, kUpgrade, kReboot, kRefresh}
+	return []key.Binding{kMove, kInstallPHP, kRemovePHP, kEmail, kPorts, kAuto, kBackupSch, kBackupRem, kUpgrade, kReboot, kRefresh}
 }
 
 func (s *settingsScreen) env(log func(string)) *bootstrap.Env {
@@ -282,6 +283,28 @@ func (s *settingsScreen) key(msg tea.KeyMsg) tea.Cmd {
 		f.choice("on", "Daily backups", []string{"on", "off"}, map[bool]int{true: 0, false: 1}[s.data.backups], "")
 		f.text("keep", "Keep", strconv.Itoa(keep), "backups per site (1–365)")
 		s.form, s.formKind, s.mode = f, "backups", modeForm
+	case "o":
+		sm, _ := s.deps.managers(nil)
+		m := backup.NewManager(s.deps.Runner, s.deps.Files, sm.DB)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		pub, err := m.EnsureKey(ctx)
+		cancel()
+		if err != nil {
+			s.msg, s.msgErr, s.logs = "SSH key: "+err.Error(), true, nil
+			return nil
+		}
+		f := newForm("Copy backups to another host", "Save")
+		f.intro = "After each daily run the backups are copied there with rsync over SSH (a mirror of " + backup.Root +
+			"). The target needs SSH and rsync. Put this key into ~<user>/.ssh/authorized_keys there first:\n\n" + pub +
+			"\n\n(On one line, to copy it: sudo tuimgmt backup remote key.) Empty target: no copies."
+		port := ""
+		if s.data.state.BackupPort != 0 {
+			port = strconv.Itoa(s.data.state.BackupPort)
+		}
+		f.text("target", "Target", s.data.state.BackupRemote, "user@host:/absolute/path")
+		f.text("port", "SSH port", port, "empty: 22")
+		f.check("now", "Copy now", true, "after the test login")
+		s.form, s.formKind, s.mode = f, "remote", modeForm
 	case "u":
 		return s.start("install updates", true, func(ctx context.Context, e *bootstrap.Env, note *string) error {
 			err := bootstrap.Upgrade(ctx, e)
@@ -352,6 +375,43 @@ func (s *settingsScreen) submit() tea.Cmd {
 		}
 		return s.start(fmt.Sprintf("app ports %d–%d", lo, hi), false, func(_ context.Context, e *bootstrap.Env, _ *string) error {
 			return bootstrap.SetPorts(e, lo, hi)
+		})
+	case "remote":
+		target := f.val("target")
+		port, err := atoiOrZero(f.val("port"))
+		var r backup.Remote
+		if err == nil && target != "" {
+			r, err = backup.ParseRemote(target, port)
+		}
+		if err != nil {
+			f.err = err.Error()
+			return nil
+		}
+		now := f.on("now")
+		title := "copy backups to " + target
+		if target == "" {
+			title = "stop copying backups"
+		}
+		return s.start(title, true, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
+			sm, _ := s.deps.managers(nil)
+			m := backup.NewManager(e.Runner, e.Files, sm.DB)
+			m.Log = e.Log
+			if target != "" {
+				if err := m.TestRemote(ctx, r); err != nil {
+					return err
+				}
+				target = r.String()
+			}
+			if err := bootstrap.UpdateState(e.Files, e.Paths.StateFile, func(st *bootstrap.State) error {
+				st.BackupRemote, st.BackupPort = target, r.Port
+				return nil
+			}); err != nil {
+				return err
+			}
+			if target != "" && now {
+				return m.Sync(ctx, r)
+			}
+			return nil
 		})
 	case "backups":
 		keep, err := strconv.Atoi(f.val("keep"))
@@ -459,6 +519,15 @@ func (s *settingsScreen) View(width, height int) string {
 		bk = styleOK.Render("on") + styleDim.Render(fmt.Sprintf(" (all sites at about 03:30, keeps %d each)", keep))
 	}
 	row("Daily backups", bk+styleDim.Render("  b"))
+	rem := styleWarn.Render("only on this server")
+	if d.state.BackupRemote != "" {
+		rem = styleOK.Render(d.state.BackupRemote)
+		if d.state.BackupPort != 0 {
+			rem += styleDim.Render(fmt.Sprintf(" port %d", d.state.BackupPort))
+		}
+		rem += styleDim.Render(" (after each daily run)")
+	}
+	row("Copy backups to", rem+styleDim.Render("  o"))
 	upd := styleDim.Render("checking…")
 	if p := s.pending; p != nil {
 		switch {

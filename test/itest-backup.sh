@@ -51,6 +51,29 @@ t backup list | grep -q 'last scheduled backup .*: ok' || fail "last run not ok"
 t backup schedule off
 x test -e /etc/systemd/system/tuimgmt-backup.timer && fail "timer left"
 
+echo "=== copy to another host (here: user bkp on this container over SSH)"
+t user rm bkp >/dev/null 2>&1 || true
+t user add bkp --no-password >/dev/null
+t backup remote set bkp@127.0.0.1:/home/bkp/copies 2>&1 | grep -q 'authorized_keys' || fail "set without the key should explain"
+t user key-add bkp "$(t backup remote key)" >/dev/null
+t backup remote set bkp@127.0.0.1:/home/bkp/copies
+t backup remote sync
+n=$(ls_remote() { x sh -c 'ls /home/bkp/copies/bak.test | wc -l'; }; ls_remote)
+[ "$n" = "$(t backup list bak.test | grep -c '^bak.test ')" ] || fail "copy has $n backups"
+x sh -c '[ $(stat -c %U /home/bkp/copies/bak.test) = bkp ]' || fail "copy owner"
+t backup run bak.test --keep 1 >/dev/null
+t backup remote sync >/dev/null
+[ "$(x sh -c 'ls /home/bkp/copies/bak.test | wc -l')" = 1 ] || fail "pruned backups not removed from the copy"
+t backup remote set 'bkp@-oProxyCommand=touch$IFS/tmp/pwn:/x' 2>/dev/null && fail "option injection accepted"
+x test -e /tmp/pwn && fail "ProxyCommand ran"
+t backup schedule on --keep 2 >/dev/null
+x systemctl start tuimgmt-backup.service || fail "scheduled run with copy failed"
+x journalctl -u tuimgmt-backup --no-pager | grep -q 'copied to bkp@127.0.0.1' || fail "scheduled run didn't copy"
+t backup schedule off >/dev/null
+t backup remote off
+t backup list | grep -q 'copied to' && fail "remote still set"
+t user rm bkp >/dev/null
+
 t site rm --files --user --db bak.test >/dev/null
 x sh -c 'rm -rf /home/bak' 2>/dev/null || true
 x test -d /var/backups/tuimgmt/sites/bak.test || fail "backups must outlive the site"
