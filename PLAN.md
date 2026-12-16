@@ -123,7 +123,7 @@ Folder layout per site:
 - [x] Other templates: static, PHP; separate access/error logs per site
 - [x] HTTP→HTTPS redirect
 - [x] Change a site (`c`, `tuimgmt site edit`): other names (HTTPS: certificate extended), redirect, app port (app restarted), static path. Domain, user and type stay — `test/itest-edit.sh 12|13`
-- [ ] Edit the raw nginx config in `$EDITOR` (would make the site "unmanaged")
+- [x] Own nginx directives per site instead of editing the raw config (`x`, `tuimgmt site nginx`): `/etc/nginx/tuimgmt/custom/<domain>/site.conf`, included in the serving server block, checked with nginx -t and rolled back; the site stays managed
 - [x] Enable / disable (symlink in `sites-enabled`)
 - [x] Delete site (nginx config, Supervisor program, pool); asks separately whether to delete the files and the user (refused while the user has other sites); the domain must be typed to confirm
 - [x] Delete: also the certificate

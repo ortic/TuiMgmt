@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path"
 	"regexp"
 	"slices"
@@ -215,6 +216,9 @@ server {
     }
 {{- end}}
 
+    # Your own directives for this site: tuimgmt site nginx {{.S.Domain}}
+    include /etc/nginx/tuimgmt/custom/{{.S.Domain}}/*.conf;
+
     location ~ /\.(?!well-known) {
         deny all;
     }
@@ -262,6 +266,60 @@ server {
 {{- end}}
 }
 `))
+
+// CustomDir holds a site's own nginx directives, included in its server block.
+func (s Site) CustomDir() string  { return "/etc/nginx/tuimgmt/custom/" + s.Domain }
+func (s Site) CustomFile() string { return s.CustomDir() + "/site.conf" }
+
+// Custom returns the site's own nginx directives ("" when there are none).
+func (m *Manager) Custom(s Site) (string, error) {
+	b, err := m.F.ReadFile(s.CustomFile())
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	return string(b), err
+}
+
+// SetCustom replaces the site's own nginx directives (empty: removes them).
+// They go into the server block that serves the site; nginx -t must pass,
+// otherwise the previous ones come back.
+func (m *Manager) SetCustom(ctx context.Context, s Site, content string) error {
+	if !s.Managed || s.Conf == "" {
+		return errors.New("only sites made by tuimgmt have their own directives")
+	}
+	if strings.ContainsRune(content, 0) {
+		return errors.New("NUL in the configuration")
+	}
+	tx := sys.NewTxn(m.F)
+	var err error
+	if strings.TrimSpace(content) == "" {
+		_, err = tx.Remove(s.CustomFile())
+	} else {
+		if !strings.HasSuffix(content, "\n") {
+			content += "\n"
+		}
+		_, err = tx.WriteFile(s.CustomFile(), []byte(content), 0o644)
+	}
+	if err != nil {
+		return errors.Join(err, tx.Rollback())
+	}
+	// vhosts written before the include existed get it now
+	if cur, _ := m.F.ReadFile(s.Conf); !strings.Contains(string(cur), s.CustomDir()) {
+		conf, err := RenderVhost(s, m.vhostEnv(ctx))
+		if err != nil {
+			return errors.Join(err, tx.Rollback())
+		}
+		if _, err := tx.WriteFile(s.Conf, conf, 0o644); err != nil {
+			return errors.Join(err, tx.Rollback())
+		}
+	}
+	if !tx.Changed() {
+		m.log("nothing changed")
+		return nil
+	}
+	m.log("wrote %s", s.CustomFile())
+	return m.testAndReload(ctx, tx)
+}
 
 // VhostEnv is what the vhost depends on besides the site.
 type VhostEnv struct {
@@ -1039,6 +1097,9 @@ func (m *Manager) Delete(ctx context.Context, s Site, o DeleteOptions) error {
 		}
 	}
 	tx := sys.NewTxn(m.F)
+	if _, err := tx.Remove(s.CustomFile()); err != nil {
+		return err
+	}
 	if _, err := tx.Remove(m.enabled(siteFile(s))); err != nil {
 		return err
 	}

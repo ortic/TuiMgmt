@@ -112,6 +112,8 @@ tuimgmt site edit shop.example.ch --redirect-to none
 
 With HTTPS, new names are added to the certificate. The domain, user and type of a site can't change.
 
+**Your own nginx directives**: `x` in Sites opens `/etc/nginx/tuimgmt/custom/<domain>/site.conf` in your editor. Its directives go into the server block that serves the site: extra `location`s, headers, IP restrictions, redirects. tuimgmt keeps managing the rest of the vhost. After you save, `nginx -t` checks the file; if the check fails, the previous version stays. Without the TUI: `tuimgmt site nginx <domain>` shows the file, `--set file|-` replaces it, and an empty file removes it.
+
 **Node.js apps**: choose "Node.js" as the app of a proxy site, or run `tuimgmt site add --domain api.example.com --node [--binary main.js]`. Debian's `nodejs` gets installed if it's missing. Supervisor runs `/usr/bin/node app/server.js`; copy the files into `app/`, then start the app (`s` in Apps, or `tuimgmt app start <program>`). It turns on autostart once the script is there.
 
 **Laravel queue workers**: in Apps, `n` → kind "Laravel queue worker", or `tuimgmt app queue blog.example.com [--procs 2] [--queue high,default]`. This runs `php artisan queue:work` in the PHP site's folder, as the site's user, and gives running jobs up to an hour to finish on stop. Deleting the site removes its worker.
