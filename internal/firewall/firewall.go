@@ -178,6 +178,12 @@ func CheckSSH(rules []Rule, ports []int, client net.IP) error {
 	return fmt.Errorf("no rule would allow SSH (port %s) from %s any more: you would lock yourself out", strings.Join(missing, ", "), who)
 }
 
+func anyAllow(rules []Rule, port int) bool {
+	return slices.ContainsFunc(rules, func(r Rule) bool {
+		return (r.Action == "ALLOW" || r.Action == "LIMIT") && r.Dir != "OUT" && PortCovers(r.To, port)
+	})
+}
+
 // Spec is a rule to add.
 type Spec struct {
 	Action  string // allow, deny, reject, limit
@@ -320,6 +326,14 @@ func (m *Manager) Delete(ctx context.Context, r Rule) error {
 		if CheckSSH(st.Rules, m.SSHPorts, m.Client) == nil {
 			if err := CheckSSH(rest, m.SSHPorts, m.Client); err != nil {
 				return err
+			}
+		} else if m.Client == nil {
+			// SSH is only allowed from some addresses and we don't know
+			// ours: keep the last rule that lets SSH in at all.
+			for _, p := range m.SSHPorts {
+				if anyAllow(st.Rules, p) && !anyAllow(rest, p) {
+					return fmt.Errorf("this is the last rule that lets SSH (port %d) in, and your address is unknown; refused", p)
+				}
 			}
 		}
 	}

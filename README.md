@@ -6,7 +6,7 @@ A terminal UI for managing a Debian 12/13 web server over SSH: nginx as a revers
 ssh -t server sudo tuimgmt
 ```
 
-Status: **milestone M9** (setup, dashboard, sites, apps, certificates, firewall, fail2ban, MariaDB, logs, users, PHP, settings). The plan with all milestones is in [PLAN.md](PLAN.md).
+Status: **all milestones M1–M10 done** (setup, dashboard, sites, apps, certificates, firewall, fail2ban, MariaDB, logs, users, PHP, settings, release). The plan, with what is still open, is in [PLAN.md](PLAN.md).
 
 ## Build
 
@@ -22,9 +22,27 @@ make run         # development: --dev (no root/OS checks, dry run)
 
 ## Install on the server
 
+From a release (checks the SHA-256 sum; amd64 or arm64):
+
+```
+curl -fsSL https://github.com/ortic/TuiMgmt/releases/latest/download/install.sh | sudo sh
+curl -fsSL https://github.com/ortic/TuiMgmt/releases/latest/download/install.sh | sudo sh -s -- v1.0.0
+```
+
+The release files are public only if the repository is; for a private one, download them with `gh release download` and run `TUIMGMT_BASE=file:///path/to/files sh install.sh`.
+
+Or a build of your own:
+
 ```
 scp bin/tuimgmt-linux-amd64 server:/tmp/tuimgmt
 ssh server sudo install -m 755 /tmp/tuimgmt /usr/local/bin/tuimgmt
+```
+
+### Starting it over SSH
+
+The TUI needs a terminal, so pass `-t`:
+
+```
 ssh -t server sudo tuimgmt
 ```
 
@@ -33,9 +51,16 @@ Or put this in `~/.ssh/config` and just run `ssh myserver-admin`:
 ```
 Host myserver-admin
     HostName myserver.example.com
+    User anna
     RequestTTY yes
     RemoteCommand sudo tuimgmt
 ```
+
+Log in as your own user with sudo, not as root: tuimgmt knows you from `SUDO_USER` and won't let you lock yourself out (your SSH port in the firewall, your account, sudo and last SSH key). Only one session runs at a time. Every change is written to `/var/log/tuimgmt.log` with who made it and from which address.
+
+## Releases
+
+`VERSION=v1.0.0 make release` puts the binaries, `install.sh` and `SHA256SUMS` in `dist/`. Pushing a tag `v*` to GitHub makes the release workflow (`.github/workflows/release.yml`) build them and publish a GitHub release. `make check` runs staticcheck and govulncheck on top of `make lint`.
 
 ## First start
 
@@ -147,6 +172,8 @@ They run in Debian containers with systemd (needs Docker):
 docker build --build-arg DEBIAN=13 -t tuimgmt-debian13 test/
 docker build --build-arg DEBIAN=12 -t tuimgmt-debian12 test/
 make build-all && test/itest.sh 13 --php && test/itest-sites.sh 13 && test/itest-certs.sh 13 && test/itest-fw.sh 13 && test/itest-db.sh 13 && test/itest-users.sh 13 && test/itest-settings.sh 13
+test/itest-interrupt.sh 13       # setup killed in the middle of apt, then run again
+test/itest-security.sh 13        # a site user's symlink attacks etc. (after itest.sh)
 test/itest.sh 12 && test/itest-sites.sh 12 && test/itest-certs.sh 12 && test/itest-fw.sh 12 && test/itest-db.sh 12 && test/itest-users.sh 12 && test/itest-settings.sh 12
 ```
 

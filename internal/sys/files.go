@@ -198,7 +198,15 @@ func (t *Txn) remember(path string) func() error {
 		return func() error { _, err := t.F.Symlink(target, path); return err }
 	}
 	if old, err := t.F.ReadFile(path); err == nil {
-		return func() error { _, err := t.F.WriteFile(path, old, 0o644); return err }
+		mode := os.FileMode(0o644)
+		if m, ok := t.F.(interface {
+			Mode(string) (os.FileMode, error)
+		}); ok {
+			if x, err := m.Mode(path); err == nil {
+				mode = x
+			}
+		}
+		return func() error { _, err := t.F.WriteFile(path, old, mode); return err }
 	}
 	return func() error { _, err := t.F.Remove(path); return err }
 }

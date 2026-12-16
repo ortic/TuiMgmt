@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"flag"
 	"fmt"
 	"os"
@@ -19,7 +20,7 @@ func runDB(args []string) error {
   user-add <user> [--host h] [--db d] [--read] [--password p]
   passwd <user> [--host h] [--password p] | user-rm <user> [--host h]
   grant <user> <db> [--host h] [--read] | revoke <user> <db> [--host h]
-Without --password a password is generated and printed once.`)
+Without --password a password is generated and printed once`)
 	if len(args) == 0 {
 		return usage
 	}
@@ -29,7 +30,7 @@ Without --password a password is generated and printed once.`)
 	host := fs.String("host", "localhost", "host of the user")
 	db := fs.String("db", "", "user-add: give access to this database")
 	read := fs.Bool("read", false, "read-only access")
-	pass := fs.String("password", "", "password (default: generated)")
+	pass := fs.String("password", "", "password; - reads it from stdin (default: generated)")
 	withUser := fs.Bool("user", false, "create: also a user of the same name")
 	pos := parseInterspersed(fs, args[1:])
 	m := mariadb.NewManager(sys.ExecRunner{}, sys.NewRealFiles("", sys.DefaultPaths().BackupDir))
@@ -46,6 +47,10 @@ Without --password a password is generated and printed once.`)
 		access = "read"
 	}
 	pw := func() string {
+		if *pass == "-" {
+			l, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+			return strings.TrimRight(l, "\r\n")
+		}
 		if *pass != "" {
 			return *pass
 		}

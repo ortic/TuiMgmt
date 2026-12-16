@@ -53,7 +53,7 @@ func TestCertsScreen(t *testing.T) {
 	s = typeText(t, s, "shop.ch")
 	s, _ = s.Update(tea.KeyMsg{Type: tea.KeyDown})
 	s, cmd = s.Update(press("enter"))
-	s = runCmds(t, s, cmd)
+	_ = runCmds(t, s, cmd)
 	b, _ := os.ReadFile(filepath.Join(root, "etc/nginx/sites-available/shop.ch.conf"))
 	if strings.Contains(string(b), "443") || !strings.Contains(strings.Join(f.Calls(), "\n"), "certbot delete --cert-name shop.ch") {
 		t.Fatalf("site should be back on HTTP and the cert deleted:\n%s", b)

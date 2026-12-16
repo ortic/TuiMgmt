@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
+	lg "tuimgmt/internal/logs"
 	"tuimgmt/internal/users"
 	"tuimgmt/internal/validate"
 )
@@ -459,9 +460,9 @@ func (s *usersScreen) keysView(width, height int) string {
 	default:
 		rows := make([][]string, len(s.keys))
 		for i, k := range s.keys {
-			c := k.Comment
+			c := lg.Clean(k.Comment)
 			if k.Options != "" {
-				c += styleDim.Render(" [" + k.Options + "]")
+				c += styleDim.Render(" [" + lg.Clean(k.Options) + "]")
 			}
 			rows[i] = []string{k.ShortType(), strconv.Itoa(k.Bits), k.Fingerprint(), c}
 		}

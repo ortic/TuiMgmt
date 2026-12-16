@@ -91,12 +91,15 @@ func TestDeploy(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := strings.Join(f.Calls(), "\n")
-	for _, want := range []string{"install -o shop -g shop -m 755 /tmp-server /home/shop/app/server.new",
-		"cp -p /home/shop/app/server /home/shop/app/server.prev", "mv -f /home/shop/app/server.new /home/shop/app/server",
+	for _, want := range []string{"runuser -u shop -- sh -c",
+		"sh /home/shop/app/server.new /home/shop/app/server /home/shop/app/server.prev stdin",
 		"supervisorctl restart 'shop:*'"} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("missing %q:\n%s", want, calls)
 		}
+	}
+	if got := f.Stdins(); len(got) == 0 || got[len(got)-1] == "" {
+		t.Error("the new binary should go to the user over stdin")
 	}
 	if err := m.Deploy(context.Background(), p, "/nope"); err == nil {
 		t.Fatal("missing file must fail")
@@ -109,7 +112,7 @@ func TestDeployRollsBack(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "rolled back") || !strings.Contains(err.Error(), "502") {
 		t.Fatalf("want rollback, got %v", err)
 	}
-	if !strings.Contains(strings.Join(f.Calls(), "\n"), "mv -f /home/shop/app/server.prev /home/shop/app/server") {
+	if !strings.Contains(strings.Join(f.Calls(), "\n"), `runuser -u shop -- sh -c 'mv -f -- "$1" "$2"' sh /home/shop/app/server.prev /home/shop/app/server`) {
 		t.Fatal("previous binary not restored")
 	}
 }

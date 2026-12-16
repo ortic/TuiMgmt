@@ -93,7 +93,7 @@ func TestCreateListDelete(t *testing.T) {
 	}
 	calls := strings.Join(f.Calls(), "\n")
 	for _, want := range []string{"useradd --create-home --home-dir /home/shop --shell /usr/sbin/nologin --user-group shop",
-		"usermod -aG shop www-data", "install -d -o shop -g shop -m 750 /home/shop/htdocs/shop.ch/app",
+		"usermod -aG shop www-data", `runuser -u shop -- sh -c 'install -d -m 750 -- "$@"' sh /home/shop/htdocs /home/shop/htdocs/shop.ch /home/shop/htdocs/shop.ch/public /home/shop/htdocs/shop.ch/app`,
 		"nginx -t", "systemctl reload nginx", "supervisorctl update shop-ch"} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("missing %q in\n%s", want, calls)
@@ -129,7 +129,7 @@ func TestCreateListDelete(t *testing.T) {
 		t.Fatalf("site still listed: %+v", ss)
 	}
 	calls = strings.Join(f.Calls(), "\n")
-	if !strings.Contains(calls, "rm -rf -- /home/shop/htdocs/shop.ch") || strings.Contains(calls, "userdel") {
+	if !strings.Contains(calls, `runuser -u shop -- sh -c 'rm -rf -- "$1"' sh /home/shop/htdocs/shop.ch`) || strings.Contains(calls, "userdel") {
 		t.Errorf("delete calls:\n%s", calls)
 	}
 	if _, err := os.Stat(filepath.Join(root, "etc/supervisor/conf.d/shop-ch.conf")); !os.IsNotExist(err) {

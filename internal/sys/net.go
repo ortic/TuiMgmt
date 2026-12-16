@@ -74,7 +74,7 @@ func SSHPorts(ctx context.Context, r Runner) []int {
 	if res, err := r.Query(ctx, "sshd", "-T"); err == nil {
 		ports = ParseSSHDPorts(res.Stdout)
 	}
-	if f := strings.Fields(os.Getenv("SSH_CONNECTION")); len(f) == 4 {
+	if f := strings.Fields(sshConnection()); len(f) == 4 {
 		if p, err := strconv.Atoi(f[3]); err == nil && !slices.Contains(ports, p) {
 			ports = append(ports, p)
 		}
@@ -88,7 +88,7 @@ func SSHPorts(ctx context.Context, r Runner) []int {
 
 // SSHClientIP is the address this SSH session comes from, if any.
 func SSHClientIP() string {
-	if f := strings.Fields(os.Getenv("SSH_CONNECTION")); len(f) == 4 {
+	if f := strings.Fields(sshConnection()); len(f) == 4 {
 		return f[0]
 	}
 	return ""

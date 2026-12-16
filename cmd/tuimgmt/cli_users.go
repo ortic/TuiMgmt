@@ -18,7 +18,7 @@ func runUser(args []string) error {
   rm <name> [--keep-home] | passwd <name> [--password p] | lock <name> | unlock <name>
   shell <name> <shell> | sudo <name> on|off | groups <name> <g1,g2,…>
   keys <name> | key-add <name> <key line | file | -> | key-rm <name> <fingerprint>
-Without --password a password is generated and printed once.`)
+Without --password a password is generated and printed once`)
 	if len(args) == 0 {
 		return usage
 	}
@@ -28,7 +28,7 @@ Without --password a password is generated and printed once.`)
 	shell := fs.String("shell", "/bin/bash", "login shell")
 	sudo := fs.Bool("sudo", false, "add: member of sudo")
 	keyArg := fs.String("key", "", "add: an SSH public key")
-	pass := fs.String("password", "", "password (default: generated)")
+	pass := fs.String("password", "", "password; - reads it from stdin (default: generated)")
 	noPass := fs.Bool("no-password", false, "add: no password (SSH keys only)")
 	keepHome := fs.Bool("keep-home", false, "rm: keep the home folder")
 	pos := parseInterspersed(fs, args[1:])
@@ -42,6 +42,10 @@ Without --password a password is generated and printed once.`)
 	m := sm.Users()
 	m.Log = func(l string) { fmt.Println("  " + l) }
 	pw := func(name string) string {
+		if *pass == "-" {
+			l, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+			return strings.TrimRight(l, "\r\n")
+		}
 		if *pass != "" {
 			return *pass
 		}

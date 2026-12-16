@@ -111,7 +111,7 @@ func TestLogsScreen(t *testing.T) {
 	s, _ = s.Update(press("]"))
 	s, _ = s.Update(press("w"))
 	checkSize(t, s.View(60, 12), 60, 12)
-	s, _ = s.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	_, _ = s.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if ls.InSubView() {
 		t.Fatal("esc should close the viewer")
 	}

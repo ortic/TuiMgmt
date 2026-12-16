@@ -265,11 +265,7 @@ func (s *sitesScreen) openNew() {
 
 // splitNames splits "a.ch, b.ch c.ch" into lower-case names.
 func splitNames(v string) []string {
-	var out []string
-	for _, n := range strings.FieldsFunc(strings.ToLower(v), func(r rune) bool { return r == ',' || r == ' ' }) {
-		out = append(out, n)
-	}
-	return out
+	return strings.FieldsFunc(strings.ToLower(v), func(r rune) bool { return r == ',' || r == ' ' })
 }
 
 func (s *sitesScreen) submitNew() tea.Cmd {

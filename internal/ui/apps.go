@@ -2,7 +2,9 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"strconv"
@@ -14,6 +16,7 @@ import (
 
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/supervisor"
+	"tuimgmt/internal/sys"
 )
 
 // appsInterval is how often the Apps screen asks supervisord (a var for tests).
@@ -257,7 +260,43 @@ func (a *appsScreen) editEnv(p supervisor.Program) tea.Cmd {
 		a.msg, a.msgErr, a.logs = "no editor found; set $EDITOR or install nano", true, nil
 		return nil
 	}
-	return tea.ExecProcess(exec.Command(editor, p.EnvFile), func(err error) tea.Msg {
+	// Like sudoedit: root's editor works on a private copy; the result is
+	// written back as the user (the folder is theirs, so are its symlinks).
+	var content []byte
+	if uf, ok := a.deps.Files.(sys.UserFileReader); ok {
+		b, err := uf.ReadUserFile(p.EnvFile, p.User)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			a.msg, a.msgErr, a.logs = err.Error(), true, nil
+			return nil
+		}
+		content = b
+	}
+	tmp, err := os.CreateTemp("", "tuimgmt-env-*.env")
+	if err != nil {
+		a.msg, a.msgErr, a.logs = err.Error(), true, nil
+		return nil
+	}
+	_, err = tmp.Write(content)
+	tmp.Close()
+	if err != nil {
+		os.Remove(tmp.Name())
+		a.msg, a.msgErr, a.logs = err.Error(), true, nil
+		return nil
+	}
+	r := a.deps.Runner
+	return tea.ExecProcess(exec.Command(editor, tmp.Name()), func(err error) tea.Msg {
+		defer os.Remove(tmp.Name())
+		if err != nil {
+			return appsEditedMsg{prog: p, err: err}
+		}
+		edited, err := os.ReadFile(tmp.Name())
+		if err != nil || string(edited) == string(content) {
+			return appsEditedMsg{prog: p, err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err = sys.AsUser(ctx, r, p.User, string(edited),
+			`set -e; umask 077; t=$(mktemp "$1.XXXXXX"); cat > "$t"; chmod 600 -- "$t"; mv -f -- "$t" "$1"`, p.EnvFile)
 		return appsEditedMsg{prog: p, err: err}
 	})
 }
