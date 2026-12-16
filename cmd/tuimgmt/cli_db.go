@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -20,6 +21,7 @@ func runDB(args []string) error {
   user-add <user> [--host h] [--db d] [--read] [--password p]
   passwd <user> [--host h] [--password p] | user-rm <user> [--host h]
   grant <user> <db> [--host h] [--read] | revoke <user> <db> [--host h]
+  query <db|-> "<sql>" [--write]   read-only unless --write; sql - reads stdin
 Without --password a password is generated and printed once`)
 	if len(args) == 0 {
 		return usage
@@ -32,6 +34,7 @@ Without --password a password is generated and printed once`)
 	read := fs.Bool("read", false, "read-only access")
 	pass := fs.String("password", "", "password; - reads it from stdin (default: generated)")
 	withUser := fs.Bool("user", false, "create: also a user of the same name")
+	write := fs.Bool("write", false, "query: allow changes")
 	pos := parseInterspersed(fs, args[1:])
 	m := mariadb.NewManager(sys.ExecRunner{}, sys.NewRealFiles("", sys.DefaultPaths().BackupDir))
 	m.Log = func(l string) { fmt.Println("  " + l) }
@@ -60,6 +63,35 @@ Without --password a password is generated and printed once`)
 	}
 	var err error
 	switch args[0] {
+	case "query":
+		if len(pos) != 2 {
+			return usage
+		}
+		name, sql := pos[0], pos[1]
+		if name == "-" {
+			name = ""
+		}
+		if sql == "-" {
+			b, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+			if err != nil {
+				return err
+			}
+			sql = string(b)
+		}
+		if !*write {
+			m.Log = nil
+		}
+		r, err := m.Console(ctx, name, sql, *write)
+		for _, l := range r.Lines {
+			fmt.Println(l)
+		}
+		if r.Cut {
+			fmt.Fprintf(os.Stderr, "(cut at %d lines)\n", mariadb.MaxResultLines)
+		}
+		if *write {
+			audit(false, "db query --write "+name+": "+mariadb.MaskSQL(strings.Join(strings.Fields(sql), " ")), err)
+		}
+		return err
 	case "list":
 		dbs, err := m.Databases(ctx)
 		if err != nil {

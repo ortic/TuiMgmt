@@ -46,6 +46,23 @@ t site rm --user --db dbapp.test
 t db list | grep -q dbapp_test && fail "site db left"
 t db users | grep -q dbapp_test && fail "site db user left"
 
+echo "=== query console"
+t db query shop "select name from t where id=1" | grep -q 'älpler' || fail "read query"
+t db query shop "show tables" | grep -q '| t ' || fail "show tables"
+t db query shop "delete from t" 2>/dev/null && fail "delete in read-only"
+t db query shop "select 1; delete from t" 2>/dev/null && fail "two statements in read-only"
+t db query shop "/*!DELETE FROM t*/" 2>/dev/null && fail "executable comment in read-only"
+t db query shop "select * from t into outfile '/tmp/x'" 2>/dev/null && fail "outfile in read-only"
+echo '\! touch /tmp/pwned' | t db query shop - --write 2>/dev/null || true
+x test -e /tmp/pwned && fail "client shell command ran"
+t db query shop "select sleep(1)" >/dev/null || fail "short query"
+err=$(t db query shop "select count(*) from t" 2>&1) || fail "count: $err"
+t db query shop "insert into t values (99, 'neu')" --write >/dev/null || fail "write query"
+t db query shop "select name from t where id=99" | grep -q '| neu ' || fail "insert not done"
+x grep -q "db query --write shop: insert into t" /var/log/tuimgmt.log || fail "write not audited"
+t db query - "ALTER USER 'report'@'%' IDENTIFIED BY 'geheim-123'" --write >/dev/null 2>&1 || true
+x grep -q "geheim-123" /var/log/tuimgmt.log && fail "password in the audit log"
+t db query shop "select nosuchcolumn from t" 2>&1 | grep -q "Unknown column" || fail "error message"
 echo "=== clean up"
 t db user-rm report
 t db user-rm shop

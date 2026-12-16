@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -57,4 +58,65 @@ func TestMariaDBScreen(t *testing.T) {
 	if !strings.Contains(s.View(90, 20), "type shop to confirm") {
 		t.Fatalf("drop:\n%s", s.View(90, 20))
 	}
+}
+
+func TestMariaDBConsole(t *testing.T) {
+	f := &sys.FakeRunner{}
+	f.Default(sys.Result{})
+	f.On(sys.CommandLine("mariadb", "--batch", "--skip-column-names", "-e", mariadb.QueryDatabases), sys.Result{Stdout: "shop\t1048576\t12\n"})
+	table := "+----+" + strings.Repeat("-", 200) + "+\n| id | " + strings.Repeat("x", 199) + "END|\n+----+\n"
+	f.On(sys.CommandLine("mariadb", "--sandbox", "--table", "--show-warnings", "--database=shop"), sys.Result{Stdout: table})
+	root := t.TempDir()
+	ms := newMariaDBScreen(Deps{Runner: f, Files: sys.NewRealFiles(root, ""), Paths: sys.PathsUnder(root)})
+	var s Screen = ms
+	s = runCmds(t, s, s.Init())
+	s, _ = s.Update(press("c"))
+	if !ms.CapturesInput() || !ms.InSubView() {
+		t.Fatal("console should capture input")
+	}
+	s = typeText(t, s, "select * from orders")
+	s, cmd := s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	s = runCmds(t, s, cmd)
+	v := s.View(90, 20)
+	checkSize(t, fit(v, 90, 20), 90, 20)
+	if !strings.Contains(v, "| id |") || !strings.Contains(v, "read-only") || !strings.Contains(v, "database shop") {
+		t.Fatalf("result:\n%s", v)
+	}
+	if in := f.Stdins(); len(in) == 0 || !strings.Contains(in[len(in)-1], "START TRANSACTION READ ONLY;\nselect * from orders;") {
+		t.Fatalf("stdin: %q", in)
+	}
+	for range 10 {
+		s, _ = s.Update(tea.KeyMsg{Type: tea.KeyShiftRight})
+	}
+	if v = s.View(90, 20); !strings.Contains(v, "END|") {
+		t.Fatalf("horizontal scroll:\n%s", v)
+	}
+	// refused in read-only, allowed in write mode
+	s = typeText(t, s, "drop table orders")
+	s, cmd = s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	s = runCmds(t, s, cmd)
+	if v = s.View(90, 20); !strings.Contains(v, "only SELECT") {
+		t.Fatalf("drop in read-only:\n%s", v)
+	}
+	s, _ = s.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if ms.console.input.Value() != "drop table orders" {
+		t.Fatalf("history: %q", ms.console.input.Value())
+	}
+	s, _ = s.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	if !strings.Contains(s.View(90, 20), "WRITE") {
+		t.Fatal("write mode not shown")
+	}
+	s, cmd = s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	s = runCmds(t, s, cmd)
+	if in := f.Stdins(); in[len(in)-1] != "drop table orders;\n" {
+		t.Fatalf("write stdin: %q", in[len(in)-1])
+	}
+	if b, _ := os.ReadFile(sys.PathsUnder(root).AuditLog); !strings.Contains(string(b), "drop table orders") {
+		t.Fatalf("not audited: %s", b)
+	}
+	s, _ = s.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if ms.console != nil {
+		t.Fatal("esc should close the console")
+	}
+	_ = s
 }
