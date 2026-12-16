@@ -342,6 +342,64 @@ func (m *Manager) TimerState(ctx context.Context) Timer {
 	return Timer{Active: b[0]["ActiveState"], Next: b[0]["NextElapseUSecRealtime"], Last: b[0]["LastTriggerUSec"]}
 }
 
+// LastRun is the outcome of the last automatic renewal (certbot.service,
+// started by certbot.timer). Renewals started by hand aren't in it.
+type LastRun struct {
+	When   string   // exit time as systemd prints it; empty: never ran
+	OK     bool     // Result=success
+	Result string   // systemd's Result: success, exit-code, timeout, …
+	Status string   // exit status of certbot
+	Lines  []string // what that run printed, last lines (only when it failed)
+}
+
+// LastRenewal asks systemd how the last run of certbot.service went.
+func (m *Manager) LastRenewal(ctx context.Context) LastRun {
+	res, err := m.R.Query(ctx, "systemctl", "show", "certbot.service",
+		"--property=Result,ExecMainStatus,ExecMainExitTimestamp,InvocationID")
+	if err != nil {
+		return LastRun{}
+	}
+	b := sys.ParseSystemctlShow(res.Stdout)
+	if len(b) == 0 {
+		return LastRun{}
+	}
+	p := b[0]
+	r := LastRun{When: p["ExecMainExitTimestamp"], Result: p["Result"], Status: p["ExecMainStatus"]}
+	if r.When == "" || r.When == "n/a" {
+		return LastRun{}
+	}
+	r.OK = r.Result == "success" && (r.Status == "" || r.Status == "0")
+	if id := p["InvocationID"]; !r.OK && id != "" {
+		out, err := m.R.Query(ctx, "journalctl", "_SYSTEMD_INVOCATION_ID="+id, "--output=cat", "--no-pager", "--lines=40")
+		if err == nil {
+			for _, l := range strings.Split(out.Stdout, "\n") {
+				if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "-- ") {
+					r.Lines = append(r.Lines, l)
+				}
+			}
+			if len(r.Lines) > 8 {
+				r.Lines = r.Lines[len(r.Lines)-8:]
+			}
+		}
+	}
+	return r
+}
+
+// Summary is one line about a LastRun.
+func (r LastRun) Summary() string {
+	switch {
+	case r.When == "":
+		return "no automatic renewal has run yet"
+	case r.OK:
+		return "last automatic renewal " + r.When + ": ok"
+	}
+	s := "last automatic renewal " + r.When + ": FAILED (" + r.Result
+	if r.Status != "" && r.Status != "0" {
+		s += ", exit status " + r.Status
+	}
+	return s + ")"
+}
+
 // Lookup finds a certificate by name.
 func Lookup(cs []Cert, name string) (Cert, bool) {
 	for _, c := range cs {

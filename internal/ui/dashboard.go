@@ -50,6 +50,7 @@ var (
 type overview struct {
 	sites, apps, running, dbs, banned int
 	expiring                          []string // "shop.ch 5d"
+	renewFailed                       string
 }
 
 type dashboard struct {
@@ -166,6 +167,9 @@ func (d *dashboard) overview() tea.Cmd {
 			if n := c.DaysLeft(time.Now()); n < 14 {
 				o.expiring = append(o.expiring, c.Name+" "+certs.Short(n))
 			}
+		}
+		if lr := sm.Certs.LastRenewal(ctx); lr.When != "" && !lr.OK {
+			o.renewFailed = lr.Summary()
 		}
 		return dashOverviewMsg(o)
 	}
@@ -320,6 +324,9 @@ func (d *dashboard) overviewView(width int) string {
 	}
 	parts := []string{fmt.Sprintf("%d sites", o.sites), apps, fmt.Sprintf("%d databases", o.dbs), fmt.Sprintf("%d banned IPs", o.banned)}
 	s := styleSection.Render("Managed") + "\n  " + wrap(strings.Join(parts, styleDim.Render(" · ")), width-2) + "\n"
+	if o.renewFailed != "" {
+		s += "  " + styleErr.Render(wrap(o.renewFailed+" (see Certificates)", width-2)) + "\n"
+	}
 	if len(o.expiring) > 0 {
 		s += "  " + styleErr.Render(wrap("certificates expiring soon: "+strings.Join(o.expiring, ", "), width-2)) + "\n"
 	}

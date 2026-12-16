@@ -198,7 +198,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Renew all at once (`A`, `tuimgmt cert renew --all`); force a renewal (`F`, `--force`)
 - [x] Delete a certificate (type the name; a site using it goes back to HTTP first). Revoking: not planned
 - [x] Status of the renewal timer (`certbot.timer`) and its next run
-- [ ] Result of the last renewal (from the certbot log)
+- [x] Result of the last automatic renewal (certbot.service via systemd: time, ok/failed, its output from the journal when it failed); shown in Certificates, on the Dashboard when it failed and in `cert list`
 - [x] After a certificate is issued: the site is served over HTTPS (HTTP/2), HTTP redirects with 301 except `/.well-known/acme-challenge/`; HSTS optional
 - [x] Deploy hook `/etc/letsencrypt/renewal-hooks/deploy/tuimgmt-reload-nginx` reloads nginx after renewals (written by the setup and on every request)
 - [x] Sites screen: HTTPS column with days left, `h` to get a certificate, renew it or turn HTTPS off; "HTTPS" checkbox when creating a site; deleting a site deletes its certificate

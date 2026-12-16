@@ -124,6 +124,8 @@ tuimgmt cert list | renew <name> | test <name> | rm <name>
 
 Certbot's HTTP challenges are served for every site from `/var/www/acme` (root's), never from a site's own folder. Renew all due certificates with `A` (or `tuimgmt cert renew --all`), force one with `F` (`--force`; Let's Encrypt allows 5 certificates a week for the same names).
 
+The Certificates screen and `tuimgmt cert list` also show how the last automatic renewal (certbot's timer) went. When it failed, they show what certbot printed, and the Dashboard shows a warning.
+
 ## Firewall and fail2ban
 
 The Firewall screen lists the ufw rules and which listening ports the internet reaches. tuimgmt refuses changes that would lock you out: deleting the last rule that lets your SSH session in, or a deny rule on the SSH port that hits your address. Turning ufw on allows SSH first.

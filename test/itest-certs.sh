@@ -63,4 +63,13 @@ t site rm --user api.test
 t cert list
 t cert list | grep -q '\.test ' && fail "certs left"
 x nginx -t
+
+echo "=== result of the last automatic renewal (certbot.service failing on purpose)"
+x systemctl start certbot.service || true
+x sh -c 'mkdir -p /etc/systemd/system/certbot.service.d; printf "[Service]\nExecStart=\nExecStart=/bin/sh -c \"echo Failed to renew certificate x.test with error: boom; exit 1\"\n" > /etc/systemd/system/certbot.service.d/itest-fail.conf; systemctl daemon-reload'
+x systemctl start certbot.service 2>/dev/null && fail "certbot.service should fail"
+out=$(t cert list)
+echo "$out" | grep -q "FAILED (exit-code, exit status 1)" || fail "failed renewal not shown: $out"
+echo "$out" | grep -q "x.test with error: boom" || fail "its output not shown: $out"
+x sh -c 'rm -r /etc/systemd/system/certbot.service.d; systemctl daemon-reload; systemctl reset-failed certbot.service'
 echo "PASS certs debian $V"
