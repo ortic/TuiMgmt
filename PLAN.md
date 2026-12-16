@@ -279,7 +279,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 
 - [x] Install from Debian's packages: setup `--postgres` / `--redis`, Settings `P` / `K`, `tuimgmt settings postgres|redis on`; localhost only; Dashboard shows the services when installed
 - [x] PostgreSQL per site: role + database it owns, `REVOKE ALL … FROM PUBLIC`, password only via stdin; `DATABASE_URL`; one database per site (MariaDB or PostgreSQL)
-- [x] Redis per site: ACL user limited to `<name>:*` keys and channels, `-@dangerous`; default user off; tuimgmt owns the ACL file (hashes only), admin password in a root-only file, passed via the environment; `REDIS_URL`, `REDIS_PREFIX`
+- [x] Redis per site: ACL user limited to `<name>:*` keys and channels, `-@dangerous` and no name-listing commands (`SCAN`, `RANDOMKEY`, `DBSIZE`, `PUBSUB CHANNELS/NUMSUB` would show other sites' key names); the setup updates an older ACL file; default user off; tuimgmt owns the ACL file (hashes only), admin password in a root-only file, passed via the environment; `REDIS_URL`, `REDIS_PREFIX`
 - [x] Existing sites: `a` on Sites / `tuimgmt site attach <domain> mariadb|postgres|redis` (appends to `.env` as the site user, restarts a running app)
 - [x] Backups: `pg_dump` into `pg.sql.gz`, restored as the site's role; delete with data drops database, role, Redis user and keys
 - [x] Tests: unit tests, `test/itest-pgredis.sh` (cross-site access refused in both, FLUSHDB refused, no passwords in logs, setup idempotent)

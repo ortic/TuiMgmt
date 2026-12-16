@@ -50,9 +50,14 @@ type User struct {
 // Prefix is what the user's keys and channels start with.
 func (u User) Prefix() string { return u.Name + ":" }
 
+// hidden are commands that list the names of all keys or channels, also
+// other sites' (ACL key patterns don't filter them); -@dangerous covers
+// KEYS, FLUSHDB, CONFIG, MONITOR, CLIENT, INFO and the like.
+const hidden = "-scan -randomkey -dbsize -pubsub|channels -pubsub|numsub -pubsub|shardchannels -pubsub|shardnumsub"
+
 func (u User) line() string {
 	p := u.Prefix()
-	return fmt.Sprintf("user %s on #%s resetchannels ~%s* &%s* +@all -@dangerous", u.Name, u.Hash, p, p)
+	return fmt.Sprintf("user %s on #%s resetchannels ~%s* &%s* +@all -@dangerous %s", u.Name, u.Hash, p, p, hidden)
 }
 
 // Manager runs redis-cli.
@@ -129,13 +134,40 @@ func RenderACL(adminHash string, users []User) string {
 
 // writeACL writes the file (root:redis, 640) and makes Redis load it.
 func (m *Manager) writeACL(ctx context.Context, users []User, load bool) error {
+	_, err := m.writeACLChanged(ctx, users, load)
+	return err
+}
+
+func (m *Manager) writeACLChanged(ctx context.Context, users []User, load bool) (bool, error) {
 	pw, err := m.F.ReadFile(PassFile)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if _, err := m.F.WriteFile(ACLFile, []byte(RenderACL(hash(strings.TrimSpace(string(pw))), users)), 0o640); err != nil {
-		return err
+	changed, err := m.F.WriteFile(ACLFile, []byte(RenderACL(hash(strings.TrimSpace(string(pw))), users)), 0o640)
+	if err != nil {
+		return false, err
 	}
+	return changed, m.ownAndLoad(ctx, load)
+}
+
+// Refresh writes the ACL file again with the current rules (after an
+// update of tuimgmt) and loads it if it changed.
+func (m *Manager) Refresh(ctx context.Context) (bool, error) {
+	users, err := m.Users()
+	if err != nil {
+		return false, err
+	}
+	pw, err := m.F.ReadFile(PassFile)
+	if err != nil {
+		return false, err
+	}
+	if old, _ := m.F.ReadFile(ACLFile); string(old) == RenderACL(hash(strings.TrimSpace(string(pw))), users) {
+		return false, nil
+	}
+	return m.writeACLChanged(ctx, users, true)
+}
+
+func (m *Manager) ownAndLoad(ctx context.Context, load bool) error {
 	m.log("$ chown root:redis %s", ACLFile)
 	if _, err := m.R.Exec(ctx, "chown", "root:redis", ACLFile); err != nil {
 		return err
@@ -143,7 +175,7 @@ func (m *Manager) writeACL(ctx context.Context, users []User, load bool) error {
 	if !load {
 		return nil
 	}
-	_, err = m.cli(ctx, false, "ACL", "LOAD")
+	_, err := m.cli(ctx, false, "ACL", "LOAD")
 	return err
 }
 

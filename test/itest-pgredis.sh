@@ -36,6 +36,19 @@ as pga pga.test 'redis-cli -u "$REDIS_URL" set "${REDIS_PREFIX}k" v' | grep -q O
 as pga pga.test 'redis-cli -u "$REDIS_URL" set pgb_test:k v' 2>&1 | grep -q NOPERM || fail "redis key of another site"
 as pgb pgb.test 'redis-cli -u "$REDIS_URL" get pga_test:k' 2>&1 | grep -q NOPERM || fail "redis read of another site"
 as pga pga.test 'redis-cli -u "$REDIS_URL" flushdb' 2>&1 | grep -q NOPERM || fail "flushdb allowed"
+for c in "scan 0" "randomkey" "dbsize" "pubsub channels" "pubsub numsub pgb_test:x"; do
+  as pga pga.test "redis-cli -u \"\$REDIS_URL\" $c" 2>&1 | grep -q NOPERM || fail "redis '$c' allowed (lists other sites' names)"
+done
+as pga pga.test 'redis-cli -u "$REDIS_URL" eval "redis.call(\"incr\", KEYS[1]); redis.call(\"expire\", KEYS[1], 60); return redis.call(\"get\", KEYS[1])" 1 "${REDIS_PREFIX}n"' 2>&1 | grep -qx 1 || fail "normal commands of an app"
+as pga pga.test 'redis-cli -u "$REDIS_URL" lpush "${REDIS_PREFIX}q" job >/dev/null && redis-cli -u "$REDIS_URL" rpop "${REDIS_PREFIX}q"' 2>&1 | grep -qx job || fail "queue commands"
+
+echo "=== an older ACL (without the name rules) is updated by the setup"
+x sed -i 's/ -scan .*$//' /etc/redis/users.acl
+x sh -c 'REDISCLI_AUTH=$(cat /etc/tuimgmt/redis.pass) redis-cli --no-auth-warning --user tuimgmt acl load' >/dev/null
+as pga pga.test 'redis-cli -u "$REDIS_URL" dbsize' 2>&1 | grep -q NOPERM && fail "test setup: old rules"
+t setup --yes --postgres --redis > /tmp/pgr3.log 2>&1 || fail "setup after an update"
+grep -A3 'Install Redis' /tmp/pgr3.log | grep -q -- '-> changed' || { grep -i redis /tmp/pgr3.log; fail "setup didn't report the ACL change"; }
+as pga pga.test 'redis-cli -u "$REDIS_URL" dbsize' 2>&1 | grep -q NOPERM || fail "old ACL not updated"
 PW=$(x sh -c 'sed -n "s/^DATABASE_URL=postgres:\/\/[^:]*:\([^@]*\)@.*/\1/p" /home/pga/htdocs/pga.test/.env')
 RPW=$(x sh -c 'sed -n "s/^REDIS_URL=redis:\/\/[^:]*:\([^@]*\)@.*/\1/p" /home/pga/htdocs/pga.test/.env')
 x grep -rqF -e "$PW" -e "$RPW" /var/log/tuimgmt.log /etc/redis /etc/tuimgmt 2>/dev/null && fail "a password in a log or config"
