@@ -6,7 +6,7 @@ A terminal UI for managing a Debian 12/13 web server over SSH: nginx as a revers
 ssh -t server sudo tuimgmt
 ```
 
-Status: **milestone M6** (setup, dashboard, sites, apps, certificates, firewall, fail2ban, MariaDB). The plan with all milestones is in [PLAN.md](PLAN.md).
+Status: **milestone M7** (setup, dashboard, sites, apps, certificates, firewall, fail2ban, MariaDB, logs). The plan with all milestones is in [PLAN.md](PLAN.md).
 
 ## Build
 
@@ -107,6 +107,12 @@ tuimgmt db dump shop
 tuimgmt db import shop /var/backups/tuimgmt/db/shop-….sql.gz
 tuimgmt site add --domain shop.example.ch --type proxy --db   # writes DATABASE_URL into the app's .env
 ```
+
+## Logs
+
+The **Logs** screen (4) lists the logs this server has: nginx (global and per site), the apps' stdout/stderr, Supervisor, MariaDB, PHP-FPM, fail2ban, certbot, the firewall, SSH logins, the tuimgmt audit log and the journal. `l`/`L` on a site and `l`/`o` on an app open its log directly.
+
+In the viewer: `space` follow/pause (scrolling pauses, `G` follows again), `/` search and `n`/`N`, `f` filter, `e` errors and warnings only, `w` wrap, `[`/`]` older/newer rotated file (also `.gz`), `s` statistics of an access log (top IPs, paths and status codes of the last hour), `r` reload.
 
 ## Integration tests
 

@@ -27,6 +27,8 @@ type Deps struct {
 	Wizard bool
 	// Lenient turns root and OS problems into warnings (--dev, --force).
 	Lenient bool
+	// LogRoot is prepended to log paths (tests).
+	LogRoot string
 }
 
 // Screen is one entry of the menu.
@@ -82,7 +84,7 @@ func New(deps Deps) Model {
 		newDashboard(deps),
 		newSitesScreen(deps),
 		newAppsScreen(deps),
-		newPlaceholder("Logs", "M7", "Follow and search the logs of nginx, apps, MariaDB, fail2ban, ufw, sshd."),
+		newLogsScreen(deps),
 		newPlaceholder("Users", "M8", "Linux users and their SSH keys."),
 		newMariaDBScreen(deps),
 		newFirewallScreen(deps),
@@ -119,6 +121,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case BootstrapDoneMsg:
 		m.wizard = nil
 		m.deps.Bootstrapped = true
+	case openLogMsg:
+		for i, s := range m.screens {
+			if _, ok := s.(*logsScreen); ok {
+				m.active, m.focusMain = i, true
+			}
+		}
 	case tea.KeyMsg:
 		if m.wizard != nil {
 			return m.wizardKey(msg)

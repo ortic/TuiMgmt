@@ -28,7 +28,6 @@ type (
 		stErr  error
 	}
 	appsTickMsg   struct{ gen int }
-	appsLogMsg    struct{ title, text string }
 	appsEditedMsg struct {
 		prog supervisor.Program
 		err  error
@@ -41,9 +40,8 @@ var (
 	kRestart = key.NewBinding(key.WithKeys("t"), key.WithHelp("t", "restart"))
 	kDeploy  = key.NewBinding(key.WithKeys("D"), key.WithHelp("D", "deploy"))
 	kEnv     = key.NewBinding(key.WithKeys("v"), key.WithHelp("v", ".env"))
-	kLog     = key.NewBinding(key.WithKeys("l"), key.WithHelp("l", "log"))
+	kLog     = key.NewBinding(key.WithKeys("l", "o"), key.WithHelp("l/o", "stderr/stdout"))
 	kBack    = key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back"))
-	kOut     = key.NewBinding(key.WithKeys("o"), key.WithHelp("o/l", "stdout/stderr"))
 )
 
 type appsScreen struct {
@@ -63,7 +61,6 @@ type appsScreen struct {
 	msg      string
 	msgErr   bool
 	logs     []string
-	text     appsLogMsg
 }
 
 func newAppsScreen(deps Deps) *appsScreen { return &appsScreen{deps: deps} }
@@ -71,7 +68,6 @@ func newAppsScreen(deps Deps) *appsScreen { return &appsScreen{deps: deps} }
 func (a *appsScreen) Title() string       { return "Apps" }
 func (a *appsScreen) Init() tea.Cmd       { return a.load() }
 func (a *appsScreen) CapturesInput() bool { return a.mode == modeForm || a.mode == modeConfirm }
-func (a *appsScreen) InSubView() bool     { return a.mode == modeText }
 
 func (a *appsScreen) Keys() []key.Binding {
 	switch a.mode {
@@ -79,8 +75,6 @@ func (a *appsScreen) Keys() []key.Binding {
 		return formKeys
 	case modeBusy:
 		return nil
-	case modeText:
-		return []key.Binding{kOut, kRefresh, kBack}
 	}
 	return []key.Binding{kMove, kStart, kStop, kRestart, kDeploy, kEnv, kLog, kNew, kDelete}
 }
@@ -139,8 +133,6 @@ func (a *appsScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 	case dataChangedMsg:
 		a.gen++
 		return a, a.load()
-	case appsLogMsg:
-		a.text, a.mode = msg, modeText
 	case appsEditedMsg:
 		if msg.err != nil {
 			a.mode, a.msg, a.msgErr, a.logs = modeList, "editor: "+msg.err.Error(), true, nil
@@ -189,18 +181,6 @@ func (a *appsScreen) key(msg tea.KeyMsg) tea.Cmd {
 		return cmd
 	case modeBusy:
 		return nil
-	case modeText:
-		switch msg.String() {
-		case "esc", "q":
-			a.mode = modeList
-		case "o":
-			return a.showLog(a.target, false)
-		case "l":
-			return a.showLog(a.target, true)
-		case "r":
-			return a.showLog(a.target, strings.Contains(a.text.title, "stderr"))
-		}
-		return nil
 	}
 	k := msg.String()
 	switch k {
@@ -235,9 +215,8 @@ func (a *appsScreen) key(msg tea.KeyMsg) tea.Cmd {
 		a.openDeploy(p)
 	case "v":
 		return a.editEnv(p)
-	case "l":
-		a.target = p
-		return a.showLog(p, true)
+	case "l", "o":
+		return a.showLog(p, k == "l")
 	case "d":
 		if !p.Managed {
 			a.msg, a.msgErr, a.logs = "tuimgmt didn't make "+p.Name+"; remove "+p.Conf+" by hand", true, nil
@@ -253,19 +232,7 @@ func (a *appsScreen) showLog(p supervisor.Program, stderr bool) tea.Cmd {
 	if stderr {
 		file, which = p.ErrLog(), "stderr"
 	}
-	r := a.deps.Runner
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		res, err := r.Query(ctx, "tail", "-n", "200", file)
-		text := res.Stdout
-		if err != nil {
-			text = err.Error()
-		} else if strings.TrimSpace(text) == "" {
-			text = "(empty)"
-		}
-		return appsLogMsg{title: p.Name + " " + which + " · " + file, text: text}
-	}
+	return func() tea.Msg { return openLogMsg{path: file, title: p.Name + " " + which} }
 }
 
 func (a *appsScreen) editEnv(p supervisor.Program) tea.Cmd {
@@ -379,13 +346,6 @@ func (a *appsScreen) View(width, height int) string {
 		return a.form.View(width)
 	case modeBusy:
 		return styleSection.Render("Apps") + "\n\n" + styleWarn.Render(a.busy+" …")
-	case modeText:
-		lines := strings.Split(strings.TrimRight(a.text.text, "\n"), "\n")
-		room := max(1, height-2)
-		if len(lines) > room {
-			lines = lines[len(lines)-room:]
-		}
-		return styleSection.Render(a.text.title) + "\n\n" + strings.Join(lines, "\n")
 	}
 	var b strings.Builder
 	b.WriteString(styleSection.Render("Apps (Supervisor)") + "\n")

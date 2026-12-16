@@ -1,0 +1,127 @@
+package ui
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"tuimgmt/internal/sys"
+)
+
+func init() { logsInterval = time.Millisecond }
+
+func logsFixture(t *testing.T) (string, *logsScreen) {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "var/log/nginx")
+	os.MkdirAll(dir, 0o755)
+	var b strings.Builder
+	for i := 1; i <= 50; i++ {
+		status := 200
+		if i%10 == 0 {
+			status = 502
+		}
+		fmt.Fprintf(&b, "1.2.3.%d - - [16/Dec/2026:10:00:%02d +0100] \"GET /p%d HTTP/1.1\" %d 5 \"-\" \"curl\"\n", i%3, i, i, status)
+	}
+	os.WriteFile(filepath.Join(dir, "shop.ch.access.log"), []byte(b.String()), 0o644)
+	os.WriteFile(filepath.Join(dir, "shop.ch.access.log.1"), []byte("older line\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "shop.ch.error.log"), []byte("[error] boom\n"), 0o644)
+	r := &sys.FakeRunner{}
+	r.Default(sys.Result{})
+	return root, newLogsScreen(Deps{Runner: r, LogRoot: root})
+}
+
+func TestLogsScreen(t *testing.T) {
+	root, ls := logsFixture(t)
+	var s Screen = ls
+	s = runCmds(t, s, s.Init())
+	v := s.View(100, 30)
+	checkSize(t, v, 100, 30)
+	if !strings.Contains(v, "shop.ch access") || !strings.Contains(v, "SSH logins") {
+		t.Fatalf("list:\n%s", v)
+	}
+	// Open the site's access log through the message Sites sends.
+	s, cmd := s.Update(openLogMsg{path: "/var/log/nginx/shop.ch.access.log", title: "shop.ch access"})
+	s = runCmds(t, s, cmd)
+	v = s.View(100, 30)
+	checkSize(t, v, 100, 30)
+	if !strings.Contains(v, "/p50 ") || !strings.Contains(v, "following") || strings.Contains(v, "/p1 ") {
+		t.Fatalf("view should end at the last line:\n%s", v)
+	}
+	// Follow: an appended line shows up on the next poll.
+	fh, _ := os.OpenFile(filepath.Join(root, "var/log/nginx/shop.ch.access.log"), os.O_APPEND|os.O_WRONLY, 0)
+	fh.WriteString("9.9.9.9 - - [16/Dec/2026:10:01:00 +0100] \"GET /new HTTP/1.1\" 404 5 \"-\" \"-\"\n")
+	fh.Close()
+	s, cmd = s.Update(logsTickMsg{gen: ls.v.gen})
+	s = runCmds(t, s, cmd)
+	if v = s.View(100, 30); !strings.Contains(v, "/new") {
+		t.Fatalf("followed line missing:\n%s", v)
+	}
+	// Filter, search, errors only.
+	s, _ = s.Update(press("f"))
+	if !ls.CapturesInput() {
+		t.Fatal("filter input should capture keys")
+	}
+	s = typeText(t, s, "/p2")
+	s, _ = s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	v = s.View(100, 30)
+	if !strings.Contains(v, "/p20") || strings.Contains(v, "/p19 ") || !strings.Contains(v, "filter “/p2”") {
+		t.Fatalf("filter:\n%s", v)
+	}
+	s, _ = s.Update(press("f"))
+	ls.v.input.SetValue("")
+	s, _ = s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	s, _ = s.Update(press("e"))
+	v = s.View(100, 30)
+	if !strings.Contains(v, "/p40") || strings.Contains(v, "/p41 ") {
+		t.Fatalf("errors only:\n%s", v)
+	}
+	s, _ = s.Update(press("e"))
+	s, _ = s.Update(press("/"))
+	s = typeText(t, s, "/p3 ")
+	s, _ = s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if ls.v.follow || !strings.Contains(ls.v.lines[ls.v.bottom], "/p3 ") {
+		t.Fatalf("search should jump to /p3, at %q", ls.v.lines[ls.v.bottom])
+	}
+	if v = s.View(100, 30); !strings.Contains(v, "paused") {
+		t.Fatalf("search should pause:\n%s", v)
+	}
+	s, _ = s.Update(press("G"))
+	if !ls.v.follow {
+		t.Fatal("G should follow again")
+	}
+	// Statistics of the access log.
+	s, _ = s.Update(press("s"))
+	if v = s.View(100, 30); !strings.Contains(v, "Top IPs") || !strings.Contains(v, "Status codes") {
+		t.Fatalf("stats:\n%s", v)
+	}
+	s, _ = s.Update(press("s"))
+	// Older file.
+	s, cmd = s.Update(press("["))
+	s = runCmds(t, s, cmd)
+	if v = s.View(100, 30); !strings.Contains(v, "older line") || !strings.Contains(v, "older file 1 of 1") {
+		t.Fatalf("rotated:\n%s", v)
+	}
+	// Small terminal, wrap on.
+	s, _ = s.Update(press("]"))
+	s, _ = s.Update(press("w"))
+	checkSize(t, s.View(60, 12), 60, 12)
+	s, _ = s.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if ls.InSubView() {
+		t.Fatal("esc should close the viewer")
+	}
+}
+
+func TestOpenLogSwitchesScreen(t *testing.T) {
+	m := testModel(t, 100, 30)
+	tm, _ := m.Update(openLogMsg{path: "/nonexistent.log", title: "x"})
+	mm := tm.(Model)
+	if mm.screens[mm.active].Title() != "Logs" || !mm.focusMain {
+		t.Fatalf("active %q", mm.screens[mm.active].Title())
+	}
+}
