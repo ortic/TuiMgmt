@@ -1,4 +1,4 @@
-# Builds the release files when a tag v* is pushed: binaries for amd64 and
+# Builds the release files when a tag v* is pushed: binaries and .deb for amd64 and
 # arm64, install.sh and SHA256SUMS.
 name: release
 on:
