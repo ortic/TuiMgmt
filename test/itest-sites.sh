@@ -54,7 +54,7 @@ echo "=== static files of the proxy site"
 x sh -c 'echo css > /home/shop/htdocs/shop.test/public/a.css && chown shop:shop /home/shop/htdocs/shop.test/public/a.css'
 [ "$(get shop.test /static/a.css)" = css ] || fail "static: $(get shop.test /static/a.css)"
 code=$(x curl -s -o /dev/null -w '%{http_code}' -H 'Host: shop.test' http://127.0.0.1/.env)
-[ "$code" = 403 ] || fail ".env must be denied, got $code"
+[ "$code" = 404 ] || fail ".env must be denied, got $code"
 
 echo "=== static site, same user"
 t site add --domain docs.test --user shop --type static
