@@ -161,6 +161,8 @@ The **Logs** screen (4) lists the logs this server has: nginx (global and per si
 
 In the viewer: `space` follow/pause (scrolling pauses, `G` follows again), `/` search and `n`/`N`, `f` filter, `e` errors and warnings only, `w` wrap, `[`/`]` older/newer rotated file (also `.gz`), `s` statistics of an access log (top IPs, paths and status codes of the last hour), `r` reload.
 
+`t` picks a time range: `1h`, `30m`, `2d`, `today`, `yesterday`, `10:00..11:30`, `2026-12-15..2026-12-16`, `2026-12-16 08:00..` (local time; empty clears it). Journal logs are asked again with `--since`/`--until`. Files are filtered by the times in their lines; a line without one belongs to the line before. Only the loaded lines are searched, and older ones are in the rotated files (`[`).
+
 ## Users
 
 The **Users** screen (5) lists the login and site users (UID ≥ 1000) with shell, sudo, number of SSH keys, password, lock state and the sites they own. Keys: `enter` SSH keys (`a` add, `d` remove), `n` new, `s` shell, `u` sudo on/off, `g` groups, `w` password, `l` lock/unlock (stops key logins too), `d` delete. You can't lock, delete or take sudo from yourself, nor remove your own last key.
