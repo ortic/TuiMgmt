@@ -5,7 +5,7 @@
 #   make build-all && test/itest.sh 13 && test/itest-security.sh 13
 set -eu
 V=${1:-13}
-NAME=tuimgmt-itest-$V
+NAME=${ITEST_NAME:-tuimgmt-itest-$V}
 docker cp bin/tuimgmt-linux-amd64 "$NAME":/usr/local/bin/tuimgmt
 CGO_ENABLED=0 go build -o bin/testapp ./test/testapp
 docker cp bin/testapp "$NAME":/root/testapp

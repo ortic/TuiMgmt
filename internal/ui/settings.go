@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"tuimgmt/internal/backup"
@@ -52,6 +53,7 @@ var (
 	kAuto       = key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "auto updates"))
 	kBackupSch  = key.NewBinding(key.WithKeys("b"), key.WithHelp("b", "daily backups"))
 	kBackupRem  = key.NewBinding(key.WithKeys("o"), key.WithHelp("o", "copy backups to"))
+	kRestic     = key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "restic"))
 	kUpgrade    = key.NewBinding(key.WithKeys("u"), key.WithHelp("u", "upgrade now"))
 	kReboot     = key.NewBinding(key.WithKeys("R"), key.WithHelp("R", "reboot"))
 )
@@ -112,7 +114,7 @@ func (s *settingsScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kInstallPHP, kRemovePHP, kEmail, kPorts, kAuto, kBackupSch, kBackupRem, kUpgrade, kReboot, kRefresh}
+	return []key.Binding{kMove, kInstallPHP, kRemovePHP, kEmail, kPorts, kAuto, kBackupSch, kBackupRem, kRestic, kUpgrade, kReboot, kRefresh}
 }
 
 func (s *settingsScreen) env(log func(string)) *bootstrap.Env {
@@ -305,6 +307,21 @@ func (s *settingsScreen) key(msg tea.KeyMsg) tea.Cmd {
 		f.text("port", "SSH port", port, "empty: 22")
 		f.check("now", "Copy now", true, "after the test login")
 		s.form, s.formKind, s.mode = f, "remote", modeForm
+	case "s":
+		f := newForm("restic repository", "Save")
+		f.intro = "After each daily run the backups also go into a restic repository: encrypted and deduplicated, with daily, weekly and monthly snapshots. restic is installed if needed. " +
+			"The password is made here (" + backup.ResticPass + "); without it nothing can be restored, so keep a copy elsewhere: sudo tuimgmt backup restic password. " +
+			"sftp: uses the key shown under o. Empty repository: no more snapshots."
+		f.text("repo", "Repository", s.data.state.BackupRestic, "/path, sftp:user@host:/path, s3:https://host/bucket, rest:https://host/path")
+		f.text("port", "SSH port", "", "sftp; empty: 22")
+		f.get("port").show = func() bool { return strings.HasPrefix(f.val("repo"), "sftp:") }
+		f.text("s3id", "S3 key ID", "", "")
+		f.text("s3key", "S3 secret key", "", "")
+		f.get("s3key").input.EchoMode = textinput.EchoPassword
+		isS3 := func() bool { return strings.HasPrefix(f.val("repo"), "s3:") }
+		f.get("s3id").show, f.get("s3key").show = isS3, isS3
+		f.check("now", "Snapshot now", true, "")
+		s.form, s.formKind, s.mode = f, "restic", modeForm
 	case "u":
 		return s.start("install updates", true, func(ctx context.Context, e *bootstrap.Env, note *string) error {
 			err := bootstrap.Upgrade(ctx, e)
@@ -410,6 +427,48 @@ func (s *settingsScreen) submit() tea.Cmd {
 			}
 			if target != "" && now {
 				return m.Sync(ctx, r)
+			}
+			return nil
+		})
+	case "restic":
+		repo := f.val("repo")
+		port, err := atoiOrZero(f.val("port"))
+		var r backup.Restic
+		if err == nil && repo != "" {
+			r, err = backup.ParseRestic(repo, port, f.val("s3id"), f.val("s3key"))
+		}
+		if err != nil {
+			f.err = err.Error()
+			return nil
+		}
+		now := f.on("now")
+		keep := s.data.state.BackupKeep
+		title := "restic repository " + r.Display()
+		if repo == "" {
+			title = "stop restic snapshots"
+		}
+		return s.start(title, true, func(ctx context.Context, e *bootstrap.Env, note *string) error {
+			sm, _ := s.deps.managers(nil)
+			m := backup.NewManager(e.Runner, e.Files, sm.DB)
+			m.Log = e.Log
+			if repo == "" {
+				if err := m.ResticOff(); err != nil {
+					return err
+				}
+			} else if err := m.ResticSet(ctx, r); err != nil {
+				return err
+			}
+			if err := bootstrap.UpdateState(e.Files, e.Paths.StateFile, func(st *bootstrap.State) error {
+				st.BackupRestic = r.Display()
+				return nil
+			}); err != nil {
+				return err
+			}
+			if repo != "" {
+				*note = "Keep the repository password somewhere else: sudo tuimgmt backup restic password"
+				if now {
+					return m.ResticSync(ctx, keep)
+				}
 			}
 			return nil
 		})
@@ -528,6 +587,11 @@ func (s *settingsScreen) View(width, height int) string {
 		rem += styleDim.Render(" (after each daily run)")
 	}
 	row("Copy backups to", rem+styleDim.Render("  o"))
+	rs := styleDim.Render("off")
+	if d.state.BackupRestic != "" {
+		rs = styleOK.Render(d.state.BackupRestic) + styleDim.Render(" (after each daily run)")
+	}
+	row("restic", rs+styleDim.Render("  s"))
 	upd := styleDim.Render("checking…")
 	if p := s.pending; p != nil {
 		switch {

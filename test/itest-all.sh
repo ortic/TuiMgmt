@@ -1,11 +1,14 @@
 #!/bin/sh
 # Runs every integration test on one Debian version and prints a summary:
 #   test/itest-all.sh 13        (or 12; logs in /tmp/tuimgmt-itest-<V>-<test>.log)
+# ITEST_NAME=<container> runs it in a container of that name instead of
+# tuimgmt-itest-<V> (for several runs at once).
 # Takes a while: run it in the background and look at the summary.
 set -u
 V=${1:-13}
 make -s build-all >/dev/null || exit 1
-LOG=/tmp/tuimgmt-itest-$V
+NAME=${ITEST_NAME:-tuimgmt-itest-$V}
+LOG=/tmp/$NAME
 pass=""; failed=""
 run() { # name command…
 	n=$1; shift
@@ -14,17 +17,17 @@ run() { # name command…
 }
 # one container set up with PHP for most tests
 run setup test/itest.sh "$V" --php
-for t in sites apps db users settings fw sftp backup security edit certs; do
+for t in sites apps db users settings fw sftp backup restic security edit certs; do
 	run "$t" "test/itest-$t.sh" "$V"
 done
-docker rm -f "tuimgmt-itest-$V" >/dev/null 2>&1
+docker rm -f "$NAME" >/dev/null 2>&1
 # these bring their own containers
 run interrupt test/itest-interrupt.sh "$V"
-docker rm -f "tuimgmt-itest-$V" >/dev/null 2>&1
+docker rm -f "$NAME" >/dev/null 2>&1
 run acme sh -c "test/itest.sh $V >/dev/null && test/itest-acme.sh $V"
-docker rm -f "tuimgmt-itest-$V" >/dev/null 2>&1
+docker rm -f "$NAME" >/dev/null 2>&1
 if make -s release VERSION=v9.9.9 >/dev/null 2>&1; then run dist test/itest-dist.sh "$V"; else failed="$failed dist(build)"; fi
 make -s build-all >/dev/null
-docker rm -f tuimgmt-pebble "tuimgmt-itest-$V" >/dev/null 2>&1
+docker rm -f tuimgmt-pebble "$NAME" >/dev/null 2>&1
 echo "debian $V passed:$pass"
 [ -z "$failed" ] || { echo "debian $V FAILED:$failed"; exit 1; }

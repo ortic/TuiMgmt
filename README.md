@@ -160,6 +160,20 @@ sudo tuimgmt backup remote sync                                 # copy now; off 
 
 Use a dedicated user on the target that owns only that folder. Restricting the key with rrsync is not supported, because the test login runs a short shell command there.
 
+**restic** (optional, alongside or instead of the copy): in Settings, `s` sets a restic repository. After each daily run the backups also go into it, encrypted and deduplicated. The repository keeps one snapshot per day (at least 7 days, or the backup count if that is higher), one per week for 8 weeks and one per month for 12 months. Repositories can be a local folder (e.g. a mounted disk), `sftp:user@host:/path` (logs in with the key above; the target needs only SFTP), `s3:https://host/bucket/prefix` (any S3 storage; the secret key is read from stdin) or `rest:https://host/path` (restic's REST server). restic is installed when needed. tuimgmt makes the repository password (`/etc/tuimgmt/restic.pass`); together with the S3 keys, it stays in root-only files and is never on a command line. **Keep a copy of the password elsewhere**: without it the snapshots can't be read.
+
+```sh
+sudo tuimgmt backup restic set sftp:backup@nas.example.com:/srv/restic/web1
+echo "$SECRET" | sudo tuimgmt backup restic set s3:https://s3.eu-central-1.amazonaws.com/my-bucket/web1 --s3-id AKIA…
+sudo tuimgmt backup restic password                  # write it down
+sudo tuimgmt backup restic sync                      # snapshot now
+sudo tuimgmt backup restic snapshots                 # list; ls <snapshot> shows the backups in one
+sudo tuimgmt backup restic fetch latest shop.example.com 20261216-033012   # back into place, then:
+sudo tuimgmt backup restore shop.example.com 20261216-033012 --files --db
+```
+
+On a new server, `restic set` with the old repository and the old password (`/etc/tuimgmt/restic.pass` put back first) opens the existing snapshots.
+
 ## HTTPS
 
 On the Sites screen, `h` gets a Let's Encrypt certificate for all domains of the selected site, or a site gets one when it is created. tuimgmt first checks that the domains point to this server; behind NAT or Cloudflare, tick "Skip DNS check". Then HTTP redirects to HTTPS. certbot's timer renews the certificates, and a hook reloads nginx afterwards. The Certificates screen lists them with the days left, and can test a renewal or delete a certificate.
@@ -256,13 +270,14 @@ test/itest-interrupt.sh 13       # setup killed in the middle of apt, then run a
 test/itest-security.sh 13        # a site user's symlink attacks etc. (after itest.sh)
 test/itest-edit.sh 13            # change names, www redirect, port (with Pebble)
 test/itest-acme.sh 13            # upgrade from an older build: challenges move to /var/www/acme
+test/itest-backup.sh 13          # backups, restore, schedule, rsync copy (after itest.sh)
+test/itest-restic.sh 13          # restic: local and sftp repository, fetch + restore (after itest.sh)
 test/itest.sh 12 && test/itest-sites.sh 12 && test/itest-certs.sh 12 && test/itest-fw.sh 12 && test/itest-db.sh 12 && test/itest-users.sh 12 && test/itest-settings.sh 12
 ```
 
 `itest-certs.sh` starts Pebble (Let's Encrypt's test CA) in a container `tuimgmt-pebble` on the network `tuimgmt-net`; `TUIMGMT_ACME_SERVER` points certbot at it. Remove both afterwards with `docker rm -f tuimgmt-pebble; docker network rm tuimgmt-net`.
 
-```
-```
+The container is `tuimgmt-itest-<V>`; with `ITEST_NAME=<name>` every script uses that one instead, so several test runs can go on at the same time.
 
 ## Flags
 

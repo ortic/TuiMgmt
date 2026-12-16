@@ -3,7 +3,7 @@
 #   make build-all && test/itest.sh 13 && test/itest-db.sh 13
 set -eu
 V=${1:-13}
-NAME=tuimgmt-itest-$V
+NAME=${ITEST_NAME:-tuimgmt-itest-$V}
 docker cp bin/tuimgmt-linux-amd64 "$NAME":/usr/local/bin/tuimgmt
 x() { docker exec "$NAME" "$@"; }
 t() { docker exec "$NAME" sh -c 'echo "exec docker-default" > /proc/self/attr/apparmor/exec 2>/dev/null || true; exec tuimgmt "$@"' sh "$@"; }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -46,7 +47,12 @@ func runBackup(args []string) error {
   schedule on|off [--keep N]      daily at about 03:30, keeps N per site (default %d)
   remote set user@host:/path [--port 22] | remote off | remote key | remote sync
       copies the backups there with rsync over SSH after every "run --all";
-      "key" prints the public key to put into the target's authorized_keys`, backup.DefaultKeep)
+      "key" prints the public key to put into the target's authorized_keys
+  restic set <repository> [--port 22] [--s3-id ID]  (s3: the secret key is read from stdin)
+      repository: /path, sftp:user@host:/path, s3:https://host/bucket[/prefix], rest:https://host/path
+  restic off | password | sync | snapshots | ls <snapshot> | fetch <snapshot> <domain> <time>
+      an encrypted, deduplicated copy after every "run --all"; keep the password somewhere else!
+      fetch brings a backup of a snapshot back, then "restore" it as usual`, backup.DefaultKeep)
 	if len(args) == 0 {
 		return usage
 	}
@@ -57,7 +63,8 @@ func runBackup(args []string) error {
 	keep := fs.Int("keep", 0, "backups kept per site")
 	files := fs.Bool("files", false, "restore: the files")
 	db := fs.Bool("db", false, "restore: the database")
-	port := fs.Int("port", 0, "remote set: SSH port of the target (default 22)")
+	port := fs.Int("port", 0, "remote set, restic set sftp: SSH port of the target (default 22)")
+	s3id := fs.String("s3-id", "", "restic set s3: access key ID (the secret key comes on stdin)")
 	replace := fs.Bool("replace", false, "restore --files: put the restored files in place of the current ones")
 	pos := parseInterspersed(fs, args[1:])
 	sm, _, _ := managers(false)
@@ -117,10 +124,21 @@ func runBackup(args []string) error {
 					fmt.Println("copied to", r)
 				}
 			}
+			if bm.ResticOn() {
+				err := bm.ResticSync(ctx, *keep)
+				audit(false, "backup restic sync", err)
+				if err != nil {
+					errs = append(errs, fmt.Errorf("restic: %w", err))
+				} else {
+					fmt.Println("restic snapshot made")
+				}
+			}
 		}
 		return errors.Join(errs...)
 	case "remote":
 		return runBackupRemote(ctx, bm, sm.F, pos, *port)
+	case "restic":
+		return runBackupRestic(ctx, bm, sm.F, pos, *port, *s3id, *keep)
 	case "list":
 		var domains []string
 		if len(pos) == 1 {
@@ -155,6 +173,9 @@ func runBackup(args []string) error {
 		_ = w.Flush()
 		if r, ok := remoteOf(sm.F); ok {
 			fmt.Println("copied to:", r)
+		}
+		if bm.ResticOn() {
+			fmt.Println("restic:", resticOf(sm.F))
 		}
 		fmt.Println("daily schedule:", map[bool]string{true: "on", false: "off"}[bm.Scheduled()], "·", bm.Last(ctx).Summary())
 		return nil
@@ -244,6 +265,7 @@ func runBackupRemote(ctx context.Context, bm *backup.Manager, f sys.Files, pos [
 	}
 	switch pos[0] {
 	case "key":
+		bm.Log = nil // only the key on stdout, for $(tuimgmt backup remote key)
 		k, err := bm.EnsureKey(ctx)
 		if err == nil {
 			fmt.Println(k)
@@ -280,6 +302,132 @@ func runBackupRemote(ctx context.Context, bm *backup.Manager, f sys.Files, pos [
 		audit(false, "backup sync to "+r.String(), err)
 		if err == nil {
 			fmt.Println("copied to", r)
+		}
+		return err
+	}
+	return usage
+}
+
+// resticOf is the restic repository as state.json shows it.
+func resticOf(f sys.Files) string {
+	st, _ := bootstrap.LoadState(f, sys.DefaultPaths().StateFile)
+	if st.BackupRestic == "" {
+		return "set"
+	}
+	return st.BackupRestic
+}
+
+func runBackupRestic(ctx context.Context, bm *backup.Manager, f sys.Files, pos []string, port int, s3id string, keep int) error {
+	usage := errors.New("usage: tuimgmt backup restic set <repository> [--port N] [--s3-id ID] | off | password | sync | snapshots | ls <snapshot> | fetch <snapshot> <domain> <time>")
+	if len(pos) == 0 {
+		return usage
+	}
+	need := func() error {
+		if !bm.ResticOn() {
+			return errors.New("no restic repository: tuimgmt backup restic set <repository>")
+		}
+		return nil
+	}
+	switch pos[0] {
+	case "set":
+		if len(pos) != 2 {
+			return usage
+		}
+		var s3key string
+		if strings.HasPrefix(pos[1], "s3:") {
+			line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+			s3key = strings.TrimSpace(line)
+		}
+		r, err := backup.ParseRestic(pos[1], port, s3id, s3key)
+		if err != nil {
+			return err
+		}
+		err = bm.ResticSet(ctx, r)
+		if err != nil && strings.HasPrefix(r.Repo, "sftp:") {
+			if k, kerr := bm.EnsureKey(ctx); kerr == nil {
+				err = fmt.Errorf("%w\nthe server logs in with this key (into authorized_keys on the target):\n%s", err, k)
+			}
+		}
+		if err == nil {
+			err = bootstrap.UpdateState(f, sys.DefaultPaths().StateFile, func(st *bootstrap.State) error {
+				st.BackupRestic = r.Display()
+				return nil
+			})
+		}
+		audit(false, "backup restic set "+r.Display(), err)
+		if err == nil {
+			fmt.Println("restic repository", r.Display(), "is ready; a snapshot is made after every scheduled run")
+			fmt.Println("keep its password somewhere else (without it nothing restores): tuimgmt backup restic password")
+		}
+		return err
+	case "off":
+		err := bm.ResticOff()
+		if err == nil {
+			err = bootstrap.UpdateState(f, sys.DefaultPaths().StateFile, func(st *bootstrap.State) error {
+				st.BackupRestic = ""
+				return nil
+			})
+		}
+		audit(false, "backup restic off", err)
+		if err == nil {
+			fmt.Println("no more snapshots; the repository and", backup.ResticPass, "stay")
+		}
+		return err
+	case "password":
+		p, err := bm.ResticPassword()
+		if err == nil {
+			fmt.Println(p)
+		}
+		return err
+	case "sync":
+		if err := need(); err != nil {
+			return err
+		}
+		err := bm.ResticSync(ctx, keep)
+		audit(false, "backup restic sync", err)
+		if err == nil {
+			fmt.Println("restic snapshot made")
+		}
+		return err
+	case "snapshots":
+		if err := need(); err != nil {
+			return err
+		}
+		ss, err := bm.ResticSnapshots(ctx)
+		if err != nil {
+			return err
+		}
+		for _, s := range ss {
+			fmt.Printf("%s  %s\n", s.ID, s.Time.Local().Format("2006-01-02 15:04:05"))
+		}
+		return nil
+	case "ls":
+		if len(pos) != 2 {
+			return usage
+		}
+		if err := need(); err != nil {
+			return err
+		}
+		list, err := bm.ResticFiles(ctx, pos[1])
+		if err != nil {
+			return err
+		}
+		for _, l := range list {
+			d, t, _ := strings.Cut(l, "/")
+			fmt.Println(d, t)
+		}
+		return nil
+	case "fetch":
+		if len(pos) != 4 {
+			return usage
+		}
+		if err := need(); err != nil {
+			return err
+		}
+		b, err := bm.ResticFetch(ctx, pos[1], pos[2], pos[3])
+		audit(false, "backup restic fetch "+pos[2]+" "+pos[3], err)
+		if err == nil {
+			fmt.Printf("%s is back; now e.g.: tuimgmt backup restore %s %s --files --db\n", b.Dir, b.Site, b.Stamp)
 		}
 		return err
 	}

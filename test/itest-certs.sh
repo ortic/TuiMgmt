@@ -5,7 +5,7 @@
 #   make build-all && test/itest.sh 13 && test/itest-certs.sh 13
 set -eu
 V=${1:-13}
-NAME=tuimgmt-itest-$V
+NAME=${ITEST_NAME:-tuimgmt-itest-$V}
 docker network create tuimgmt-net >/dev/null 2>&1 || true
 if ! docker inspect tuimgmt-pebble >/dev/null 2>&1; then
   docker run -d --name tuimgmt-pebble --network tuimgmt-net --network-alias pebble \

@@ -49,6 +49,7 @@ type State struct {
 	BackupKeep   int       `json:"backup_keep,omitempty"`   // backups per site; 0: the default
 	BackupRemote string    `json:"backup_remote,omitempty"` // user@host:/path the backups are copied to
 	BackupPort   int       `json:"backup_port,omitempty"`   // its SSH port; 0: 22
+	BackupRestic string    `json:"backup_restic,omitempty"` // restic repository (shown; the settings are in /etc/tuimgmt/restic.env)
 }
 
 // LoadState reads state.json.
@@ -589,6 +590,7 @@ func stepState(_ context.Context, e *Env, o Options) (bool, error) {
 		}
 		s.PortMin, s.PortMax, s.BackupKeep = old.PortMin, old.PortMax, old.BackupKeep
 		s.BackupRemote, s.BackupPort = old.BackupRemote, old.BackupPort
+		s.BackupRestic = old.BackupRestic
 	}
 	if s.SetupAt.IsZero() {
 		s.SetupAt = time.Now().UTC().Truncate(time.Second)

@@ -4,7 +4,7 @@
 #   make build-all && test/itest.sh 13 && test/itest-fw.sh 13
 set -eu
 V=${1:-13}
-NAME=tuimgmt-itest-$V
+NAME=${ITEST_NAME:-tuimgmt-itest-$V}
 docker cp bin/tuimgmt-linux-amd64 "$NAME":/usr/local/bin/tuimgmt
 x() { docker exec "$NAME" "$@"; }
 SSHC=""   # SSH_CONNECTION the commands see: "client-ip client-port server-ip server-port"
