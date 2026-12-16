@@ -176,7 +176,15 @@ tuimgmt backup restore shop.example.com 20261216-033012 --files --replace --db
 tuimgmt backup schedule on --keep 14       # off turns it off
 ```
 
-The backups live on the same server: copy `/var/backups/tuimgmt/` elsewhere too (e.g. `rsync` from another machine). A failed scheduled backup shows on the Dashboard.
+**Copies on another host**: backups on the same server don't help if the server is lost. In Settings, `o` sets a target `user@host:/path`. After each daily run, tuimgmt copies the backups there with rsync over SSH, as a mirror, so backups pruned here are pruned there too. The target only needs SSH and rsync. tuimgmt makes an SSH key of its own (`/root/.ssh/tuimgmt_backup`); put its public key into the target user's `authorized_keys` first. The target's host key is remembered on the first login. A failed backup or copy shows on the Dashboard.
+
+```sh
+sudo tuimgmt backup remote key                                  # the public key, on one line
+sudo tuimgmt backup remote set backup@nas.example.com:/srv/web1 [--port 2222]   # tests the login
+sudo tuimgmt backup remote sync                                 # copy now; off stops copying
+```
+
+Use a dedicated user on the target that owns only that folder. Restricting the key with rrsync is not supported, because the test login runs a short shell command there.
 
 ## HTTPS
 
