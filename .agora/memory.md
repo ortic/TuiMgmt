@@ -26,3 +26,4 @@
 - Own nginx directives: `/etc/nginx/tuimgmt/custom/<domain>/*.conf` is a glob include in every vhost (a glob with no match is fine for nginx; a plain missing file would break nginx -t). Tested in `test/itest-edit.sh`, which also leaves the tuimgmt-pebble container running: remove it afterwards.
 - Release extras: `scripts/mkdeb.sh` builds the .deb (part of `make release`); `test/itest-dist.sh V` after `make release VERSION=v9.9.9` tests dpkg -i and `tuimgmt update` (serves dist/ with python http.server on port 18765, reached from the container via the docker gateway; TUIMGMT_BASE points update at it).
 - Whole suite: `test/itest-all.sh 12|13` (~15 min each, run in background); prints ok/FAIL per test and cleans up its containers.
+- CI/release use `go-version: 1.27.x` + check-latest (not go.mod: its `go 1.26.0` minimum has stdlib vulns that govulncheck flags). Check CI with `gh run list -R ortic/TuiMgmt`.
