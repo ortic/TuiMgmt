@@ -46,6 +46,7 @@ var (
 	kEnv        = key.NewBinding(key.WithKeys("v"), key.WithHelp("v", ".env"))
 	kLog        = key.NewBinding(key.WithKeys("l", "o"), key.WithHelp("l/o", "stderr/stdout"))
 	kBack       = key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back"))
+	kAppEdit    = key.NewBinding(key.WithKeys("e"), key.WithHelp("e", "edit"))
 )
 
 type appsScreen struct {
@@ -60,7 +61,8 @@ type appsScreen struct {
 	mode     screenMode
 	form     *form
 	target   supervisor.Program
-	formKind string // new, deploy, delete
+	formKind string       // new, edit, deploy, delete
+	phpSites []sites.Site // for the queue worker preset
 	busy     string
 	msg      string
 	msgErr   bool
@@ -80,7 +82,7 @@ func (a *appsScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kStart, kStop, kRestart, kDeploy, kEnv, kLog, kRestartAll, kNew, kDelete}
+	return []key.Binding{kMove, kStart, kStop, kRestart, kDeploy, kEnv, kLog, kRestartAll, kNew, kAppEdit, kDelete}
 }
 
 func (a *appsScreen) load() tea.Cmd {
@@ -231,6 +233,16 @@ func (a *appsScreen) key(msg tea.KeyMsg) tea.Cmd {
 			return nil
 		}
 		a.openDeploy(p)
+	case "e":
+		if !p.Managed {
+			a.msg, a.msgErr, a.logs = "tuimgmt didn't make "+p.Name+"; edit "+p.Conf+" by hand", true, nil
+			return nil
+		}
+		if p.Site != "" && p.Kind != "queue" {
+			a.msg, a.msgErr, a.logs = p.Name+" is the app of "+p.Site+": change its port on the Sites screen (c)", true, nil
+			return nil
+		}
+		a.openEdit(p)
 	case "v":
 		return a.editEnv(p)
 	case "l", "o":
@@ -324,15 +336,68 @@ func (a *appsScreen) openDeploy(p supervisor.Program) {
 	a.form, a.target, a.formKind, a.mode = f, p, "deploy", modeForm
 }
 
+const presetQueue = "Laravel queue worker"
+
 func (a *appsScreen) openNew() {
 	f := newForm("New program", "Create")
-	f.intro = "A Supervisor program that isn't the app of a site, e.g. a queue worker. Apps of sites are made on the Sites screen."
-	f.text("name", "Name", "", "letters, digits, - and _")
-	f.text("user", "Run as user", "", "an existing Linux user, not root")
-	f.text("command", "Command", "", "absolute path and arguments")
-	f.text("dir", "Directory", "", "working directory (optional)")
+	f.intro = "A Supervisor program that isn't the app of a site, e.g. a worker. Apps of sites are made on the Sites screen."
+	a.phpSites = nil
+	if sm, _ := a.deps.managers(nil); sm != nil {
+		if ss, err := sm.List(); err == nil {
+			for _, s := range ss {
+				if s.Managed && s.Type == sites.PHP {
+					a.phpSites = append(a.phpSites, s)
+				}
+			}
+		}
+	}
+	generic := func() bool { return true }
+	if len(a.phpSites) > 0 {
+		names := make([]string, len(a.phpSites))
+		for i, s := range a.phpSites {
+			names[i] = s.Domain
+		}
+		kind := f.choice("kind", "Kind", []string{"program", presetQueue}, 0, "")
+		generic = func() bool { return kind.options[kind.sel] == "program" }
+		queue := func() bool { return !generic() }
+		f.choice("site", "PHP site", names, 0, "php artisan queue:work in its folder, as its user").show = queue
+		f.text("queue", "Queues", "default", "comma-separated, in order of priority").show = queue
+	}
+	f.text("name", "Name", "", "letters, digits, - and _").show = generic
+	f.text("user", "Run as user", "", "an existing Linux user, not root").show = generic
+	f.text("command", "Command", "", "absolute path and arguments").show = generic
+	f.text("dir", "Directory", "", "working directory (optional)").show = generic
 	f.text("procs", "Processes", "1", "how many copies run (1–32)")
 	a.form, a.formKind, a.mode = f, "new", modeForm
+}
+
+func (a *appsScreen) openEdit(p supervisor.Program) {
+	f := newForm("Edit program "+p.Name, "Save")
+	f.intro = "Writes " + p.Conf + " again; Supervisor restarts the program if anything changed."
+	if p.Kind != "queue" {
+		f.text("user", "Run as user", p.User, "an existing Linux user, not root")
+	}
+	f.text("command", "Command", p.Command, "absolute path and arguments")
+	f.text("dir", "Directory", p.Directory, "working directory (optional)")
+	f.text("procs", "Processes", strconv.Itoa(max(1, p.Numprocs)), "how many copies run (1–32)")
+	stop := p.StopWait
+	if stop == 0 {
+		stop = 15
+	}
+	f.text("stop", "Stop wait", strconv.Itoa(stop), "seconds a stop waits for the program before killing it")
+	a.form, a.target, a.formKind, a.mode = f, p, "edit", modeForm
+}
+
+// checkUser refuses root and unknown users for a program.
+func checkUser(ctx context.Context, sup *supervisor.Manager, user string) error {
+	res, err := sup.R.Query(ctx, "id", "-u", user)
+	if err != nil {
+		return fmt.Errorf("no user %s", user)
+	}
+	if strings.TrimSpace(res.Stdout) == "0" {
+		return fmt.Errorf("programs don't run as root here")
+	}
+	return nil
 }
 
 func (a *appsScreen) openDelete(p supervisor.Program) {
@@ -361,6 +426,35 @@ func (a *appsScreen) submit() tea.Cmd {
 		return a.start("delete "+p.Name, func(ctx context.Context, _ *sites.Manager, sup *supervisor.Manager) error {
 			return sup.Remove(ctx, p)
 		})
+	case "edit":
+		n, err1 := strconv.Atoi(f.val("procs"))
+		stop, err2 := strconv.Atoi(f.val("stop"))
+		if err1 != nil || err2 != nil || stop < 1 {
+			f.err = "processes and stop wait must be numbers"
+			return nil
+		}
+		np := p
+		if p.Kind != "queue" {
+			np.User = f.val("user")
+		}
+		np.Command, np.Directory, np.Numprocs, np.StopWait = f.val("command"), f.val("dir"), n, stop
+		if stop == 15 && p.StopWait == 0 {
+			np.StopWait = 0
+		}
+		if err := np.Validate(); err != nil {
+			f.err = err.Error()
+			return nil
+		}
+		return a.start("save "+np.Name, func(ctx context.Context, _ *sites.Manager, sup *supervisor.Manager) error {
+			if err := checkUser(ctx, sup, np.User); err != nil {
+				return err
+			}
+			changed, err := sup.Apply(ctx, np)
+			if err == nil && !changed {
+				sup.Log("nothing changed")
+			}
+			return err
+		})
 	case "new":
 		n, err := strconv.Atoi(f.val("procs"))
 		if err != nil {
@@ -369,6 +463,14 @@ func (a *appsScreen) submit() tea.Cmd {
 		}
 		np := supervisor.Program{Name: f.val("name"), User: f.val("user"), Command: f.val("command"),
 			Directory: f.val("dir"), Numprocs: n, Managed: true}
+		if len(a.phpSites) > 0 && f.val("kind") == presetQueue {
+			site := a.phpSites[f.get("site").sel]
+			if err := sites.ValidQueue(f.val("queue")); err != nil {
+				f.err = err.Error()
+				return nil
+			}
+			np = site.QueueProgram(n, f.val("queue"))
+		}
 		if err := np.Validate(); err != nil {
 			f.err = err.Error()
 			return nil
@@ -380,14 +482,10 @@ func (a *appsScreen) submit() tea.Cmd {
 			}
 		}
 		return a.start("create "+np.Name, func(ctx context.Context, _ *sites.Manager, sup *supervisor.Manager) error {
-			res, err := sup.R.Query(ctx, "id", "-u", np.User)
-			if err != nil {
-				return fmt.Errorf("no user %s", np.User)
+			if err := checkUser(ctx, sup, np.User); err != nil {
+				return err
 			}
-			if strings.TrimSpace(res.Stdout) == "0" {
-				return fmt.Errorf("programs don't run as root here")
-			}
-			_, err = sup.Apply(ctx, np)
+			_, err := sup.Apply(ctx, np)
 			return err
 		})
 	}

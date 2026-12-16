@@ -34,14 +34,25 @@ type Program struct {
 	Directory string `json:"directory"`
 	User      string `json:"user"`
 	Numprocs  int    `json:"numprocs,omitempty"`
-	Site      string `json:"site,omitempty"`     // domain of the site it serves
-	Port      int    `json:"port,omitempty"`     // given to the app as PORT
-	Health    string `json:"health,omitempty"`   // path checked after a deploy
-	Binary    string `json:"binary,omitempty"`   // the file a deploy replaces
-	EnvFile   string `json:"env_file,omitempty"` // KEY=value file put into the environment
+	Site      string `json:"site,omitempty"`      // domain of the site it serves
+	Port      int    `json:"port,omitempty"`      // given to the app as PORT
+	Health    string `json:"health,omitempty"`    // path checked after a deploy
+	Binary    string `json:"binary,omitempty"`    // the file a deploy replaces
+	EnvFile   string `json:"env_file,omitempty"`  // KEY=value file put into the environment
+	Requires  string `json:"requires,omitempty"`  // starts only once this file is there (e.g. server.js)
+	StopWait  int    `json:"stop_wait,omitempty"` // seconds a stop waits before KILL; 0: 15
+	Kind      string `json:"kind,omitempty"`      // preset it was made with: rust, node, queue, ""
 
 	Managed bool   `json:"-"` // written by tuimgmt
 	Conf    string `json:"-"` // path of the .conf file
+}
+
+// Needs is the file that must be there before the program starts.
+func (p Program) Needs() string {
+	if p.Binary != "" {
+		return p.Binary
+	}
+	return p.Requires
 }
 
 // OutLog and ErrLog are the program's log files.
@@ -59,7 +70,7 @@ func (p Program) Validate() error {
 	if strings.TrimSpace(p.Command) == "" {
 		return errors.New("command is empty")
 	}
-	for _, s := range []string{p.Command, p.Directory, p.Health, p.Binary, p.EnvFile} {
+	for _, s := range []string{p.Command, p.Directory, p.Health, p.Binary, p.EnvFile, p.Requires} {
 		if err := validate.OneLine(s); err != nil {
 			return err
 		}
@@ -74,6 +85,12 @@ func (p Program) Validate() error {
 	}
 	if p.Numprocs < 0 || p.Numprocs > 32 {
 		return errors.New("numprocs must be between 1 and 32")
+	}
+	if p.Numprocs > 1 && p.Port != 0 {
+		return errors.New("an app with a port runs as one process")
+	}
+	if p.StopWait < 0 || p.StopWait > 86400 {
+		return errors.New("stop wait must be between 1 and 86400 seconds")
 	}
 	return nil
 }
@@ -111,10 +128,12 @@ func Render(p Program, env [][2]string, autostart bool) ([]byte, error) {
 startsecs=2
 startretries=3
 stopsignal=TERM
-stopwaitsecs=15
-stopasgroup=true
-killasgroup=true
 `)
+	stop := p.StopWait
+	if stop == 0 {
+		stop = 15
+	}
+	fmt.Fprintf(&b, "stopwaitsecs=%d\nstopasgroup=true\nkillasgroup=true\n", stop)
 	fmt.Fprintf(&b, "stdout_logfile=%s\nstdout_logfile_maxbytes=10MB\nstdout_logfile_backups=5\n", p.OutLog())
 	fmt.Fprintf(&b, "stderr_logfile=%s\nstderr_logfile_maxbytes=10MB\nstderr_logfile_backups=5\n", p.ErrLog())
 	if len(env) > 0 {
@@ -367,7 +386,8 @@ func (m *Manager) Apply(ctx context.Context, p Program) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	autostart := p.Binary == "" || m.F.Exists(p.Binary)
+	need := p.Needs()
+	autostart := need == "" || m.F.Exists(need)
 	conf, err := Render(p, env, autostart)
 	if err != nil {
 		return false, err
@@ -385,7 +405,11 @@ func (m *Manager) Apply(ctx context.Context, p Program) (bool, error) {
 		return true, err
 	}
 	if !autostart {
-		m.log("%s isn't there yet; the app starts after the first deploy", p.Binary)
+		if p.Binary != "" {
+			m.log("%s isn't there yet; the app starts after the first deploy", need)
+		} else {
+			m.log("%s isn't there yet; start the app once it is", need)
+		}
 	}
 	return true, nil
 }
@@ -397,6 +421,12 @@ func (m *Manager) Control(ctx context.Context, action, name string) error {
 	}
 	if err := validate.Program(name); err != nil {
 		return err
+	}
+	if p, ok := m.Get(name); ok && p.Managed && action != "stop" && p.Needs() != "" {
+		// the file it waited for may be there now: turn autostart on
+		if _, err := m.Apply(ctx, p); err != nil {
+			return err
+		}
 	}
 	_, err := m.exec(ctx, "supervisorctl", action, name+":*")
 	return err

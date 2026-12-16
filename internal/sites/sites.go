@@ -472,6 +472,9 @@ type CreateOptions struct {
 	// name in app/ (default: the user name).
 	App    bool
 	Binary string
+	// Node runs Binary (default server.js) in app/ with Node.js instead of
+	// a binary; nodejs is installed when it isn't yet.
+	Node   bool
 	Health string // health check path for deploys, e.g. /health
 	// DB makes a MariaDB database and user named after the domain and
 	// writes DATABASE_URL into .env.
@@ -496,6 +499,45 @@ func (s Site) Program(binary, health string) supervisor.Program {
 	return supervisor.Program{
 		Name: s.ProgramName(), Command: bin, Directory: s.AppDir(), User: s.User,
 		Site: s.Domain, Port: s.Port, Health: health, Binary: bin, EnvFile: s.EnvFile(), Managed: true,
+	}
+}
+
+// ValidQueue checks queue names for QueueProgram (comma-separated).
+func ValidQueue(q string) error {
+	if q != "" && !regexp.MustCompile(`^[A-Za-z0-9_.-]+(,[A-Za-z0-9_.-]+)*$`).MatchString(q) {
+		return fmt.Errorf("queue: names of letters, digits, . _ -, separated by commas")
+	}
+	return nil
+}
+
+// QueueProgram is a Laravel queue worker of a PHP site: `php artisan
+// queue:work` in the site's folder, procs processes. It starts once artisan
+// is there. Stop waits up to an hour so running jobs can finish.
+func (s Site) QueueProgram(procs int, queue string) supervisor.Program {
+	cmd := "/usr/bin/php" + s.PHPVersion + " artisan queue:work --sleep=3 --tries=3 --max-time=3600"
+	if queue != "" && queue != "default" {
+		cmd += " --queue=" + queue
+	}
+	return supervisor.Program{
+		Name: s.ProgramName() + "-queue", Command: cmd, Directory: s.Dir(), User: s.User, Numprocs: procs,
+		Site: s.Domain, Requires: s.Dir() + "/artisan", StopWait: 3600, Managed: true, Kind: "queue",
+	}
+}
+
+// NodeBin is Debian's Node.js (package nodejs).
+const NodeBin = "/usr/bin/node"
+
+// NodeProgram is the Supervisor program of a proxy site whose app is a
+// Node.js script in app/ (entry, default server.js). It starts once the
+// script is there; deploys are copying the files, then restart.
+func (s Site) NodeProgram(entry, health string) supervisor.Program {
+	if entry == "" {
+		entry = "server.js"
+	}
+	script := s.AppDir() + "/" + entry
+	return supervisor.Program{
+		Name: s.ProgramName(), Command: NodeBin + " " + script, Directory: s.AppDir(), User: s.User,
+		Site: s.Domain, Port: s.Port, Health: health, Requires: script, EnvFile: s.EnvFile(), Managed: true, Kind: "node",
 	}
 }
 
@@ -564,7 +606,7 @@ func (m *Manager) Create(ctx context.Context, s Site, o CreateOptions) error {
 	if err := s.Validate(); err != nil {
 		return err
 	}
-	if o.Binary != "" && !regexp.MustCompile(`^[A-Za-z0-9._-]+$`).MatchString(o.Binary) {
+	if o.Binary != "" && !regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*$`).MatchString(o.Binary) {
 		return errors.New("binary: a file name like myapp")
 	}
 	if o.Health != "" {
@@ -633,7 +675,16 @@ func (m *Manager) Create(ctx context.Context, s Site, o CreateOptions) error {
 		return err
 	}
 	if s.Type == Proxy && o.App {
-		if _, err := m.Sup.Apply(ctx, s.Program(o.Binary, o.Health)); err != nil {
+		p := s.Program(o.Binary, o.Health)
+		if o.Node {
+			p = s.NodeProgram(o.Binary, o.Health)
+			if !m.F.Exists(NodeBin) {
+				if _, err := m.exec(ctx, "apt-get", "install", "-y", "-q", "nodejs"); err != nil {
+					return fmt.Errorf("site is online, but Node.js couldn't be installed: %w", err)
+				}
+			}
+		}
+		if _, err := m.Sup.Apply(ctx, p); err != nil {
 			return fmt.Errorf("site is online, but the app couldn't be set up: %w", err)
 		}
 	}
@@ -975,6 +1026,16 @@ func (m *Manager) Delete(ctx context.Context, s Site, o DeleteOptions) error {
 	if p, ok := m.Sup.Get(s.ProgramName()); ok {
 		if err := m.Sup.Remove(ctx, p); err != nil {
 			return err
+		}
+	}
+	// other programs of the site, e.g. queue workers
+	if ps, err := m.Sup.List(); err == nil {
+		for _, p := range ps {
+			if p.Managed && p.Site == s.Domain && p.Name != s.ProgramName() {
+				if err := m.Sup.Remove(ctx, p); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	tx := sys.NewTxn(m.F)

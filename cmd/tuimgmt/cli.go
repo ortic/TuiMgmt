@@ -108,7 +108,8 @@ func runSite(args []string) error {
 			https   = fs.Bool("https", false, "get a Let's Encrypt certificate right away")
 			hsts    = fs.Bool("hsts", false, "with --https: send HSTS")
 			skipDNS = fs.Bool("skip-dns-check", false, "with --https: don't check the DNS records first")
-			binary  = fs.String("binary", "", "proxy: file name of the app in app/ (default: the user name)")
+			binary  = fs.String("binary", "", "proxy: file name of the app in app/ (default: the user name; with --node: server.js)")
+			node    = fs.Bool("node", false, "proxy: the app is a Node.js script in app/ (installs nodejs if needed)")
 			health  = fs.String("health", "", "proxy: health check path for deploys, e.g. /health")
 		)
 		_ = fs.Parse(args[1:])
@@ -137,7 +138,7 @@ func runSite(args []string) error {
 				s.PHPVersion = vs[len(vs)-1]
 			}
 		}
-		err := sm.Create(ctx, s, sites.CreateOptions{App: !*noApp, Binary: *binary, Health: *health, DB: *db,
+		err := sm.Create(ctx, s, sites.CreateOptions{App: !*noApp, Binary: *binary, Node: *node, Health: *health, DB: *db,
 			HTTPS: *https, TLS: sites.HTTPSOptions{HSTS: *hsts, SkipDNS: *skipDNS}})
 		audit(*dryRun, "site add "+s.Domain, err)
 		if err != nil {
@@ -145,7 +146,9 @@ func runSite(args []string) error {
 		}
 		printPlanned(d)
 		fmt.Printf("Site %s (%s) is set up in %s\n", s.Domain, s.Type, s.Dir())
-		if s.Type == sites.Proxy {
+		if s.Type == sites.Proxy && *node {
+			fmt.Printf("The app gets PORT=%d. Put it into %s, then: tuimgmt app start %s\n", s.Port, s.AppDir(), s.ProgramName())
+		} else if s.Type == sites.Proxy {
 			fmt.Printf("The app gets PORT=%d. Deploy it with: tuimgmt app deploy %s <binary>\n", s.Port, s.ProgramName())
 		}
 		return nil
@@ -255,17 +258,26 @@ func runSite(args []string) error {
 	return fmt.Errorf("unknown command site %s", args[0])
 }
 
-// runApp is `tuimgmt app list|start|stop|restart|deploy`.
+// runApp is `tuimgmt app list|start|stop|restart|deploy|queue|edit`.
 func runApp(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: tuimgmt app list|start|stop|restart|deploy [flags]")
+		return fmt.Errorf(`usage: tuimgmt app list | start|stop|restart <name> | deploy <name> [file]
+  queue <php site> [--procs 1] [--queue default]        Laravel queue worker
+  edit <name> [--command c] [--dir d] [--user u] [--procs n] [--stop-wait s]`)
 	}
 	ctx, cancel := signalCtx()
 	defer cancel()
 	fs := flag.NewFlagSet("app "+args[0], flag.ExitOnError)
 	dryRun := fs.Bool("dry-run", false, "show what would change, change nothing")
-	_ = fs.Parse(args[1:])
-	_, sup, d := managers(*dryRun)
+	procs := fs.Int("procs", 0, "queue/edit: number of processes")
+	queue := fs.String("queue", "", "queue: queues to work, comma-separated (default: default)")
+	command := fs.String("command", "", "edit: new command")
+	dir := fs.String("dir", "", "edit: new working directory")
+	user := fs.String("user", "", "edit: run as this user")
+	stopWait := fs.Int("stop-wait", 0, "edit: seconds a stop waits before killing")
+	pos := parseInterspersed(fs, args[1:])
+	_ = fs.Parse(pos)
+	sm, sup, d := managers(*dryRun)
 	switch args[0] {
 	case "list":
 		ps, err := sup.List()
@@ -307,6 +319,64 @@ func runApp(args []string) error {
 		printPlanned(d)
 		if err == nil {
 			fmt.Println("Deployed", p.Name)
+		}
+		return err
+	case "queue":
+		s, ok := sm.Get(fs.Arg(0))
+		if fs.NArg() != 1 || !ok || s.Type != sites.PHP {
+			return fmt.Errorf("usage: tuimgmt app queue <php site> [--procs n] [--queue a,b]")
+		}
+		if err := sites.ValidQueue(*queue); err != nil {
+			return err
+		}
+		p := s.QueueProgram(max(1, *procs), *queue)
+		if _, ok := sup.Get(p.Name); ok {
+			return fmt.Errorf("%s exists already: change it with tuimgmt app edit %s", p.Name, p.Name)
+		}
+		_, err := sup.Apply(ctx, p)
+		audit(*dryRun, "app queue "+s.Domain, err)
+		printPlanned(d)
+		if err == nil {
+			fmt.Printf("Queue worker %s: %s in %s (starts once artisan is there: tuimgmt app start %s)\n", p.Name, p.Command, p.Directory, p.Name)
+		}
+		return err
+	case "edit":
+		if fs.NArg() != 1 {
+			return fmt.Errorf("usage: tuimgmt app edit <name> [--command c] [--dir d] [--user u] [--procs n] [--stop-wait s]")
+		}
+		p, ok := sup.Get(fs.Arg(0))
+		if !ok || !p.Managed {
+			return fmt.Errorf("no program %s made by tuimgmt", fs.Arg(0))
+		}
+		if p.Site != "" && p.Kind != "queue" && (*command != "" || *dir != "" || *user != "" || *procs != 0) {
+			return fmt.Errorf("%s is the app of %s: only --stop-wait can change here; the port with tuimgmt site edit", p.Name, p.Site)
+		}
+		if *user != "" && p.Kind == "queue" {
+			return fmt.Errorf("a queue worker runs as its site's user")
+		}
+		if *command != "" {
+			p.Command = *command
+		}
+		if *dir != "" {
+			p.Directory = *dir
+		}
+		if *user != "" {
+			p.User = *user
+		}
+		if *procs != 0 {
+			p.Numprocs = *procs
+		}
+		if *stopWait != 0 {
+			p.StopWait = *stopWait
+		}
+		if res, err := sup.R.Query(ctx, "id", "-u", p.User); err != nil || strings.TrimSpace(res.Stdout) == "0" {
+			return fmt.Errorf("user %s: unknown or root", p.User)
+		}
+		changed, err := sup.Apply(ctx, p)
+		audit(*dryRun, "app edit "+p.Name, err)
+		printPlanned(d)
+		if err == nil && !changed {
+			fmt.Println("nothing changed")
 		}
 		return err
 	}

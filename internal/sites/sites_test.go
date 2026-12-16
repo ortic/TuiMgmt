@@ -263,3 +263,20 @@ func TestCanonicalRedirect(t *testing.T) {
 		}
 	}
 }
+
+func TestNodeAndQueuePrograms(t *testing.T) {
+	s := Site{Domain: "api.ch", User: "api", Type: Proxy, Port: 8001}
+	p := s.NodeProgram("", "/health")
+	if p.Command != "/usr/bin/node /home/api/htdocs/api.ch/app/server.js" || p.Requires != "/home/api/htdocs/api.ch/app/server.js" || p.Binary != "" || p.Port != 8001 {
+		t.Errorf("node: %+v", p)
+	}
+	q := Site{Domain: "blog.ch", User: "blog", Type: PHP, PHPVersion: "8.6"}.QueueProgram(2, "high,default")
+	if q.Name != "blog-ch-queue" || q.Command != "/usr/bin/php8.6 artisan queue:work --sleep=3 --tries=3 --max-time=3600 --queue=high,default" || q.Numprocs != 2 || q.Site != "blog.ch" {
+		t.Errorf("queue: %+v", q)
+	}
+	for _, bad := range []string{"a b", "a;b", ",a", "a,"} {
+		if ValidQueue(bad) == nil {
+			t.Errorf("queue %q accepted", bad)
+		}
+	}
+}

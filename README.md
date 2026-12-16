@@ -112,6 +112,12 @@ tuimgmt site edit shop.example.ch --redirect-to none
 
 With HTTPS, new names are added to the certificate. The domain, user and type of a site can't change.
 
+**Node.js apps**: choose "Node.js" as the app of a proxy site, or run `tuimgmt site add --domain api.example.com --node [--binary main.js]`. Debian's `nodejs` gets installed if it's missing. Supervisor runs `/usr/bin/node app/server.js`; copy the files into `app/`, then start the app (`s` in Apps, or `tuimgmt app start <program>`). It turns on autostart once the script is there.
+
+**Laravel queue workers**: in Apps, `n` → kind "Laravel queue worker", or `tuimgmt app queue blog.example.com [--procs 2] [--queue high,default]`. This runs `php artisan queue:work` in the PHP site's folder, as the site's user, and gives running jobs up to an hour to finish on stop. Deleting the site removes its worker.
+
+**Editing a program**: `e` in Apps, or `tuimgmt app edit <name> [--command …] [--dir …] [--user …] [--procs n] [--stop-wait s]`. This changes the command, folder, user, number of processes and stop wait. The app of a site keeps its command; its port changes with `site edit`.
+
 ## HTTPS
 
 On the Sites screen, `h` gets a Let's Encrypt certificate for all domains of the selected site, or a site gets one when it is created. tuimgmt first checks that the domains point to this server; behind NAT or Cloudflare, tick "Skip DNS check". Then HTTP redirects to HTTPS. certbot's timer renews the certificates, and a hook reloads nginx afterwards. The Certificates screen lists them with the days left, and can test a renewal or delete a certificate.

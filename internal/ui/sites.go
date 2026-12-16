@@ -294,7 +294,9 @@ func (s *sitesScreen) openNew() {
 	app := f.check("app", "Create the app", true, "a Supervisor program for the binary in app/")
 	app.show = isProxy
 	withApp := func() bool { return isProxy() && app.on }
-	f.text("binary", "Binary name", "", "file name in app/; empty: the user name").show = withApp
+	kind := f.choice("kind", "App", []string{"Rust binary", "Node.js"}, 0, "Node.js: node runs a script in app/ (nodejs is installed if needed)")
+	kind.show = withApp
+	f.text("binary", "File name", "", "in app/; empty: the user name (Rust) or server.js (Node)").show = withApp
 	f.text("health", "Health check", "/", "path that must answer below 500 after a deploy").show = withApp
 	f.check("db", "Database", false, "MariaDB database + user named after the domain; DATABASE_URL goes into .env").show = func() bool {
 		return typ.options[typ.sel] != string(sites.Static)
@@ -333,6 +335,7 @@ func (s *sitesScreen) submitNew() tea.Cmd {
 		}
 		site.Port, site.StaticPath = p, f.val("static")
 		opts.App, opts.Binary, opts.Health = f.on("app"), f.val("binary"), f.val("health")
+		opts.Node = opts.App && f.val("kind") == "Node.js"
 	case sites.PHP:
 		site.PHPVersion = f.val("php")
 	}
