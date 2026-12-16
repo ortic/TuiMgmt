@@ -37,3 +37,4 @@
 - Redis ACL: key patterns don't filter SCAN/RANDOMKEY/DBSIZE/PUBSUB CHANNELS (checked on 7.0 and 8.0) → denied per site user. ACL rule changes reach existing servers via the setup step (redis.Refresh).
 - Text a site user controls (task/app output, key comments, SQL results, logs) must go through lg.Clean / cleanLines before it is shown: escape sequences would reach the admin's terminal.
 - Basic auth (21): `test/itest-auth.sh V` after itest.sh. Files written by sys.Files are root:root after the atomic rename → chgrp www-data after every write (also after a rollback). UI: log lines prefixed `notePrefix` ("note: ") are shown after a successful op (generated passwords; titles go to the audit log, so never put secrets there).
+- Redirect sites (22): `Site.HasFiles()` is false for them (no user/Dir); anything that uses `s.Dir()`/`s.User` (backups, tasks, attach, delete options, UI keys) must check it. `test/itest-redirect.sh V` after itest.sh.

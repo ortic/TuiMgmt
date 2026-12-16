@@ -3,6 +3,7 @@ package ui
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -335,5 +336,45 @@ func TestSiteBackupsView(t *testing.T) {
 	_, _ = s.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if ss.bk != nil {
 		t.Fatal("esc should close the backups view")
+	}
+}
+
+func TestSitesScreenRedirect(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"etc/nginx/sites-available", "etc/nginx/sites-enabled", "etc/supervisor/conf.d"} {
+		os.MkdirAll(filepath.Join(root, d), 0o755)
+	}
+	f := &sys.FakeRunner{}
+	f.Default(sys.Result{})
+	var s Screen = newSitesScreen(Deps{Runner: f, Files: sys.NewRealFiles(root, ""), Paths: sys.PathsUnder(root)})
+	s = runCmds(t, s, s.Init())
+	s, _ = s.Update(press("n"))
+	ss := s.(*sitesScreen)
+	ss.form.get("domain").input.SetValue("old.example.com")
+	typ := ss.form.get("type")
+	typ.sel = slices.Index(typ.options, "redirect")
+	v := s.View(80, 30)
+	if !strings.Contains(v, "Redirect to") || strings.Contains(v, "Linux user") || strings.Contains(v, "Database") {
+		t.Fatalf("redirect form:\n%s", v)
+	}
+	ss.form.get("target").input.SetValue("https://new.example.com/;evil")
+	ss.form.cursor = len(ss.form.fields)
+	s, _ = s.Update(press("enter"))
+	if ss.form.err == "" {
+		t.Fatal("bad target accepted")
+	}
+	ss.form.get("target").input.SetValue("HTTPS://new.example.com/")
+	s, cmd := s.Update(press("enter"))
+	s = runCmds(t, s, cmd)
+	v = s.View(100, 24)
+	if !strings.Contains(v, "→ https://new.example.com") || !strings.Contains(v, "301 → https://new.example.com<path>") || strings.Contains(v, "/home/") {
+		t.Fatalf("after create:\n%s", v)
+	}
+	if strings.Contains(strings.Join(f.Calls(), "\n"), "useradd") {
+		t.Error("a redirect made a user")
+	}
+	s, _ = s.Update(press("b"))
+	if v := s.View(100, 24); !strings.Contains(v, "is a redirect") {
+		t.Fatalf("backups of a redirect:\n%s", v)
 	}
 }

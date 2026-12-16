@@ -90,7 +90,7 @@ func runBackup(args []string) error {
 				return err
 			}
 			for _, s := range ss {
-				if s.Managed {
+				if s.Managed && s.HasFiles() {
 					targets = append(targets, s)
 				}
 			}

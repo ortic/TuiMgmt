@@ -33,7 +33,10 @@ type Type string
 const (
 	Proxy  Type = "proxy"  // pass to an app on 127.0.0.1:<port>
 	Static Type = "static" // serve public/
-	PHP    Type = "php"    // public/ with PHP-FPM
+	// Redirect answers every request with a redirect to Target; it has
+	// no Linux user and no folder.
+	Redirect Type = "redirect"
+	PHP      Type = "php" // public/ with PHP-FPM
 )
 
 const (
@@ -63,10 +66,24 @@ type Site struct {
 	MemoryMB   int      `json:"memory_mb,omitempty"` // php: memory_limit; 0: PHP's default
 	Auth       bool     `json:"auth,omitempty"`      // password protection (AuthFile)
 	Allow      []string `json:"allow,omitempty"`     // only these addresses (IP or CIDR); with Auth: these without a password
+	Target     string   `json:"target,omitempty"`    // redirect: where to, e.g. https://new.example.com
+	DropPath   bool     `json:"drop_path,omitempty"` // redirect: don't append the requested path
+	Temporary  bool     `json:"temporary,omitempty"` // redirect: 302 instead of 301
 
 	Managed bool   `json:"-"`
 	Enabled bool   `json:"-"`
 	Conf    string `json:"-"` // file in sites-available
+}
+
+// HasFiles tells whether the site has a user and a folder (all but redirects).
+func (s Site) HasFiles() bool { return s.Type != Redirect }
+
+// RedirectCode is 301, or 302 for a temporary redirect.
+func (s Site) RedirectCode() int {
+	if s.Temporary {
+		return 302
+	}
+	return 301
 }
 
 // Dir is the site's folder; Public, AppDir and EnvFile are in it.
@@ -122,8 +139,12 @@ func (s Site) Validate() error {
 			return err
 		}
 	}
-	if err := validate.User(s.User); err != nil {
-		return err
+	if s.HasFiles() {
+		if err := validate.User(s.User); err != nil {
+			return err
+		}
+	} else if s.User != "" || s.DB != "" || s.PG != "" || s.Redis != "" {
+		return errors.New("a redirect has no user, database or Redis")
 	}
 	if _, err := ParseAllow(strings.Join(s.Allow, ",")); err != nil {
 		return err
@@ -142,6 +163,17 @@ func (s Site) Validate() error {
 			}
 		}
 	case Static:
+	case Redirect:
+		t, err := NormTarget(s.Target)
+		if err != nil {
+			return err
+		}
+		if t != s.Target {
+			return fmt.Errorf("redirect target: write it as %s", t)
+		}
+		if slices.Contains(s.Names(), targetHost(t)) {
+			return errLoop
+		}
 	case PHP:
 		if !regexp.MustCompile(`^\d+\.\d+$`).MatchString(s.PHPVersion) {
 			return errors.New("choose a PHP version")
@@ -159,8 +191,10 @@ server {
     listen [::]:80;
 {{- end}}
     server_name {{.Names}};
+{{- if .S.HasFiles}}
     # A symlink a site user planted must not serve another site's files.
     disable_symlinks if_not_owner from={{.S.Dir}};
+{{- end}}
 {{- if .S.HTTPS}}
 
     location ^~ /.well-known/acme-challenge/ {
@@ -182,8 +216,10 @@ server {
     http2 on;
 {{- end}}
     server_name {{.Names}};
+{{- if .S.HasFiles}}
     # A symlink a site user planted must not serve another site's files.
     disable_symlinks if_not_owner from={{.S.Dir}};
+{{- end}}
 
     ssl_certificate     /etc/letsencrypt/live/{{.S.Domain}}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/{{.S.Domain}}/privkey.pem;
@@ -273,6 +309,11 @@ server {
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
         proxy_read_timeout 60s;
+    }
+{{- else if eq .Type "redirect"}}
+
+    location / {
+        return {{.S.RedirectCode}} {{.S.RedirectURL}};
     }
 {{- else if eq .Type "static"}}
 
@@ -705,6 +746,9 @@ func (m *Manager) Create(ctx context.Context, s Site, o CreateOptions) error {
 	if o.DB && o.PG {
 		return errors.New("one database per site: MariaDB or PostgreSQL")
 	}
+	if s.Type == Redirect && (o.DB || o.PG || o.Redis) {
+		return errors.New("a redirect has no database or Redis")
+	}
 	s.Domain = strings.ToLower(strings.TrimSpace(s.Domain))
 	if err := s.Validate(); err != nil {
 		return err
@@ -730,37 +774,12 @@ func (m *Manager) Create(ctx context.Context, s Site, o CreateOptions) error {
 		return fmt.Errorf("%s exists already", m.available(file))
 	}
 
-	if err := m.EnsureUser(ctx, s.User); err != nil {
-		return err
-	}
-	// As the user: the home is theirs, and a symlink they planted must not
-	// make root create or chown folders elsewhere.
-	dirs := []string{"/home/" + s.User + "/htdocs", s.Dir(), s.Public(), s.AppDir()}
-	m.log("$ as %s: install -d -m 750 %s", s.User, strings.Join(dirs, " "))
-	if _, err := sys.AsUser(ctx, m.R, s.User, "", `install -d -m 750 -- "$@"`, dirs...); err != nil {
-		return err
-	}
-	env := ""
-	for _, what := range []struct {
-		on   bool
-		kind string
-	}{{o.DB, "mariadb"}, {o.PG, "postgres"}, {o.Redis, "redis"}} {
-		if !what.on {
-			continue
-		}
-		e, err := m.makeService(ctx, &s, what.kind)
-		if err != nil {
+	if s.HasFiles() {
+		if err := m.createFiles(ctx, &s, o); err != nil {
 			return err
 		}
-		env += e
-	}
-	if err := m.starterFiles(ctx, s, env); err != nil {
-		return err
-	}
-	if s.Type == PHP {
-		if err := m.writePool(ctx, s); err != nil {
-			return err
-		}
+	} else {
+		m.log("%s redirects to %s", s.Domain, s.Target)
 	}
 
 	conf, err := RenderVhost(s, m.vhostEnv(ctx))
@@ -791,11 +810,51 @@ func (m *Manager) Create(ctx context.Context, s Site, o CreateOptions) error {
 			return fmt.Errorf("site is online, but the app couldn't be set up: %w", err)
 		}
 	}
-	m.log("site %s is set up in %s", s.Domain, s.Dir())
+	if s.HasFiles() {
+		m.log("site %s is set up in %s", s.Domain, s.Dir())
+	}
 	if o.HTTPS {
 		s.Managed, s.Enabled, s.Conf = true, true, m.available(file)
 		if err := m.EnableHTTPS(ctx, s, o.TLS); err != nil {
 			return fmt.Errorf("the site is online over HTTP, but HTTPS failed: %w", err)
+		}
+	}
+	return nil
+}
+
+// createFiles makes the site's user, folders, starter files, database
+// and Redis users and PHP pool.
+func (m *Manager) createFiles(ctx context.Context, s *Site, o CreateOptions) error {
+	if err := m.EnsureUser(ctx, s.User); err != nil {
+		return err
+	}
+	// As the user: the home is theirs, and a symlink they planted must not
+	// make root create or chown folders elsewhere.
+	dirs := []string{"/home/" + s.User + "/htdocs", s.Dir(), s.Public(), s.AppDir()}
+	m.log("$ as %s: install -d -m 750 %s", s.User, strings.Join(dirs, " "))
+	if _, err := sys.AsUser(ctx, m.R, s.User, "", `install -d -m 750 -- "$@"`, dirs...); err != nil {
+		return err
+	}
+	env := ""
+	for _, what := range []struct {
+		on   bool
+		kind string
+	}{{o.DB, "mariadb"}, {o.PG, "postgres"}, {o.Redis, "redis"}} {
+		if !what.on {
+			continue
+		}
+		e, err := m.makeService(ctx, s, what.kind)
+		if err != nil {
+			return err
+		}
+		env += e
+	}
+	if err := m.starterFiles(ctx, *s, env); err != nil {
+		return err
+	}
+	if s.Type == PHP {
+		if err := m.writePool(ctx, *s); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -867,6 +926,9 @@ func (m *Manager) makeService(ctx context.Context, s *Site, kind string) (string
 // Attach gives an existing site a database or a Redis user: the lines go
 // to the end of its .env (written as the site user), and the app restarts.
 func (m *Manager) Attach(ctx context.Context, s Site, kind string) (Site, error) {
+	if !s.HasFiles() {
+		return s, errors.New("a redirect has no app for a database or Redis")
+	}
 	if !s.Managed {
 		return s, errors.New("tuimgmt didn't make this site")
 	}
@@ -1186,6 +1248,9 @@ func (m *Manager) Delete(ctx context.Context, s Site, o DeleteOptions) error {
 	}
 	if err := s.Validate(); err != nil {
 		return err
+	}
+	if !s.HasFiles() {
+		o.Files, o.User = false, false
 	}
 	if o.Files {
 		// Refuse before anything is removed: the site folder must be a

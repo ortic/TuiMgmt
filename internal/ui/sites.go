@@ -282,7 +282,7 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 		if !ok {
 			return nil
 		}
-		if !site.Managed || site.Type == sites.Static {
+		if !site.Managed || site.Type == sites.Static || !site.HasFiles() {
 			s.msg, s.msgErr, s.logs = "only proxy and PHP sites made by tuimgmt get a database or Redis", true, nil
 			return nil
 		}
@@ -326,6 +326,10 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 				s.msg, s.msgErr, s.logs = "tuimgmt didn't make "+site.Domain, true, nil
 				return nil
 			}
+			if !site.HasFiles() {
+				s.msg, s.msgErr, s.logs = site.Domain+" is a redirect: no folder for backups", true, nil
+				return nil
+			}
 			s.bk, s.msg = &siteBackups{site: site}, ""
 			s.reloadBackups()
 		}
@@ -333,6 +337,10 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 		if site, ok := s.selected(); ok {
 			if !site.Managed {
 				s.msg, s.msgErr, s.logs = "tuimgmt didn't make "+site.Domain, true, nil
+				return nil
+			}
+			if !site.HasFiles() {
+				s.msg, s.msgErr, s.logs = site.Domain+" is a redirect: no folder for scheduled tasks", true, nil
 				return nil
 			}
 			s.tk, s.msg = &siteTasks{site: site}, ""
@@ -413,13 +421,19 @@ func (s *sitesScreen) openNew() {
 	if len(s.php) > 0 {
 		types = append(types, string(sites.PHP))
 	}
+	types = append(types, string(sites.Redirect))
 	f := newForm("New site", "Create")
 	f.intro = "The site goes to /home/<user>/htdocs/<domain>/. A reverse proxy passes the requests to your app on 127.0.0.1:<port>; Supervisor runs the app."
 	f.text("domain", "Domain", "", "e.g. shop.example.com")
 	f.text("aliases", "More domains", "", "comma-separated, e.g. www.shop.example.com")
-	typ := f.choice("type", "Type", types, 0, "proxy: your app · static: files in public/ · php: PHP-FPM")
+	typ := f.choice("type", "Type", types, 0, "proxy: your app · static: files in public/ · php: PHP-FPM · redirect: to another address")
 	isProxy := func() bool { return typ.options[typ.sel] == string(sites.Proxy) }
-	f.text("user", "Linux user", "", "empty: made from the domain; a new user gets no login shell")
+	isRedirect := func() bool { return typ.options[typ.sel] == string(sites.Redirect) }
+	hasFiles := func() bool { return !isRedirect() }
+	f.text("target", "Redirect to", "", "e.g. https://new.example.com; the requested path is appended").show = isRedirect
+	f.check("droppath", "Drop the path", false, "every page goes to the target itself").show = isRedirect
+	f.check("temporary", "Temporary", false, "302 instead of 301 (browsers don't remember it)").show = isRedirect
+	f.text("user", "Linux user", "", "empty: made from the domain; a new user gets no login shell").show = hasFiles
 	f.text("port", "App port", strconv.Itoa(port), "the app gets it as PORT and must listen on 127.0.0.1").show = isProxy
 	f.text("static", "Static path", "", "optional: URL path served from public/ without the app, e.g. /static/").show = isProxy
 	app := f.check("app", "Create the app", true, "a Supervisor program for the binary in app/")
@@ -429,7 +443,7 @@ func (s *sitesScreen) openNew() {
 	kind.show = withApp
 	f.text("binary", "File name", "", "in app/; empty: the user name (Rust) or server.js (Node)").show = withApp
 	f.text("health", "Health check", "/", "path that must answer below 500 after a deploy").show = withApp
-	notStatic := func() bool { return typ.options[typ.sel] != string(sites.Static) }
+	notStatic := func() bool { return typ.options[typ.sel] != string(sites.Static) && !isRedirect() }
 	dbs := []string{"none", "MariaDB"}
 	if s.deps.Files.Exists(postgres.Marker) {
 		dbs = append(dbs, "PostgreSQL")
@@ -459,10 +473,17 @@ func (s *sitesScreen) submitNew() tea.Cmd {
 		User:    f.val("user"),
 		Type:    sites.Type(f.val("type")),
 	}
-	if site.User == "" && site.Domain != "" {
+	if site.Type == sites.Redirect {
+		t, err := sites.NormTarget(f.val("target"))
+		if err != nil {
+			f.err = err.Error()
+			return nil
+		}
+		site.User, site.Target, site.DropPath, site.Temporary = "", t, f.on("droppath"), f.on("temporary")
+	} else if site.User == "" && site.Domain != "" {
 		site.User = validate.UserFromDomain(site.Domain)
 	}
-	dyn := site.Type != sites.Static
+	dyn := site.Type != sites.Static && site.Type != sites.Redirect
 	opts := sites.CreateOptions{DB: dyn && f.val("db") == "MariaDB", PG: dyn && f.val("db") == "PostgreSQL",
 		Redis: dyn && f.has("redis") && f.on("redis"), HTTPS: f.on("https"), TLS: sites.HTTPSOptions{SkipDNS: f.on("skipdns")}}
 	switch site.Type {
@@ -531,8 +552,10 @@ func (s *sitesScreen) submitHTTPS() tea.Cmd {
 func (s *sitesScreen) openDelete(site sites.Site) {
 	f := newForm("Delete "+site.Domain, "Delete")
 	f.intro = "Removes the nginx config, the app (Supervisor program), the PHP pool and the certificate of the site."
-	f.check("files", "Delete the files", false, site.Dir())
-	f.check("user", "Delete the user", false, "the Linux user "+site.User+" with its whole home, if no other site uses it")
+	if site.HasFiles() {
+		f.check("files", "Delete the files", false, site.Dir())
+		f.check("user", "Delete the user", false, "the Linux user "+site.User+" with its whole home, if no other site uses it")
+	}
 	var drop []string
 	if site.DB != "" {
 		drop = append(drop, "the MariaDB database "+site.DB+" with its user")
@@ -556,7 +579,7 @@ func (s *sitesScreen) submitDelete() tea.Cmd {
 		f.err = "type " + site.Domain + " to confirm"
 		return nil
 	}
-	o := sites.DeleteOptions{Files: f.on("files"), User: f.on("user"), DB: f.has("db") && f.on("db")}
+	o := sites.DeleteOptions{Files: f.has("files") && f.on("files"), User: f.has("user") && f.on("user"), DB: f.has("db") && f.on("db")}
 	return s.start("delete "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
 		return sm.Delete(ctx, site, o)
 	})
@@ -616,6 +639,8 @@ func (s *sitesScreen) View(width, height int) string {
 			target = fmt.Sprintf(":%d ", site.Port) + stateStyle(s.appState(site))
 		case sites.PHP:
 			target = "PHP " + site.PHPVersion
+		case sites.Redirect:
+			target = "→ " + site.Target
 		}
 		if !site.Managed {
 			typ = styleDim.Render("unmanaged")
@@ -652,7 +677,11 @@ func (s *sitesScreen) detailView(width int) string {
 		b.WriteString(styleDim.Render(wrap("Not made by tuimgmt: it can be switched on and off, but not changed or deleted here.", width)) + "\n")
 		return b.String()
 	}
-	b.WriteString(row("Folder", site.Dir()))
+	if site.HasFiles() {
+		b.WriteString(row("Folder", site.Dir()))
+	} else {
+		b.WriteString(row("Target", fmt.Sprintf("%d → %s", site.RedirectCode(), strings.ReplaceAll(site.RedirectURL(), "$request_uri", "<path>"))))
+	}
 	if site.HTTPS {
 		hsts := ""
 		if site.HSTS {
@@ -778,6 +807,11 @@ func (s *sitesScreen) openEdit(site sites.Site) {
 		f.text("port", "App port", strconv.Itoa(site.Port), "the app is restarted with the new PORT")
 		f.text("static", "Static path", site.StaticPath, "URL path served from public/, e.g. /static/; empty: none")
 	}
+	if site.Type == sites.Redirect {
+		f.text("target", "Redirect to", site.Target, "")
+		f.check("droppath", "Drop the path", site.DropPath, "every page goes to the target itself")
+		f.check("temporary", "Temporary", site.Temporary, "302 instead of 301")
+	}
 	f.text("allow", "Allowed IPs", strings.Join(site.Allow, ", "), "only these addresses/networks may open the site; with a password (u) they skip it; empty: everyone. Behind a proxy like Cloudflare nginx sees the proxy's address")
 	if site.HTTPS {
 		f.check("skipdns", "Skip DNS check", false, "if the server is behind NAT or a proxy like Cloudflare")
@@ -807,6 +841,14 @@ func (s *sitesScreen) submitEdit() tea.Cmd {
 	}
 	if old.HTTPS {
 		skip = f.on("skipdns")
+	}
+	if old.Type == sites.Redirect {
+		t, err := sites.NormTarget(f.val("target"))
+		if err != nil {
+			f.err = err.Error()
+			return nil
+		}
+		ns.Target, ns.DropPath, ns.Temporary = t, f.on("droppath"), f.on("temporary")
 	}
 	allow, err := sites.ParseAllow(f.val("allow"))
 	if err != nil {

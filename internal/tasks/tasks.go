@@ -232,6 +232,9 @@ func (m *Manager) Add(ctx context.Context, s sites.Site, t Task) error {
 	if !s.Managed {
 		return errors.New("tuimgmt didn't make this site")
 	}
+	if !s.HasFiles() {
+		return errors.New("a redirect has no folder to run tasks in")
+	}
 	t.Site, t.User, t.Dir = s.Domain, s.User, s.Dir()
 	if err := t.Validate(); err != nil {
 		return err

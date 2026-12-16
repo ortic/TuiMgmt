@@ -87,7 +87,7 @@ func signalCtx() (context.Context, context.CancelFunc) {
 // runSite is `tuimgmt site list|add|rm|enable|disable`.
 func runSite(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: tuimgmt site list|add|rm|enable|disable|https|nohttps [flags]\n       tuimgmt site php <domain> <version> | limits <domain> [--upload MB] [--memory MB]\n       tuimgmt site edit <domain> [--aliases a,b] [--redirect-to name|none] [--port N] [--static-path P] [--allow ips|none]\n       tuimgmt site nginx <domain> [--set file|-]   the site's own nginx directives\n       tuimgmt site attach <domain> mariadb|postgres|redis   a database or Redis user for an existing site\n       tuimgmt site auth <domain> [list | add <user> [--password p|-] | rm <user> | off]   password protection")
+		return fmt.Errorf("usage: tuimgmt site list|add|rm|enable|disable|https|nohttps [flags]\n       tuimgmt site php <domain> <version> | limits <domain> [--upload MB] [--memory MB]\n       tuimgmt site edit <domain> [--aliases a,b] [--redirect-to name|none] [--port N] [--static-path P] [--target URL] [--allow ips|none]\n       tuimgmt site nginx <domain> [--set file|-]   the site's own nginx directives\n       tuimgmt site attach <domain> mariadb|postgres|redis   a database or Redis user for an existing site\n       tuimgmt site auth <domain> [list | add <user> [--password p|-] | rm <user> | off]   password protection")
 	}
 	ctx, cancel := signalCtx()
 	defer cancel()
@@ -128,7 +128,10 @@ func runSite(args []string) error {
 			domain  = fs.String("domain", "", "primary domain (required)")
 			aliases = fs.String("aliases", "", "more domains, comma-separated")
 			user    = fs.String("user", "", "Linux user (default: from the domain)")
-			typ     = fs.String("type", "proxy", "proxy, static or php")
+			typ     = fs.String("type", "proxy", "proxy, static, php or redirect")
+			target  = fs.String("target", "", "redirect: where to, e.g. https://new.example.com (the path is appended)")
+			drop    = fs.Bool("drop-path", false, "redirect: don't append the requested path")
+			temp    = fs.Bool("temporary", false, "redirect: 302 instead of 301")
 			port    = fs.Int("port", 0, "proxy: port of the app (default: next free)")
 			static  = fs.String("static-path", "", "proxy: URL path served from public/, e.g. /static/")
 			php     = fs.String("php", "", "php: PHP version (default: the newest installed)")
@@ -151,7 +154,13 @@ func runSite(args []string) error {
 				s.Aliases = append(s.Aliases, strings.ToLower(strings.TrimSpace(a)))
 			}
 		}
-		if s.User == "" {
+		if s.Type == sites.Redirect {
+			t, err := sites.NormTarget(*target)
+			if err != nil {
+				return err
+			}
+			s.Target, s.DropPath, s.Temporary = t, *drop, *temp
+		} else if s.User == "" {
 			s.User = userFromDomain(s.Domain)
 		}
 		if s.Type == sites.Proxy {
@@ -176,6 +185,10 @@ func runSite(args []string) error {
 			return err
 		}
 		printPlanned(d)
+		if !s.HasFiles() {
+			fmt.Printf("%s redirects (%d) to %s\n", s.Domain, s.RedirectCode(), strings.ReplaceAll(s.RedirectURL(), "$request_uri", "<path>"))
+			return nil
+		}
 		fmt.Printf("Site %s (%s) is set up in %s\n", s.Domain, s.Type, s.Dir())
 		if s.Type == sites.Proxy && *node {
 			fmt.Printf("The app gets PORT=%d. Put it into %s, then: tuimgmt app start %s\n", s.Port, s.AppDir(), s.ProgramName())
@@ -189,10 +202,13 @@ func runSite(args []string) error {
 		port := fs.Int("port", 0, "proxy: new app port")
 		static := fs.String("static-path", "\x00", "proxy: URL path served from public/ (\"\" for none)")
 		skipDNS := fs.Bool("skip-dns-check", false, "https: don't check that new names point here")
+		target := fs.String("target", "", "redirect: new target")
+		drop := fs.String("drop-path", "", "redirect: yes: don't append the requested path; no: append it")
+		temp := fs.String("temporary", "", "redirect: yes: 302; no: 301")
 		allow := fs.String("allow", "\x00", "only these IPs/networks, comma-separated (with a password: these without it); none: everyone")
 		pos := parseInterspersed(fs, args[1:])
 		if len(pos) != 1 {
-			return fmt.Errorf("usage: tuimgmt site edit <domain> [--aliases a,b] [--redirect-to name|none] [--port N] [--static-path P] [--allow ips|none]\n       tuimgmt site nginx <domain> [--set file|-]   the site's own nginx directives")
+			return fmt.Errorf("usage: tuimgmt site edit <domain> [--aliases a,b] [--redirect-to name|none] [--port N] [--static-path P] [--target URL] [--allow ips|none]\n       tuimgmt site nginx <domain> [--set file|-]   the site's own nginx directives")
 		}
 		sm, _, d := managers(*dryRun)
 		old, ok := sm.Get(pos[0])
@@ -214,11 +230,41 @@ func runSite(args []string) error {
 				ns.Canonical = ""
 			}
 		}
+		if *port != 0 || *static != "\x00" {
+			if old.Type != sites.Proxy {
+				return errors.New("--port and --static-path are for proxy sites")
+			}
+		}
 		if *port != 0 {
 			ns.Port = *port
 		}
 		if *static != "\x00" {
 			ns.StaticPath = *static
+		}
+		if old.Type == sites.Redirect {
+			if *target != "" {
+				t, err := sites.NormTarget(*target)
+				if err != nil {
+					return err
+				}
+				ns.Target = t
+			}
+			for _, b := range []struct {
+				v   string
+				dst *bool
+			}{{*drop, &ns.DropPath}, {*temp, &ns.Temporary}} {
+				switch b.v {
+				case "":
+				case "yes":
+					*b.dst = true
+				case "no":
+					*b.dst = false
+				default:
+					return errors.New("--drop-path and --temporary take yes or no")
+				}
+			}
+		} else if *target != "" || *drop != "" || *temp != "" {
+			return errors.New("--target, --drop-path and --temporary are for redirects")
 		}
 		if *allow != "\x00" {
 			a, err := sites.ParseAllow(*allow)
