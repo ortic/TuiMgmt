@@ -164,6 +164,8 @@ tuimgmt user keys anna
 tuimgmt user lock anna
 ```
 
+**SFTP-only** (`f` on a site user, or `tuimgmt sftp on|off <user>`, `tuimgmt sftp list`): SSH logins of that user then only give SFTP, locked into its `htdocs`, with no shell and no port forwarding. Members of the group `tuimgmt-sftp` get `ChrootDirectory /srv/sftp/<user>` (`/etc/ssh/sshd_config.d/tuimgmt-sftp.conf`), and their `htdocs` is bind-mounted there. Files keep their owner, so sites and apps keep working. `tuimgmt-sftp.service` mounts the folders again at boot (`tuimgmt sftp mount`); a `htdocs` that is a symlink is never mounted. Add an SSH key (`enter`) or set a password (`w`), then: `sftp web1@server`. It isn't available for sudo users or users without sites.
+
 ## PHP and settings
 
 PHP is optional. The **Settings** screen (0) installs it later (`i`: the latest or a chosen version; several can be installed side by side) and removes versions no site uses (`x`). A PHP site moves to another version with `p` in Sites. Settings also has the Let's Encrypt email (`e`), the port range for new apps (`p`), automatic security updates (`a`), installing all updates with live output (`u`) and a reboot when one is needed (`R`).

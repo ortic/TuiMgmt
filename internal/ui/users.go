@@ -13,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	lg "tuimgmt/internal/logs"
+	"tuimgmt/internal/sys"
 	"tuimgmt/internal/users"
 	"tuimgmt/internal/validate"
 )
@@ -36,6 +37,7 @@ var (
 	kSudo   = key.NewBinding(key.WithKeys("u"), key.WithHelp("u", "sudo"))
 	kGroups = key.NewBinding(key.WithKeys("g"), key.WithHelp("g", "groups"))
 	kLock   = key.NewBinding(key.WithKeys("l"), key.WithHelp("l", "lock/unlock"))
+	kSFTP   = key.NewBinding(key.WithKeys("f"), key.WithHelp("f", "SFTP-only"))
 	kAddKey = key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "add key"))
 	kRmKey  = key.NewBinding(key.WithKeys("d"), key.WithHelp("d", "remove key"))
 )
@@ -82,7 +84,7 @@ func (s *usersScreen) Keys() []key.Binding {
 	case s.keysOf != nil:
 		return []key.Binding{kMove, kAddKey, kRmKey, kBack}
 	}
-	return []key.Binding{kMove, kKeys, kNew, kShell, kSudo, kGroups, kPasswd, kLock, kDelete}
+	return []key.Binding{kMove, kKeys, kNew, kShell, kSudo, kGroups, kPasswd, kLock, kSFTP, kDelete}
 }
 
 func (s *usersScreen) manager(log func(string)) *users.Manager {
@@ -255,6 +257,21 @@ func (s *usersScreen) key(msg tea.KeyMsg) tea.Cmd {
 			return s.start("unlock "+u.Name, func(ctx context.Context, m *users.Manager, _ *string) error { return m.Unlock(ctx, u) })
 		}
 		return s.start("lock "+u.Name, func(ctx context.Context, m *users.Manager, _ *string) error { return m.Lock(ctx, u) })
+	case "f":
+		if u.SFTPOnly() {
+			return s.start("end SFTP-only for "+u.Name, func(ctx context.Context, m *users.Manager, _ *string) error {
+				return m.SFTPOff(ctx, u.Name)
+			})
+		}
+		if len(s.sites[u.Name]) == 0 {
+			s.msg, s.msgErr, s.logs = "SFTP-only is for the users of sites: "+u.Name+" owns none", true, nil
+			return nil
+		}
+		f := newForm("SFTP-only: "+u.Name, "Turn on")
+		f.intro = "SSH logins of " + u.Name + " then only give SFTP, locked into " + u.Home + "/htdocs (" +
+			strings.Join(s.sites[u.Name], ", ") + "): no shell, no port forwarding. Files keep their owner, so the sites go on working. " +
+			"Log in with an SSH key (enter) or a password (w): sftp " + u.Name + "@<server>"
+		s.form, s.formKind, s.mode = f, "sftp", modeForm
 	case "d":
 		if ss := s.sites[u.Name]; len(ss) > 0 {
 			s.msg, s.msgErr, s.logs = u.Name+" owns "+strings.Join(ss, ", ")+": delete the sites with their user in Sites", true, nil
@@ -305,6 +322,10 @@ func splitGroups(s string) []string {
 func (s *usersScreen) submit() tea.Cmd {
 	f, u := s.form, s.target
 	switch s.formKind {
+	case "sftp":
+		return s.start("make "+u.Name+" SFTP-only", func(ctx context.Context, m *users.Manager, _ *string) error {
+			return m.SFTPOn(ctx, u, sys.Executable())
+		})
 	case "new":
 		name := f.val("name")
 		if err := validate.User(name); err != nil {
@@ -403,7 +424,9 @@ func (s *usersScreen) View(width, height int) string {
 			name += " (you)"
 		}
 		shell := u.Shell
-		if !u.CanLogin() {
+		if u.SFTPOnly() {
+			shell = styleOK.Render("sftp")
+		} else if !u.CanLogin() {
 			shell = styleDim.Render("nologin")
 		} else if i := strings.LastIndex(shell, "/"); i >= 0 {
 			shell = shell[i+1:]
@@ -454,7 +477,9 @@ func (s *usersScreen) keysView(width, height int) string {
 		b.WriteString(styleErr.Render(wrap(firstLine(s.keysErr.Error()), width)) + "\n")
 	case len(s.keys) == 0:
 		b.WriteString("\nNo keys. Press " + styleBold.Render("a") + " to add one.\n")
-		if !u.CanLogin() {
+		if u.SFTPOnly() {
+			b.WriteString(styleDim.Render(wrap("SFTP-only: a key gives SFTP into "+u.Home+"/htdocs, nothing else.", width)) + "\n")
+		} else if !u.CanLogin() {
 			b.WriteString(styleDim.Render(wrap("The shell is nologin, so a key only allows SFTP/port forwarding if sshd permits it.", width)) + "\n")
 		}
 	default:

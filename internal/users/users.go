@@ -271,6 +271,9 @@ func (m *Manager) Delete(ctx context.Context, u User, o DeleteOptions) error {
 	if len(o.Sites) > 0 {
 		return fmt.Errorf("%s owns sites (%s): delete them first, with their user", u.Name, strings.Join(o.Sites, ", "))
 	}
+	if err := m.SFTPOff(ctx, u.Name); err != nil {
+		return err
+	}
 	// userdel keeps the group while www-data is in it.
 	_, _ = m.R.Exec(ctx, "gpasswd", "--delete", "www-data", u.Name)
 	args := []string{u.Name}

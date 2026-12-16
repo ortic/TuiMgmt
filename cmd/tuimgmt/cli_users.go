@@ -8,6 +8,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"tuimgmt/internal/sys"
 	"tuimgmt/internal/users"
 )
 
@@ -160,4 +161,43 @@ func keyLine(a string) (string, error) {
 		return strings.TrimSpace(string(data)), nil
 	}
 	return a, nil
+}
+
+// runSFTP is `tuimgmt sftp …`: SFTP-only users, locked into their htdocs.
+func runSFTP(args []string) error {
+	usage := fmt.Errorf(`usage: tuimgmt sftp list | on <user> | off <user> | mount
+  on: SSH logins of <user> only give SFTP, locked into /home/<user>/htdocs
+  mount: mounts the htdocs of all SFTP-only users (run at boot by tuimgmt-sftp.service)`)
+	if len(args) == 0 || (args[0] != "list" && args[0] != "mount" && len(args) != 2) {
+		return usage
+	}
+	ctx, cancel := signalCtx()
+	defer cancel()
+	sm, _, _ := managers(false)
+	m := sm.Users()
+	m.Log = func(l string) { fmt.Println("  " + l) }
+	var err error
+	switch args[0] {
+	case "list":
+		names, err := m.SFTPUsers(ctx)
+		for _, n := range names {
+			fmt.Println(n)
+		}
+		return err
+	case "mount":
+		err = m.SFTPMountAll(ctx)
+	case "on":
+		var u users.User
+		if u, err = m.Get(ctx, args[1]); err == nil {
+			err = m.SFTPOn(ctx, u, sys.Executable())
+		}
+	case "off":
+		if _, err = m.Get(ctx, args[1]); err == nil {
+			err = m.SFTPOff(ctx, args[1])
+		}
+	default:
+		return usage
+	}
+	audit(false, "sftp "+strings.Join(args, " "), err)
+	return err
 }
