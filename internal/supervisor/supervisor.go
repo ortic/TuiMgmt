@@ -453,16 +453,33 @@ func (m *Manager) Remove(ctx context.Context, p Program) error {
 // doesn't reach RUNNING or its health URL doesn't answer below 500, the
 // previous binary is put back.
 func (m *Manager) Deploy(ctx context.Context, p Program, src string) error {
+	return m.deploy(ctx, p, src, nil)
+}
+
+// DeployData is Deploy with the new binary's content (read from stdin by
+// `tuimgmt app deploy <name> -`), so it needn't be uploaded first.
+func (m *Manager) DeployData(ctx context.Context, p Program, data []byte) error {
+	if len(data) == 0 {
+		return errors.New("the new binary is empty")
+	}
+	return m.deploy(ctx, p, "-", data)
+}
+
+func (m *Manager) deploy(ctx context.Context, p Program, src string, data []byte) error {
 	if !p.Managed || p.Binary == "" {
 		return errors.New("only apps made by tuimgmt with a binary can be deployed")
+	}
+	if data != nil {
+		src = "stdin"
 	}
 	if src == "" {
 		src = p.Binary + ".new"
 	}
-	if err := validate.OneLine(src); err != nil || !path.IsAbs(src) {
+	if data != nil {
+		// comes on stdin
+	} else if err := validate.OneLine(src); err != nil || !path.IsAbs(src) {
 		return errors.New("the new binary needs an absolute path")
-	}
-	if !m.F.Exists(src) {
+	} else if !m.F.Exists(src) {
 		return fmt.Errorf("%s doesn't exist; upload the new binary there first", src)
 	}
 	newPath, prev := p.Binary+".new", p.Binary+".prev"
@@ -471,6 +488,8 @@ func (m *Manager) Deploy(ctx context.Context, p Program, src string) error {
 	// user, so a symlink planted there can't make root touch other files.
 	from, stdin := src, ""
 	switch {
+	case data != nil:
+		from, stdin = "stdin", string(data)
 	case src == newPath:
 		from = "same"
 		// Uploaded as root perhaps; -h: never follows a symlink.
@@ -503,6 +522,29 @@ func (m *Manager) Deploy(ctx context.Context, p Program, src string) error {
 	}
 	m.log("%s is running the new binary", p.Name)
 	return nil
+}
+
+// Rollback swaps the binary with the previous one (<binary>.prev) and
+// restarts the app; run again, it goes forward again.
+func (m *Manager) Rollback(ctx context.Context, p Program) error {
+	if !p.Managed || p.Binary == "" {
+		return errors.New("only apps made by tuimgmt with a binary can be rolled back")
+	}
+	prev := p.Binary + ".prev"
+	if !m.F.Exists(prev) {
+		return fmt.Errorf("there is no previous binary (%s)", prev)
+	}
+	m.log("$ as %s: swap %s and %s", p.User, p.Binary, prev)
+	if _, err := sys.AsUser(ctx, m.R, p.User, "", `set -e; mv -f -- "$1" "$1.swap"; mv -f -- "$2" "$1"; mv -f -- "$1.swap" "$2"`, p.Binary, prev); err != nil {
+		return err
+	}
+	if err := m.Control(ctx, "restart", p.Name); err != nil {
+		return err
+	}
+	if m.DryRun {
+		return nil
+	}
+	return m.waitHealthy(ctx, p)
 }
 
 func (m *Manager) restartAfterDeploy(ctx context.Context, p Program) error {

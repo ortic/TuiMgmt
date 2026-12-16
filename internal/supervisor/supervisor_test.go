@@ -146,3 +146,30 @@ func TestRequiresAndStopWait(t *testing.T) {
 		t.Error("port with 2 processes accepted")
 	}
 }
+
+func TestDeployDataAndRollback(t *testing.T) {
+	m, f, p, root := deployEnv(t, true)
+	if err := m.DeployData(context.Background(), p, nil); err == nil {
+		t.Fatal("empty binary accepted")
+	}
+	if err := m.DeployData(context.Background(), p, []byte("\x7fELF new")); err != nil {
+		t.Fatal(err)
+	}
+	calls := strings.Join(f.Calls(), "\n")
+	if !strings.Contains(calls, "/home/shop/app/server.prev stdin") {
+		t.Errorf("calls:\n%s", calls)
+	}
+	if got := f.Stdins(); len(got) == 0 || got[len(got)-1] != "\x7fELF new" {
+		t.Errorf("stdin %q", got)
+	}
+	if err := m.Rollback(context.Background(), p); err == nil {
+		t.Error("rollback without .prev should fail")
+	}
+	os.WriteFile(filepath.Join(root, p.Binary+".prev"), []byte("old"), 0o755)
+	if err := m.Rollback(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	if calls := strings.Join(f.Calls(), "\n"); !strings.Contains(calls, `mv -f -- "$2" "$1"`) || !strings.Contains(calls, "supervisorctl restart") {
+		t.Errorf("calls:\n%s", calls)
+	}
+}
