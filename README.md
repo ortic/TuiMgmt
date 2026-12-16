@@ -6,7 +6,7 @@ A terminal UI for managing a Debian 12/13 web server over SSH: nginx as a revers
 ssh -t server sudo tuimgmt
 ```
 
-Status: **milestone M7** (setup, dashboard, sites, apps, certificates, firewall, fail2ban, MariaDB, logs). The plan with all milestones is in [PLAN.md](PLAN.md).
+Status: **milestone M8** (setup, dashboard, sites, apps, certificates, firewall, fail2ban, MariaDB, logs, users). The plan with all milestones is in [PLAN.md](PLAN.md).
 
 ## Build
 
@@ -114,6 +114,17 @@ The **Logs** screen (4) lists the logs this server has: nginx (global and per si
 
 In the viewer: `space` follow/pause (scrolling pauses, `G` follows again), `/` search and `n`/`N`, `f` filter, `e` errors and warnings only, `w` wrap, `[`/`]` older/newer rotated file (also `.gz`), `s` statistics of an access log (top IPs, paths and status codes of the last hour), `r` reload.
 
+## Users
+
+The **Users** screen (5) lists the login and site users (UID ≥ 1000) with shell, sudo, number of SSH keys, password, lock state and the sites they own. Keys: `enter` SSH keys (`a` add, `d` remove), `n` new, `s` shell, `u` sudo on/off, `g` groups, `w` password, `l` lock/unlock (stops key logins too), `d` delete. You can't lock, delete or take sudo from yourself, nor remove your own last key.
+
+```sh
+tuimgmt user add anna --sudo --key "$(cat anna.pub)"   # prints the generated password once
+tuimgmt user key-add anna bob.pub        # a line, a .pub file or - for stdin
+tuimgmt user keys anna
+tuimgmt user lock anna
+```
+
 ## Integration tests
 
 They run in Debian containers with systemd (needs Docker):
@@ -121,8 +132,8 @@ They run in Debian containers with systemd (needs Docker):
 ```
 docker build --build-arg DEBIAN=13 -t tuimgmt-debian13 test/
 docker build --build-arg DEBIAN=12 -t tuimgmt-debian12 test/
-make build-all && test/itest.sh 13 --php && test/itest-sites.sh 13 && test/itest-certs.sh 13 && test/itest-fw.sh 13 && test/itest-db.sh 13
-test/itest.sh 12 && test/itest-sites.sh 12 && test/itest-certs.sh 12 && test/itest-fw.sh 12 && test/itest-db.sh 12
+make build-all && test/itest.sh 13 --php && test/itest-sites.sh 13 && test/itest-certs.sh 13 && test/itest-fw.sh 13 && test/itest-db.sh 13 && test/itest-users.sh 13
+test/itest.sh 12 && test/itest-sites.sh 12 && test/itest-certs.sh 12 && test/itest-fw.sh 12 && test/itest-db.sh 12 && test/itest-users.sh 12
 ```
 
 `itest-certs.sh` starts Pebble (Let's Encrypt's test CA) in a container `tuimgmt-pebble` on the network `tuimgmt-net`; `TUIMGMT_ACME_SERVER` points certbot at it. Remove both afterwards with `docker rm -f tuimgmt-pebble; docker network rm tuimgmt-net`.

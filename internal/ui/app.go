@@ -85,7 +85,7 @@ func New(deps Deps) Model {
 		newSitesScreen(deps),
 		newAppsScreen(deps),
 		newLogsScreen(deps),
-		newPlaceholder("Users", "M8", "Linux users and their SSH keys."),
+		newUsersScreen(deps),
 		newMariaDBScreen(deps),
 		newFirewallScreen(deps),
 		newFail2banScreen(deps),

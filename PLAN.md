@@ -156,11 +156,14 @@ An app is a Supervisor program, usually the Rust binary of a site.
 
 ## 8. Users
 
-- [ ] List users with UID ≥ 1000: shell, home, groups, number of SSH keys, sites they own, locked or not
-- [ ] Create user (`useradd -m`, shell bash/nologin, optional `sudo` group)
-- [ ] SSH keys (`~/.ssh/authorized_keys`): list with fingerprint/comment, add (checked with `ssh-keygen -lf`), remove; permissions 700/600
-- [ ] Set/reset password, lock/unlock, change shell, groups
-- [ ] Delete user (refused while they own sites, or offers to delete those too). Root and the user who is logged in can never be deleted
+- [x] List users with UID 1000–59999: shell, home, groups, sudo, number of SSH keys, password set or not, sites they own, locked or not
+- [x] Create user (`useradd --create-home`, shell from /etc/shells or nologin, optional `sudo` group, optional first SSH key, generated password shown once or none); home mode 750
+- [x] SSH keys (`~/.ssh/authorized_keys`): list with type, bits, SHA256 fingerprint, comment, options; add (parsed and checked in Go: type matches the data, RSA ≥ 2048 bits, no duplicates), remove; 700/600. Read and written **as the user** (`runuser`), so a symlink can't make root read or overwrite another file; comments and unknown lines are kept
+- [x] Set/reset password (`chpasswd` over stdin), lock/unlock (`usermod --lock --expiredate 1`: also stops key logins), change shell, sudo on/off, groups
+- [x] Delete user (refused while they own sites: delete those with their user in Sites); with or without home
+- [x] **Lockout protection**: the person running tuimgmt (`SUDO_USER`) can't delete, lock, take sudo or the shell from themselves or remove their own last SSH key
+- [x] Also without the TUI: `tuimgmt user list|add|rm|passwd|lock|unlock|shell|sudo|groups|keys|key-add|key-rm`
+- [x] The setup installs `sudo` (minimal images lack it)
 - [ ] Optional: SFTP-only user (chroot) for one site
 
 ## 9. MariaDB
@@ -231,6 +234,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] UI tests for the main flows (own harness: keys in, view checked against the terminal size)
 - [ ] Integration tests in **Debian 12 and 13 containers with systemd** (Incus or a systemd Docker image): bootstrap from scratch, create a site with a small test app (a tiny Rust/Go HTTP server) and request it with curl, DB + user, ufw rule, fail2ban unban, user with SSH key, delete everything
 - [x] Sites + apps: `test/itest-sites.sh 12|13` (proxy site, deploy v1/v2, broken build rolls back, static files, `.env` denied, static site, disable, PHP site, delete with user)
+- [x] Users: `test/itest-users.sh 12|13` (SSH login with the key, 700/600, sudo with the generated password, key add/remove, lock stops key logins, nologin, self-protection, symlinked authorized_keys doesn't touch /etc/shadow, users with sites aren't deleted)
 - [x] MariaDB: `test/itest-db.sh 12|13` (grants, read-only can't write, revoke, passwd, dump/import round trip, site with `--db`, password not in `ps` or audit log)
 - [x] Firewall + fail2ban: `test/itest-fw.sh 12|13` (rules, lockout refusals with a faked SSH_CONNECTION, off/on, ban/unban, settings incl. recidive, setup keeps them)
 - [x] Certificates: `test/itest-certs.sh 12|13` against Pebble (Let's Encrypt's test CA) on a Docker network (`$TUIMGMT_ACME_SERVER`)
@@ -255,6 +259,6 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] **M5 – Firewall + Fail2ban**: both screens with lockout protection
 - [x] **M6 – MariaDB**: databases, users, grants, dump/import
 - [x] **M7 – Logs**: viewer with follow/search
-- [ ] **M8 – Users**: Linux users + SSH keys
+- [x] **M8 – Users**: Linux users + SSH keys
 - [ ] **M9 – PHP (optional) + Settings**
 - [ ] **M10 – Hardening & release**: security review, integration tests, release builds, docs

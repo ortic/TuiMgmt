@@ -34,7 +34,7 @@ func main() {
 
 func run() error {
 	if len(os.Args) > 1 {
-		sub := map[string]func([]string) error{"setup": runSetup, "site": runSite, "app": runApp, "cert": runCert, "fw": runFW, "ban": runBan, "db": runDB}[os.Args[1]]
+		sub := map[string]func([]string) error{"setup": runSetup, "site": runSite, "app": runApp, "cert": runCert, "fw": runFW, "ban": runBan, "db": runDB, "user": runUser}[os.Args[1]]
 		if sub != nil {
 			if !sys.IsRoot() && !slices.Contains(os.Args, "--dry-run") && !slices.Contains(os.Args, "list") {
 				return fmt.Errorf("must run as root: sudo tuimgmt %s", os.Args[1])

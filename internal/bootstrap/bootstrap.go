@@ -219,7 +219,7 @@ func BasePackages(o Options) []string {
 	p := []string{
 		"nginx", "supervisor", "mariadb-server", "mariadb-client",
 		"certbot", "python3-certbot-nginx", "ufw", "fail2ban", "python3-systemd",
-		"curl", "ca-certificates", "rsync", "nano", "logrotate",
+		"curl", "ca-certificates", "rsync", "nano", "logrotate", "sudo",
 	}
 	if o.AutoUpdates {
 		p = append(p, "unattended-upgrades")
