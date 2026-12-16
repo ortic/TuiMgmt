@@ -13,7 +13,7 @@ Status: **all milestones M1–M10 done** (setup, dashboard, sites, apps, certifi
 <img src="docs/img/dashboard.png" width="836" alt="Dashboard: system, services, managed sites and apps, updates">
 
 <img src="docs/img/sites.png" width="413" alt="Sites: domains, HTTPS, type, user, app port and state"> <img src="docs/img/apps.png" width="413" alt="Apps: Supervisor programs with state, port and site">
-<img src="docs/img/firewall.png" width="413" alt="Firewall: ufw rules and listening ports"> <img src="docs/img/settings.png" width="413" alt="Settings: PHP versions, email, app ports, updates, daily backups">
+<img src="docs/img/firewall.png" width="413" alt="Firewall: ufw rules and listening ports"> <img src="docs/img/settings.png" width="413" alt="Settings: PHP versions, email, app ports, updates, backups, PostgreSQL, Redis">
 
 More, with what each screen does: [docs/screenshots.md](docs/screenshots.md).
 

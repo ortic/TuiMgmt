@@ -1,4 +1,4 @@
-[1m[94m TuiMgmt [0m[90m1542968 · Debian GNU/Linux 13 (trixie)[39m
+[1m[94m TuiMgmt [0m[90ma589438 · Debian GNU/Linux 13 (trixie)[39m
 [90m╭──────────────────╮[94m╭──────────────────────────────────────────────────────────────────────────────╮
 [90m│[39m [90m1[39m Dashboard      [90m│[94m│[39m [1m[94mSettings[0m                                                                     [94m│
 [90m│[39m [90m2[39m Sites          [90m│[94m│[39m                                                                              [94m│
@@ -10,12 +10,12 @@
 [90m│[39m [90m8[39m Fail2ban       [90m│[94m│[39m   App ports            8000–8999[90m  p[39m                                          [94m│
 [90m│[39m [90m9[39m Certificates   [90m│[94m│[39m   Automatic updates    [92mon[90m (security updates, unattended-upgrades)  a[39m         [94m│
 [90m│[39m [1m[94m0 Settings      [0m [90m│[94m│[39m   Daily backups        [92mon[90m (all sites at about 03:30, keeps 7 each)  b[39m        [94m│
-[90m│[39m                  [90m│[94m│[39m   Updates              [93m5 packages can be upgraded[90m  u[39m                         [94m│
-[90m│[39m                  [90m│[94m│[39m   Set up               2026-12-16 11:32[90m with tuimgmt 1542968[39m                 [94m│
-[90m│[39m                  [90m│[94m│[39m                                                                              [94m│
-[90m│[39m                  [90m│[94m│[39m                                                                              [94m│
-[90m│[39m                  [90m│[94m│[39m                                                                              [94m│
-[90m│[39m                  [90m│[94m│[39m                                                                              [94m│
+[90m│[39m                  [90m│[94m│[39m   Copy backups to      [93monly on this server[90m  o[39m                                [94m│
+[90m│[39m                  [90m│[94m│[39m   restic               [90moff  s[39m                                                [94m│
+[90m│[39m                  [90m│[94m│[39m   PostgreSQL           [92m17.12 · 1 database[90m  P[39m                                 [94m│
+[90m│[39m                  [90m│[94m│[39m   Redis                [92m8.0.2 · 2 users · 791.44K used[90m  K[39m                     [94m│
+[90m│[39m                  [90m│[94m│[39m   Updates              [93m3 packages can be upgraded[90m  u[39m                         [94m│
+[90m│[39m                  [90m│[94m│[39m   Set up               2026-12-16 12:47[90m with tuimgmt a589438[39m                 [94m│
 [90m│[39m                  [90m│[94m│[39m                                                                              [94m│
 [90m│[39m                  [90m│[94m│[39m                                                                              [94m│
 [90m│[39m                  [90m│[94m│[39m                                                                              [94m│
@@ -25,4 +25,4 @@
 [90m│[39m                  [90m│[94m│[39m                                                                              [94m│
 [90m│[39m                  [90m│[94m│[39m                                                                              [94m│
 [90m╰──────────────────╯[94m╰──────────────────────────────────────────────────────────────────────────────╯
-[39m [38;2;97;97;97m↑↓[39m [38;2;73;73;73mselect[38;2;60;60;60m • [38;2;97;97;97mi[39m [38;2;73;73;73minstall PHP[38;2;60;60;60m • [38;2;97;97;97mx[39m [38;2;73;73;73mremove PHP[38;2;60;60;60m • [38;2;97;97;97me[39m [38;2;73;73;73memail[38;2;60;60;60m • [38;2;97;97;97mp[39m [38;2;73;73;73mapp ports[38;2;60;60;60m • [38;2;97;97;97ma[39m [38;2;73;73;73mauto updates[38;2;60;60;60m • [38;2;97;97;97mb[39m [38;2;73;73;73mdaily backup…
+[39m [38;5;59m↑↓[39m [38;5;59mselect • i[39m [38;5;59minstall PHP • x[39m [38;5;59mremove PHP • e[39m [38;5;59memail • p[39m [38;5;59mapp ports • a[39m [38;5;59mauto updates • b[39m [38;5;59mdaily backup…

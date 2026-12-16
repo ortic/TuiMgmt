@@ -1,20 +1,20 @@
-[1m[94m TuiMgmt [0m[90m1542968 · Debian GNU/Linux 13 (trixie)[39m
+[1m[94m TuiMgmt [0m[90ma589438 · Debian GNU/Linux 13 (trixie)[39m
 [90m╭──────────────────╮[94m╭──────────────────────────────────────────────────────────────────────────────╮
 [90m│[39m [90m1[39m Dashboard      [90m│[94m│[39m [1m[94mSites[0m                                                                        [94m│
 [90m│[39m [1m[94m2 Sites         [0m [90m│[94m│[39m [90mDOMAIN                   [39m [90mON [39m [90mHTTPS  [39m [90mTYPE     [39m [90mUSER      [39m [90mAPP / PHP      [39m   [94m│
 [90m│[39m [90m3[39m Apps           [90m│[94m│[39m api.example.com           [92mon[39m  [90m–[39m       proxy     api        :8001 [92mRUNNING[39m     [94m│
-[90m│[39m [90m4[39m Logs           [90m│[94m│[39m [1m[30m[104mblog.example.com          on  –       php       blog       PHP 8.6[0m           [94m│
+[90m│[39m [90m4[39m Logs           [90m│[94m│[39m blog.example.com          [92mon[39m  [90m–[39m       php       blog       PHP 8.6           [94m│
 [90m│[39m [90m5[39m Users          [90m│[94m│[39m docs.example.com          [92mon[39m  [90m–[39m       static    docs                         [94m│
-[90m│[39m [90m6[39m MariaDB        [90m│[94m│[39m shop.example.com          [92mon[39m  [90m–[39m       proxy     shop       :8000 [92mRUNNING[39m     [94m│
+[90m│[39m [90m6[39m MariaDB        [90m│[94m│[39m [1m[30m[104mshop.example.com          on  –       proxy     shop       :8000 RUNNING[0m     [94m│
 [90m│[39m [90m7[39m Firewall       [90m│[94m│[39m                                                                              [94m│
-[90m│[39m [90m8[39m Fail2ban       [90m│[94m│[39m [90mFolder   [39m /home/blog/htdocs/blog.example.com                                 [94m│
-[90m│[39m [90m9[39m Certificates   [90m│[94m│[39m [90mHTTPS    [39m [90moff (h to get a certificate)[39m                                       [94m│
-[90m│[39m [90m0[39m Settings       [90m│[94m│[39m [90mDatabase [39m blog_example_com (user blog_example_com@localhost, DATABASE_URL i… [94m│
-[90m│[39m                  [90m│[94m│[39m [90mLogs     [39m /var/log/nginx/blog.example.com.{access,error}.log                 [94m│
-[90m│[39m                  [90m│[94m│[39m                                                                              [94m│
-[90m│[39m                  [90m│[94m│[39m                                                                              [94m│
-[90m│[39m                  [90m│[94m│[39m                                                                              [94m│
-[90m│[39m                  [90m│[94m│[39m                                                                              [94m│
+[90m│[39m [90m8[39m Fail2ban       [90m│[94m│[39m [90mDomains  [39m shop.example.com www.shop.example.com                              [94m│
+[90m│[39m [90m9[39m Certificates   [90m│[94m│[39m [90mFolder   [39m /home/shop/htdocs/shop.example.com                                 [94m│
+[90m│[39m [90m0[39m Settings       [90m│[94m│[39m [90mHTTPS    [39m [90moff (h to get a certificate)[39m                                       [94m│
+[90m│[39m                  [90m│[94m│[39m [90mApp      [39m 127.0.0.1:8000, program shop-example-com (see Apps)                [94m│
+[90m│[39m                  [90m│[94m│[39m [90mStatic   [39m /static/ → public/                                                 [94m│
+[90m│[39m                  [90m│[94m│[39m [90mPostgres [39m shop_example_com (role shop_example_com, DATABASE_URL in .env)     [94m│
+[90m│[39m                  [90m│[94m│[39m [90mRedis    [39m user shop_example_com, keys shop_example_com:* (REDIS_URL, REDIS_… [94m│
+[90m│[39m                  [90m│[94m│[39m [90mLogs     [39m /var/log/nginx/shop.example.com.{access,error}.log                 [94m│
 [90m│[39m                  [90m│[94m│[39m                                                                              [94m│
 [90m│[39m                  [90m│[94m│[39m                                                                              [94m│
 [90m│[39m                  [90m│[94m│[39m                                                                              [94m│
@@ -25,4 +25,4 @@
 [90m│[39m                  [90m│[94m│[39m                                                                              [94m│
 [90m│[39m                  [90m│[94m│[39m                                                                              [94m│
 [90m╰──────────────────╯[94m╰──────────────────────────────────────────────────────────────────────────────╯
-[39m [38;2;97;97;97m↑↓[39m [38;2;73;73;73mselect[38;2;60;60;60m • [38;2;97;97;97mn[39m [38;2;73;73;73mnew[38;2;60;60;60m • [38;2;97;97;97me[39m [38;2;73;73;73menable/disable[38;2;60;60;60m • [38;2;97;97;97mh[39m [38;2;73;73;73mHTTPS[38;2;60;60;60m • [38;2;97;97;97mc[39m [38;2;73;73;73mchange[38;2;60;60;60m • [38;2;97;97;97ml/L[39m [38;2;73;73;73maccess/error log[38;2;60;60;60m • [38;2;97;97;97mp[39m [38;2;73;73;73mPHP version[38;2;60;60;60m •…
+[39m [38;5;59m↑↓[39m [38;5;59mselect • n[39m [38;5;59mnew • e[39m [38;5;59menable/disable • h[39m [38;5;59mHTTPS • c[39m [38;5;59mchange • l/L[39m [38;5;59maccess/error log • p[39m [38;5;59mPHP version •…

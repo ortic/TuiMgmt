@@ -1,6 +1,6 @@
 # Screenshots
 
-Taken from `tuimgmt` on Debian 13 in a terminal of 100×28 (it also works in 80×24). The test server has four sites: a Rust app behind nginx (shop), a Node.js app (api), a PHP site with a database and a Laravel queue worker (blog), and a static site (docs).
+Taken from `tuimgmt` on Debian 13 in a terminal of 100×28 (it also works in 80×24). The test server has four sites: a Rust app behind nginx with PostgreSQL and Redis (shop), a Node.js app with Redis (api), a PHP site with a MariaDB database and a Laravel queue worker (blog), and a static site (docs).
 
 ## Dashboard
 
@@ -10,7 +10,7 @@ Server, services, what tuimgmt manages and pending updates. `s` reloads or resta
 
 ## Sites
 
-Each site's domain, HTTPS, type, user, app port and state; below them, the details of the selected site. `n` adds a site, `h` gets a certificate, `b` opens its backups.
+Each site's domain, HTTPS, type, user, app port and state; below them, the details of the selected site, here with its PostgreSQL database and Redis user. `n` adds a site, `a` adds a database or Redis to it, `h` gets a certificate, `b` opens its backups.
 
 <img src="img/sites.png" width="836" alt="Sites">
 
@@ -22,7 +22,7 @@ Each site's domain, HTTPS, type, user, app port and state; below them, the detai
 
 ## Apps
 
-The Supervisor programs: the apps of the sites and a Laravel queue worker with two processes. `v` edits the app's `.env`.
+The Supervisor programs: the apps of the sites and a Laravel queue worker with two processes. `D` deploys a new build, `b` rolls back to the previous one, `v` edits the app's `.env`.
 
 <img src="img/apps.png" width="836" alt="Apps">
 
@@ -58,7 +58,7 @@ ufw's rules and the ports that listen. tuimgmt won't remove the rule for the SSH
 
 ## Settings
 
-PHP versions, Let's Encrypt email, app port range, automatic updates and daily backups.
+PHP versions, Let's Encrypt email, app port range, automatic updates, daily backups with their copies (another host, restic), PostgreSQL and Redis.
 
 <img src="img/settings.png" width="836" alt="Settings">
 
