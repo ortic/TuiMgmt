@@ -62,6 +62,7 @@ type Site struct {
 	UploadMB   int      `json:"upload_mb,omitempty"` // largest request body; 0: the server's 64
 	MemoryMB   int      `json:"memory_mb,omitempty"` // php: memory_limit; 0: PHP's default
 	Auth       bool     `json:"auth,omitempty"`      // password protection (AuthFile)
+	Allow      []string `json:"allow,omitempty"`     // only these addresses (IP or CIDR); with Auth: these without a password
 
 	Managed bool   `json:"-"`
 	Enabled bool   `json:"-"`
@@ -122,6 +123,9 @@ func (s Site) Validate() error {
 		}
 	}
 	if err := validate.User(s.User); err != nil {
+		return err
+	}
+	if _, err := ParseAllow(strings.Join(s.Allow, ",")); err != nil {
 		return err
 	}
 	switch s.Type {
@@ -204,6 +208,17 @@ server {
     auth_basic "{{.S.Domain}}";
     auth_basic_user_file {{.S.AuthFile}};
 {{- end}}
+{{- if .S.Allow}}
+
+    # Only these addresses{{if .S.Auth}}; others need the password{{end}}: tuimgmt site edit {{.S.Domain}} --allow
+{{- range .S.Allow}}
+    allow {{.}};
+{{- end}}
+    deny all;
+{{- if .S.Auth}}
+    satisfy any;
+{{- end}}
+{{- end}}
 {{- if not .S.HTTPS}}
 
 {{- if .S.Canonical}}
@@ -226,6 +241,9 @@ server {
         default_type text/plain;
 {{- if .S.Auth}}
         auth_basic off;
+{{- end}}
+{{- if .S.Allow}}
+        allow all;
 {{- end}}
     }
 {{- end}}

@@ -44,6 +44,17 @@ echo "=== changing the site keeps the protection"
 t site edit pw.test --aliases www.pw.test >/dev/null
 want 401 || fail "protection lost after edit"
 
+echo "=== allowed addresses skip the password, others still need it"
+t site edit pw.test --allow 127.0.0.1,10.0.0.0/8 >/dev/null
+want 200 || fail "allowed address asked for a password"
+x grep -q 'satisfy any;' /etc/nginx/sites-available/pw.test.conf || fail "satisfy any"
+t site edit pw.test --allow '1.2.3.4;deny all' 2>/dev/null && fail "accepted an injected directive"
+t site edit pw.test --allow 203.0.113.7 >/dev/null
+want 401 || fail "other address without password"
+want 200 -u 'anna:new one' || fail "other address with password"
+t site edit pw.test --allow none >/dev/null
+x grep -q 'satisfy any' /etc/nginx/sites-available/pw.test.conf && fail "allow list not removed"
+
 echo "=== remove users, then off"
 t site auth pw.test rm anna >/dev/null
 want 401 -u 'anna:new one' || fail "removed user still let in"
@@ -53,6 +64,14 @@ x test -e /etc/nginx/tuimgmt/auth/pw.test.htpasswd && fail "htpasswd left after 
 echo pw | t site auth pw.test add c --password - >/dev/null
 t site auth pw.test off >/dev/null
 want 200 || fail "off"
+
+echo "=== allow list alone: others get 403, certificate checks still pass"
+t site edit pw.test --allow 203.0.113.0/24 >/dev/null
+want 403 || fail "not allowed address let in"
+r=$(x curl -s -H 'Host: pw.test' http://127.0.0.1/.well-known/acme-challenge/pw || true)
+[ "$r" = tok ] || fail "acme challenge behind the allow list: $r"
+t site edit pw.test --allow none >/dev/null
+want 200 || fail "allow list off"
 
 echo "=== delete removes the file"
 echo pw | t site auth pw.test add c --password - >/dev/null
