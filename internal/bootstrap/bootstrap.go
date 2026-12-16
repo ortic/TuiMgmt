@@ -243,13 +243,14 @@ func stepAptUpdate(ctx context.Context, e *Env, _ Options) (bool, error) {
 	// done; apt refuses to install anything until it is finished.
 	if res, err := e.Runner.Query(ctx, "dpkg", "--audit"); err == nil && strings.TrimSpace(res.Stdout) != "" {
 		e.log("dpkg was interrupted earlier; finishing it")
-		if err := e.stream(ctx, "dpkg", "--configure", "-a", "--force-confdef", "--force-confold"); err != nil {
-			// Cut off while it unpacked a package: that one must be
-			// installed again before anything else works.
-			broken := reinstall(ctx, e)
-			if len(broken) == 0 {
-				return false, err
-			}
+		err := e.stream(ctx, "dpkg", "--configure", "-a", "--force-confdef", "--force-confold")
+		// Cut off while it unpacked a package: that one must be installed
+		// again before anything else works. dpkg may skip it without an error.
+		broken := reinstall(ctx, e)
+		if len(broken) == 0 && err != nil {
+			return false, err
+		}
+		if len(broken) > 0 {
 			e.log("installing again: %s", strings.Join(broken, " "))
 			if err := e.stream(ctx, "apt-get", "update", "-o", "DPkg::Lock::Timeout=300"); err != nil {
 				return false, err
