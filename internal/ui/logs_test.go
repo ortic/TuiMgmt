@@ -148,3 +148,51 @@ func TestLogsUnitJournal(t *testing.T) {
 		t.Fatal("opened an invalid unit name")
 	}
 }
+
+func TestLogsTimeRange(t *testing.T) {
+	_, ls := logsFixture(t)
+	var s Screen = ls
+	s = runCmds(t, s, s.Init())
+	s, cmd := s.Update(openLogMsg{path: "/var/log/nginx/shop.ch.access.log", title: "shop.ch access"})
+	s = runCmds(t, s, cmd)
+	// lines are 10:00:01..10:00:50 +0100; keep 10:00:10..10:00:20 (as an absolute range)
+	from := time.Date(2026, 12, 16, 10, 0, 10, 0, time.FixedZone("", 3600)).Local()
+	to := from.Add(10 * time.Second)
+	s, _ = s.Update(press("t"))
+	s = typeText(t, s, from.Format("2006-01-02 15:04:05")+".."+to.Format("2006-01-02 15:04:05"))
+	s, cmd = s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	s = runCmds(t, s, cmd)
+	v := s.View(100, 30)
+	checkSize(t, v, 100, 30)
+	if !strings.Contains(v, "/p19 ") || strings.Contains(v, "/p20 ") || strings.Contains(v, "/p9 ") || !strings.Contains(v, "time “") {
+		t.Fatalf("time range:\n%s", v)
+	}
+	// a range before the loaded lines says where older ones are
+	s, _ = s.Update(press("t"))
+	ls.v.input.SetValue("2026-01-01")
+	s, _ = s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !strings.Contains(s.View(100, 30), "older files") {
+		t.Fatalf("no note:\n%s", s.View(100, 30))
+	}
+	// a bad range keeps the old one and says why
+	s, _ = s.Update(press("t"))
+	ls.v.input.SetValue("soon")
+	s, _ = s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !strings.Contains(s.View(100, 30), "can't read") || ls.v.rng.Text != "2026-01-01" {
+		t.Fatalf("bad range:\n%s", s.View(100, 30))
+	}
+	// the journal is asked with --since
+	ls.v = nil
+	s, _ = s.Update(press("u"))
+	s = typeText(t, s, "nginx")
+	s, cmd = s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	s = runCmds(t, s, cmd)
+	s, _ = s.Update(press("t"))
+	ls.v.input.SetValue("1h")
+	s, cmd = s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	runCmds(t, s, cmd)
+	calls := strings.Join(ls.deps.Runner.(*sys.FakeRunner).Calls(), "\n")
+	if !strings.Contains(calls, "-u nginx '--since=") {
+		t.Fatalf("journal calls:\n%s", calls)
+	}
+}

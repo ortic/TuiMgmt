@@ -313,7 +313,14 @@ func (l *Logs) JournalSince(ctx context.Context, args []string, cursor string) (
 	if cursor == "" {
 		return l.Journal(ctx, args, 200)
 	}
-	lines, c, err := l.journal(ctx, append(append([]string{}, args...), "--after-cursor="+cursor))
+	// journalctl takes either --since or a cursor; the cursor is later anyway
+	var a []string
+	for _, x := range args {
+		if !strings.HasPrefix(x, "--since=") {
+			a = append(a, x)
+		}
+	}
+	lines, c, err := l.journal(ctx, append(a, "--after-cursor="+cursor))
 	if c == "" {
 		c = cursor
 	}

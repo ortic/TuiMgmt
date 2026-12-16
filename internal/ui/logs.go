@@ -49,6 +49,7 @@ var (
 	kProblems = key.NewBinding(key.WithKeys("e"), key.WithHelp("e", "errors only"))
 	kWrap     = key.NewBinding(key.WithKeys("w"), key.WithHelp("w", "wrap"))
 	kRotated  = key.NewBinding(key.WithKeys("[", "]"), key.WithHelp("[ ]", "older/newer file"))
+	kTime     = key.NewBinding(key.WithKeys("t"), key.WithHelp("t", "time range"))
 	kStats    = key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "stats"))
 	kEnds     = key.NewBinding(key.WithKeys("g", "G"), key.WithHelp("g/G", "top/end"))
 	kPage     = key.NewBinding(key.WithKeys("pgup", "pgdown"), key.WithHelp("pgup/pgdn", "page"))
@@ -82,6 +83,8 @@ type logView struct {
 	lines  []string
 	low    []string // lower case, for search and filter
 	levels []logs.Level
+	times  []time.Time // zero: no time found (none before either)
+	rng    logs.Range
 	pos    logs.Pos
 	cursor string
 	loaded bool
@@ -98,7 +101,7 @@ type logView struct {
 	stats        bool
 
 	input     textinput.Model
-	inputKind string // "", "search", "filter"
+	inputKind string // "", "search", "filter", "time"
 }
 
 func newLogsScreen(deps Deps) *logsScreen {
@@ -132,7 +135,7 @@ func (s *logsScreen) Keys() []key.Binding {
 	case s.v.stats:
 		return []key.Binding{kStats, kBack}
 	}
-	ks := []key.Binding{kMove, kPage, kEnds, kFollow, kSearch, kFilter, kProblems, kWrap}
+	ks := []key.Binding{kMove, kPage, kEnds, kFollow, kSearch, kFilter, kTime, kProblems, kWrap}
 	if len(s.v.files) > 1 {
 		ks = append(ks, kRotated)
 	}
@@ -233,6 +236,7 @@ func (s *logsScreen) read(initial bool) tea.Cmd {
 	v, lg := s.v, s.lg
 	gen, pos, cursor := v.gen, v.pos, v.cursor
 	src := v.src
+	src.Journal = append(append([]string{}, src.Journal...), v.rng.JournalArgs()...)
 	file := ""
 	if len(v.files) > 0 {
 		file = v.files[v.fileIdx]
@@ -265,7 +269,7 @@ func (v *logView) got(m logsReadMsg) {
 		return
 	}
 	if m.initial {
-		v.lines, v.low, v.levels = nil, nil, nil
+		v.lines, v.low, v.levels, v.times = nil, nil, nil, nil
 		v.bottom = 0
 	}
 	if m.rotated {
@@ -275,7 +279,13 @@ func (v *logView) got(m logsReadMsg) {
 	if m.cursor != "" {
 		v.cursor = m.cursor
 	}
+	now := time.Now()
 	for _, l := range m.lines {
+		t, ok := logs.LineTime(l, now)
+		if !ok && len(v.times) > 0 {
+			t = v.times[len(v.times)-1] // a continuation of the line before
+		}
+		v.times = append(v.times, t)
 		v.lines = append(v.lines, l)
 		v.low = append(v.low, strings.ToLower(l))
 		v.levels = append(v.levels, logs.Classify(l))
@@ -284,16 +294,22 @@ func (v *logView) got(m logsReadMsg) {
 		v.newLines += len(m.lines)
 	}
 	if cut := len(v.lines) - logsKeep; cut > 0 {
-		v.lines, v.low, v.levels = v.lines[cut:], v.low[cut:], v.levels[cut:]
+		v.lines, v.low, v.levels, v.times = v.lines[cut:], v.low[cut:], v.levels[cut:], v.times[cut:]
 		v.bottom = max(0, v.bottom-cut)
 	}
 	if m.initial {
 		v.bottom = len(v.lines) - 1
+		if len(v.files) > 0 {
+			v.rangeNote()
+		}
 	}
 }
 
 func (v *logView) visible(i int) bool {
 	if v.onlyProblems && v.levels[i] != logs.Bad && v.levels[i] != logs.Warn {
+		return false
+	}
+	if !v.rng.Empty() && (v.times[i].IsZero() || !v.rng.Contains(v.times[i])) {
 		return false
 	}
 	return v.filter == "" || strings.Contains(v.low[i], v.filter)
@@ -338,6 +354,23 @@ func (s *logsScreen) viewKey(msg tea.KeyMsg) tea.Cmd {
 		case "esc":
 			v.inputKind = ""
 		case "enter":
+			if v.inputKind == "time" {
+				v.inputKind = ""
+				r, err := logs.ParseRange(v.input.Value(), time.Now())
+				if err != nil {
+					v.note = err.Error()
+					return nil
+				}
+				v.rng, v.note = r, ""
+				v.follow, v.newLines = v.live(), 0
+				v.bottom = v.end()
+				if len(v.files) == 0 { // the journal is asked again
+					v.gen, v.err, v.loaded, v.cursor = v.gen+1, nil, false, ""
+					return s.read(true)
+				}
+				v.rangeNote()
+				return nil
+			}
 			val := strings.ToLower(v.input.Value())
 			if strings.TrimSpace(val) == "" {
 				val = ""
@@ -398,6 +431,9 @@ func (s *logsScreen) viewKey(msg tea.KeyMsg) tea.Cmd {
 		}
 	case "/":
 		s.ask("search", v.search)
+	case "t":
+		s.ask("time", v.rng.Text)
+		v.input.Placeholder = "1h, 30m, 2d, today, yesterday, 10:00..11:30, 2026-12-16 08:00..; empty: all"
 	case "f":
 		s.ask("filter", v.filter)
 	case "n":
@@ -429,8 +465,30 @@ func (s *logsScreen) viewKey(msg tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
+// rangeNote says when a file's loaded lines don't reach back to the start
+// of the time range, or have no times at all.
+func (v *logView) rangeNote() {
+	if v.rng.Empty() || len(v.lines) == 0 {
+		return
+	}
+	first := time.Time{}
+	for _, t := range v.times {
+		if !t.IsZero() {
+			first = t
+			break
+		}
+	}
+	switch {
+	case first.IsZero():
+		v.note = "this log has no times in its lines; the time range hides everything"
+	case !v.rng.From.IsZero() && first.After(v.rng.From):
+		v.note = "the loaded lines start at " + first.Local().Format("2006-01-02 15:04") + "; older ones are in the older files ([)"
+	}
+}
+
 func (s *logsScreen) ask(kind, val string) {
 	v := s.v
+	v.input.Placeholder = ""
 	v.inputKind = kind
 	v.input.SetValue(val)
 	v.input.CursorEnd()
@@ -514,6 +572,9 @@ func (s *logsScreen) viewLog(width, height int) string {
 	}
 	if v.search != "" {
 		flags = append(flags, "search “"+v.search+"”")
+	}
+	if !v.rng.Empty() {
+		flags = append(flags, styleWarn.Render("time “"+v.rng.Text+"”"))
 	}
 	if v.wrap {
 		flags = append(flags, "wrap")

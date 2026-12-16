@@ -155,7 +155,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Access log statistics (`s`): top IPs, paths, status codes in the last hour (of the loaded lines)
 - [x] Sites (`l`/`L`) and Apps (`l`/`o`) open their logs in the viewer
 - [x] `journalctl -u <unit>` for any unit (`u` in the list)
-- [ ] Picking a time range
+- [x] Picking a time range (`t`: 1h, 2d, today, yesterday, 10:00..11:30, 2026-12-16 08:00..; journalctl gets --since/--until, files are filtered by the times in their lines)
 
 ## 8. Users
 
