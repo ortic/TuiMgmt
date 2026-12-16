@@ -24,6 +24,9 @@
 - Changes to what older versions wrote (names, grants, vhosts) go into `sites.Repair` (`tuimgmt repair`, setup step certbot); `test/itest-upgrade.sh V` (after itest.sh --php) builds the old version 4f2ba00 from git. The program name is `Site.ProgramName()`, not always the domain with dashes.
 - Supervisor's `environment=`: no escapes, ` #`/` ;` start a comment even in quotes → `%(program_name).0s` in between (supervisor.escape).
 - Once release.pub has a key, `test/itest-dist.sh` needs dist/SHA256SUMS signed (`TUIMGMT_SIGN_KEY=… go run ./cmd/relsign sign dist/SHA256SUMS`).
+- Changes to a site in `sites.Manager` start with `m.current(s)` (the caller's copy may be old: an open TUI); `Edit` merges old→new into it. New mutators must do the same.
+- Scheduled tasks run `tuimgmt env-run <dir> <cmd>` as the site user (tasks/exec.go), so `.env` is parsed like for the app; never let a shell source it.
+- nginx: `return` runs before auth_basic/allow; protected redirects therefore go through `try_files … @redirect`.
 - Status: M1–M10 done (2026-12-16), plus open items worked off after. Open items are the unchecked boxes in PLAN.md.
 - SFTP-only (users/sftp.go): `test/itest-sftp.sh V` after itest.sh. The docker-default AppArmor profile forbids `mount`, so the test runs `tuimgmt sftp …` (and `site rm` of SFTP users) unconfined; MariaDB commands still need docker-default. Piping stdin into a container needs `docker exec -i`.
 - App presets (M6 extras): `test/itest-apps.sh V` needs `test/itest.sh V --php` first (Node site, Laravel queue worker, `app edit`). Programs with `Requires` (node script, artisan) get autostart=false until the file exists; `Control` start/restart re-applies the conf to turn it on.

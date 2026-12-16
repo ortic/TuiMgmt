@@ -325,6 +325,14 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] A PostgreSQL restore logs in with a temporary role that can only become the site's: functions in the dump could make themselves superuser before
 - [ ] Make the release key and set the secret (`cmd/relsign`, see README)
 
+## 24. Review of tasks, passwords, redirects, Redis (2026-12-16)
+
+- [x] Redis: no `FUNCTION`, `SCRIPT FLUSH|KILL` for site users (a site could replace another's function)
+- [x] Changes start from the site as it is on the server, not from the list of an open TUI (`Manager.current`, `merge`)
+- [x] Tasks get `.env` as the app does (`tuimgmt env-run`), stay off when changed, follow the site's PHP version; deleting asks first
+- [x] Password and allowed addresses work for redirects; the app doesn't see the password; the last user can't be removed; `--allow ""` is refused
+- [x] Deleting a site goes on when certbot can't delete the certificate; its tasks go first
+
 ---
 
 ## Milestones

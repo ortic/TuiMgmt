@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -259,6 +260,11 @@ server {
     # Password protection: tuimgmt site auth {{.S.Domain}}
     auth_basic "{{.S.Domain}}";
     auth_basic_user_file {{.S.AuthFile}};
+    # The site's app doesn't get to see the password.
+    set $tm_authorization $http_authorization;
+    if ($http_authorization ~* "^Basic ") {
+        set $tm_authorization "";
+    }
 {{- end}}
 {{- if .S.Allow}}
 
@@ -322,6 +328,9 @@ server {
         proxy_pass http://127.0.0.1:{{.S.Port}};
         proxy_http_version 1.1;
         proxy_set_header Host $host;
+{{- if .S.Auth}}
+        proxy_set_header Authorization $tm_authorization;
+{{- end}}
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -331,9 +340,20 @@ server {
     }
 {{- else if eq .Type "redirect"}}
 
+{{- if or .S.Auth .S.Allow}}
+    # "return" answers before nginx checks passwords and addresses, so it
+    # comes one step later.
+    location / {
+        try_files /.tuimgmt-none @redirect;
+    }
+    location @redirect {
+        return {{.S.RedirectCode}} {{.S.RedirectURL}};
+    }
+{{- else}}
     location / {
         return {{.S.RedirectCode}} {{.S.RedirectURL}};
     }
+{{- end}}
 {{- else if eq .Type "static"}}
 
     root {{.Public}};
@@ -353,6 +373,9 @@ server {
 
     location ~ \.php$ {
         include snippets/fastcgi-php.conf;
+{{- if .S.Auth}}
+        fastcgi_param HTTP_AUTHORIZATION $tm_authorization;
+{{- end}}
         fastcgi_pass unix:{{.Socket}};
     }
 {{- end}}
@@ -379,11 +402,14 @@ func (m *Manager) SetCustom(ctx context.Context, s Site, content string) error {
 	if !s.Managed || s.Conf == "" {
 		return errors.New("only sites made by tuimgmt have their own directives")
 	}
+	s, err := m.current(s)
+	if err != nil {
+		return err
+	}
 	if strings.ContainsRune(content, 0) {
 		return errors.New("NUL in the configuration")
 	}
 	tx := sys.NewTxn(m.F)
-	var err error
 	if strings.TrimSpace(content) == "" {
 		_, err = tx.Remove(s.CustomFile())
 	} else {
@@ -490,9 +516,11 @@ type Manager struct {
 	DB               *mariadb.Manager  // nil: no databases
 	PG               *postgres.Manager // nil or not installed: no PostgreSQL
 	Redis            *redis.Manager    // nil or not installed: no Redis
-	// Tasks removes a site's scheduled tasks when it is deleted (nil: none).
+	// Tasks are the sites' scheduled tasks: they go with the site, and their
+	// commands follow it to another PHP version (nil: none).
 	Tasks interface {
 		RemoveSite(ctx context.Context, domain string) error
+		ChangePHP(ctx context.Context, domain, from, to string) error
 	}
 }
 
@@ -922,7 +950,7 @@ func (m *Manager) Create(ctx context.Context, s Site, o CreateOptions) error {
 	}
 	if o.HTTPS {
 		s.Managed, s.Enabled, s.Conf = true, true, m.available(file)
-		if err := m.EnableHTTPS(ctx, s, o.TLS); err != nil {
+		if err := m.enableHTTPS(ctx, s, o.TLS); err != nil {
 			return fmt.Errorf("the site is online over HTTP, but HTTPS failed: %w", err)
 		}
 	}
@@ -1054,14 +1082,44 @@ func (m *Manager) dropServices(ctx context.Context, old, s Site) error {
 	return errors.Join(errs...)
 }
 
+// current is the site as it is on the server now. Callers may hold an older
+// copy (the list of an open TUI): writing that back would undo what was
+// changed since, even turn the password protection off.
+func (m *Manager) current(s Site) (Site, error) {
+	if !s.Managed {
+		return s, errors.New("tuimgmt didn't make this site")
+	}
+	cur, ok := m.Get(s.Domain)
+	if !ok || !cur.Managed {
+		return s, fmt.Errorf("the site %s isn't there any more", s.Domain)
+	}
+	return cur, nil
+}
+
+// merge is cur with what was changed from old to s.
+func merge(cur, old, s Site) Site {
+	c, o, n := reflect.ValueOf(&cur).Elem(), reflect.ValueOf(old), reflect.ValueOf(s)
+	for i := range c.NumField() {
+		a, b := o.Field(i), n.Field(i)
+		if a.Kind() == reflect.Slice && a.Len() == 0 && b.Len() == 0 {
+			continue
+		}
+		if !reflect.DeepEqual(a.Interface(), b.Interface()) {
+			c.Field(i).Set(b)
+		}
+	}
+	return cur
+}
+
 // Attach gives an existing site a database or a Redis user: the lines go
 // to the end of its .env (written as the site user), and the app restarts.
 func (m *Manager) Attach(ctx context.Context, s Site, kind string) (Site, error) {
 	if !s.HasFiles() {
 		return s, errors.New("a redirect has no app for a database or Redis")
 	}
-	if !s.Managed {
-		return s, errors.New("tuimgmt didn't make this site")
+	s, err := m.current(s)
+	if err != nil {
+		return s, err
 	}
 	old := s
 	env, err := m.makeService(ctx, &s, kind)
@@ -1101,12 +1159,14 @@ func (m *Manager) rewrite(ctx context.Context, s Site) error {
 // domain, user and type stay. With HTTPS the certificate is extended to
 // new names first (they must point here already unless skipDNS).
 func (m *Manager) Edit(ctx context.Context, old, s Site, skipDNS bool) error {
-	if !old.Managed {
-		return errors.New("tuimgmt didn't make this site")
-	}
 	if s.Domain != old.Domain || s.User != old.User || s.Type != old.Type {
 		return errors.New("domain, user and type can't change; make a new site")
 	}
+	cur, err := m.current(old)
+	if err != nil {
+		return err
+	}
+	old, s = cur, merge(cur, old, s)
 	s.Managed, s.Enabled, s.Conf = old.Managed, old.Enabled, old.Conf
 	if err := s.Validate(); err != nil {
 		return err
@@ -1178,8 +1238,9 @@ func (m *Manager) Edit(ctx context.Context, old, s Site, skipDNS bool) error {
 
 // SetLimits changes the upload size and PHP memory of a site (0: default).
 func (m *Manager) SetLimits(ctx context.Context, s Site, uploadMB, memoryMB int) error {
-	if !s.Managed {
-		return errors.New("tuimgmt didn't make this site")
+	s, err := m.current(s)
+	if err != nil {
+		return err
 	}
 	s.UploadMB, s.MemoryMB = uploadMB, memoryMB
 	if err := s.validLimits(); err != nil {
@@ -1338,9 +1399,14 @@ func (m *Manager) moveProgram(ctx context.Context, old Site) error {
 // to HTTPS; HTTP then redirects. Also used to extend the certificate after
 // the names changed.
 func (m *Manager) EnableHTTPS(ctx context.Context, s Site, o HTTPSOptions) error {
-	if !s.Managed {
-		return errors.New("tuimgmt didn't make this site")
+	s, err := m.current(s)
+	if err != nil {
+		return err
 	}
+	return m.enableHTTPS(ctx, s, o)
+}
+
+func (m *Manager) enableHTTPS(ctx context.Context, s Site, o HTTPSOptions) error {
 	if !s.Enabled {
 		return errors.New("enable the site first: Let's Encrypt checks it over HTTP")
 	}
@@ -1361,8 +1427,9 @@ func (m *Manager) EnableHTTPS(ctx context.Context, s Site, o HTTPSOptions) error
 
 // DisableHTTPS serves the site over HTTP only again.
 func (m *Manager) DisableHTTPS(ctx context.Context, s Site, deleteCert bool) error {
-	if !s.Managed {
-		return errors.New("tuimgmt didn't make this site")
+	s, err := m.current(s)
+	if err != nil {
+		return err
 	}
 	s.HTTPS, s.HSTS = false, false
 	if err := m.rewrite(ctx, s); err != nil {
@@ -1437,6 +1504,10 @@ func (m *Manager) SetPHPVersion(ctx context.Context, s Site, v string) error {
 	if !s.Managed || s.Type != PHP {
 		return fmt.Errorf("%s isn't a PHP site made by tuimgmt", s.Domain)
 	}
+	s, err := m.current(s)
+	if err != nil {
+		return err
+	}
 	if v == s.PHPVersion {
 		return fmt.Errorf("%s uses PHP %s already", s.Domain, v)
 	}
@@ -1469,7 +1540,29 @@ func (m *Manager) SetPHPVersion(ctx context.Context, s Site, v string) error {
 	if _, err := m.exec(ctx, "systemctl", "reload", "php"+v+"-fpm"); err != nil {
 		return undo(err)
 	}
-	return m.rewrite(ctx, s)
+	if err := m.rewrite(ctx, s); err != nil {
+		return err
+	}
+	ps, err := m.Sup.List()
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, p := range ps { // queue workers
+		bin := "/usr/bin/php" + old.PHPVersion + " "
+		if !p.Managed || p.Site != s.Domain || !strings.HasPrefix(p.Command, bin) {
+			continue
+		}
+		p.Command = "/usr/bin/php" + v + " " + strings.TrimPrefix(p.Command, bin)
+		if _, err := m.Sup.Apply(ctx, p); err != nil {
+			return fmt.Errorf("the site uses PHP %s now, but not its program %s: %w", v, p.Name, err)
+		}
+	}
+	if m.Tasks != nil {
+		if err := m.Tasks.ChangePHP(ctx, s.Domain, old.PHPVersion, v); err != nil {
+			return fmt.Errorf("the site uses PHP %s now, but not its scheduled tasks: %w", v, err)
+		}
+	}
+	return nil
 }
 
 // testAndReload checks nginx's config; on failure the transaction is undone.
@@ -1517,6 +1610,10 @@ func (m *Manager) Delete(ctx context.Context, s Site, o DeleteOptions) error {
 	if !s.Managed {
 		return errors.New("tuimgmt didn't make this site; remove it by hand")
 	}
+	s, err := m.current(s)
+	if err != nil {
+		return err
+	}
 	if err := s.Validate(); err != nil {
 		return err
 	}
@@ -1540,6 +1637,12 @@ func (m *Manager) Delete(ctx context.Context, s Site, o DeleteOptions) error {
 			if other.Domain != s.Domain && other.User == s.User {
 				return fmt.Errorf("the user %s still has the site %s", s.User, other.Domain)
 			}
+		}
+	}
+	// While the site is still listed: if this fails, it can be tried again.
+	if m.Tasks != nil {
+		if err := m.Tasks.RemoveSite(ctx, s.Domain); err != nil {
+			return fmt.Errorf("scheduled tasks: %w", err)
 		}
 	}
 	if p, ok := m.Sup.Get(s.ProgramName()); ok && p.Site == s.Domain {
@@ -1573,41 +1676,39 @@ func (m *Manager) Delete(ctx context.Context, s Site, o DeleteOptions) error {
 	if _, err := m.F.Remove(s.AuthFile()); err != nil {
 		return err
 	}
+	// The site is gone from nginx and the list now, so the rest is done even
+	// if certbot can't delete the certificate (it may be running just now).
+	var certErr error
 	if s.HTTPS && m.Certs != nil {
 		if err := m.Certs.Delete(ctx, s.Domain); err != nil {
-			return err
-		}
-	}
-	if m.Tasks != nil {
-		if err := m.Tasks.RemoveSite(ctx, s.Domain); err != nil {
-			return fmt.Errorf("scheduled tasks: %w", err)
+			certErr = fmt.Errorf("the site is deleted, but not its certificate (try again: tuimgmt cert rm %s): %w", s.Domain, err)
 		}
 	}
 	if s.Type == PHP && m.ownsProgram(s) {
 		if ch, err := m.F.Remove(m.poolPath(s)); err != nil {
-			return err
+			return errors.Join(err, certErr)
 		} else if ch {
 			if _, err := m.exec(ctx, "systemctl", "reload", "php"+s.PHPVersion+"-fpm"); err != nil {
-				return err
+				return errors.Join(err, certErr)
 			}
 		}
 	}
 	if o.DB && s.DB != "" && m.DB != nil {
 		if err := m.DB.DropDB(ctx, s.DB); err != nil {
-			return err
+			return errors.Join(err, certErr)
 		}
 		if err := m.DB.DropUser(ctx, mariadb.User{Name: s.DB, Host: "localhost"}); err != nil {
-			return err
+			return errors.Join(err, certErr)
 		}
 	}
 	if o.DB && s.PG != "" && m.PG != nil && m.PG.Installed() {
 		if err := m.PG.DropForSite(ctx, s.PG); err != nil {
-			return err
+			return errors.Join(err, certErr)
 		}
 	}
 	if o.DB && s.Redis != "" && m.Redis != nil && m.Redis.Installed() {
 		if err := m.Redis.DropForSite(ctx, s.Redis); err != nil {
-			return err
+			return errors.Join(err, certErr)
 		}
 	}
 	if o.User && m.isAdmin(ctx, s.User) {
@@ -1615,16 +1716,16 @@ func (m *Manager) Delete(ctx context.Context, s Site, o DeleteOptions) error {
 	}
 	if o.User {
 		if err := m.Users().SFTPOff(ctx, s.User); err != nil {
-			return err
+			return errors.Join(err, certErr)
 		}
 		// userdel keeps the group while www-data is in it.
 		_, _ = m.exec(ctx, "gpasswd", "--delete", "www-data", s.User)
 		if _, err := m.exec(ctx, "userdel", "--remove", s.User); err != nil {
-			return err
+			return errors.Join(err, certErr)
 		}
 		if _, err := m.R.Query(ctx, "getent", "group", s.User); err == nil {
 			_, err = m.exec(ctx, "groupdel", s.User)
-			return err
+			return errors.Join(err, certErr)
 		}
 		return nil
 	}
@@ -1635,8 +1736,8 @@ func (m *Manager) Delete(ctx context.Context, s Site, o DeleteOptions) error {
 		}
 		m.log("$ as %s: rm -rf -- %s", s.User, dir)
 		if _, err := sys.AsUser(ctx, m.R, s.User, "", `rm -rf -- "$1"`, dir); err != nil {
-			return err
+			return errors.Join(err, certErr)
 		}
 	}
-	return nil
+	return certErr
 }

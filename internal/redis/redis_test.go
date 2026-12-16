@@ -12,7 +12,7 @@ import (
 
 func TestACLRoundTrip(t *testing.T) {
 	acl := RenderACL("aa", []User{{Name: "shop", Hash: "bb"}, {Name: "blog", Hash: "cc"}})
-	if !strings.HasPrefix(acl, "user default off\nuser tuimgmt on #aa ~* &* +@all\nuser blog on #cc resetchannels ~blog:* &blog:* +@all -@dangerous -scan -randomkey -dbsize -pubsub|channels") {
+	if !strings.HasPrefix(acl, "user default off\nuser tuimgmt on #aa ~* &* +@all\nuser blog on #cc resetchannels ~blog:* &blog:* +@all -@dangerous -function -script|flush -script|kill -scan -randomkey -dbsize -pubsub|channels") {
 		t.Errorf("acl:\n%s", acl)
 	}
 	us := parseACL(acl)
@@ -75,7 +75,7 @@ func TestRefresh(t *testing.T) {
 		t.Fatalf("%v %v", ch, err)
 	}
 	acl, _ := os.ReadFile(filepath.Join(root, ACLFile))
-	if !strings.Contains(string(acl), "user shop on #ab resetchannels ~shop:* &shop:* +@all -@dangerous -scan") || !strings.Contains(strings.Join(r.Calls(), "\n"), "ACL LOAD") {
+	if !strings.Contains(string(acl), "user shop on #ab resetchannels ~shop:* &shop:* +@all -@dangerous -function") || !strings.Contains(strings.Join(r.Calls(), "\n"), "ACL LOAD") {
 		t.Errorf("acl:\n%s", acl)
 	}
 	if ch, err := m.Refresh(context.Background()); err != nil || ch {

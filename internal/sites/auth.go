@@ -79,8 +79,9 @@ func (m *Manager) hashPassword(ctx context.Context, pw string) (string, error) {
 // SetAuthUser adds a user to the site's password protection or gives it a
 // new password, and switches the protection on.
 func (m *Manager) SetAuthUser(ctx context.Context, s Site, user, password string) error {
-	if !s.Managed {
-		return errors.New("tuimgmt didn't make this site")
+	s, err := m.current(s)
+	if err != nil {
+		return err
 	}
 	if err := ValidAuthUser(user); err != nil {
 		return err
@@ -105,8 +106,13 @@ func (m *Manager) SetAuthUser(ctx context.Context, s Site, user, password string
 	return m.writeAuth(ctx, s, ls)
 }
 
-// RemoveAuthUser takes a user off; the last one switches the protection off.
+// RemoveAuthUser takes a user off. The last one stays: without users the
+// site would be open to everyone, and that should be asked for (AuthOff).
 func (m *Manager) RemoveAuthUser(ctx context.Context, s Site, user string) error {
+	s, err := m.current(s)
+	if err != nil {
+		return err
+	}
 	ls, err := m.readAuth(s)
 	if err != nil {
 		return err
@@ -117,15 +123,16 @@ func (m *Manager) RemoveAuthUser(ctx context.Context, s Site, user string) error
 	}
 	ls = slices.Delete(ls, i, i+1)
 	if len(ls) == 0 {
-		return m.AuthOff(ctx, s)
+		return fmt.Errorf("%s is the last user: without one, everybody could open %s. Add another user first, give this one a new password, or turn the protection off (tuimgmt site auth %s off)", user, s.Domain, s.Domain)
 	}
 	return m.writeAuth(ctx, s, ls)
 }
 
 // AuthOff removes the password protection and its users.
 func (m *Manager) AuthOff(ctx context.Context, s Site) error {
-	if !s.Managed {
-		return errors.New("tuimgmt didn't make this site")
+	s, err := m.current(s)
+	if err != nil {
+		return err
 	}
 	tx := sys.NewTxn(m.F)
 	s.Auth = false
@@ -137,7 +144,7 @@ func (m *Manager) AuthOff(ctx context.Context, s Site) error {
 			return err
 		}
 	}
-	_, err := m.F.Remove(s.AuthFile())
+	_, err = m.F.Remove(s.AuthFile())
 	return err
 }
 

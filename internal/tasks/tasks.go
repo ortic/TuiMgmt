@@ -1,8 +1,8 @@
 // Package tasks runs scheduled commands of sites (cron jobs, the Laravel
 // scheduler) as systemd timers: tuimgmt-task-<domain>--<name>.service and
 // .timer. A task runs as the site user in the site's folder with its .env
-// loaded by a shell of that user (so root never reads the user's files);
-// a run doesn't start while the previous one still runs; its output goes
+// loaded: the unit starts `tuimgmt env-run` as that user (see Exec), so
+// root never reads the user's files; a run doesn't start while the previous one still runs; its output goes
 // to the journal. What tuimgmt needs to know is a JSON comment in the
 // service file, like the sites' metadata in their nginx config.
 package tasks
@@ -84,12 +84,7 @@ func systemdEscape(s string) string {
 	return r.Replace(s)
 }
 
-// script is what the user's shell runs: cd, load .env, run the command.
-func script(t Task) string {
-	return `cd "` + t.Dir + `" && if [ -f .env ]; then set -a; . ./.env; set +a; fi; ` + t.Command
-}
-
-func renderService(t Task) string {
+func renderService(t Task, exe string) string {
 	meta, _ := json.Marshal(t)
 	return marker + string(meta) + `
 # Managed by tuimgmt: change it with tuimgmt (Sites, t)
@@ -102,7 +97,7 @@ User=` + t.User + `
 Group=` + t.User + `
 TimeoutStartSec=infinity
 Nice=5
-ExecStart=/bin/sh -c "` + systemdEscape(script(t)) + `"
+ExecStart="` + exe + `" env-run "` + systemdEscape(t.Dir) + `" "` + systemdEscape(t.Command) + `"
 `
 }
 
@@ -125,11 +120,14 @@ type Manager struct {
 	R   sys.Runner
 	F   sys.Files
 	Dir string
+	Exe string // the tuimgmt binary the units start
 	Log func(string)
 }
 
 // NewManager uses /etc/systemd/system.
-func NewManager(r sys.Runner, f sys.Files) *Manager { return &Manager{R: r, F: f, Dir: Dir} }
+func NewManager(r sys.Runner, f sys.Files) *Manager {
+	return &Manager{R: r, F: f, Dir: Dir, Exe: sys.Executable()}
+}
 
 func (m *Manager) log(f string, a ...any) {
 	if m.Log != nil {
@@ -228,7 +226,8 @@ func (m *Manager) Get(ctx context.Context, domain, name string) (Task, error) {
 }
 
 // Add makes a task of a site and turns its timer on. An existing task of
-// that name is replaced (that is how a task is changed).
+// that name is replaced (that is how a task is changed); if it is off, it
+// stays off.
 func (m *Manager) Add(ctx context.Context, s sites.Site, t Task) error {
 	if !s.Managed {
 		return errors.New("tuimgmt didn't make this site")
@@ -244,9 +243,26 @@ func (m *Manager) Add(ctx context.Context, s sites.Site, t Task) error {
 	if _, err := m.R.Query(ctx, "systemd-analyze", "calendar", "--", t.Schedule); err != nil {
 		return fmt.Errorf("schedule %q isn't a systemd calendar expression (e.g. minutely, hourly, *:0/5, Mon *-*-* 04:00)", t.Schedule)
 	}
+	off := false
+	if m.F.Exists(path.Join(m.Dir, t.Unit()+".timer")) { // exits 1 when disabled
+		res, _ := m.R.Query(ctx, "systemctl", "is-enabled", t.Unit()+".timer")
+		off = strings.TrimSpace(res.Stdout) == "disabled"
+	}
+	if err := m.write(ctx, t); err != nil {
+		return err
+	}
+	if off {
+		m.log("the task is off and stays off")
+		return nil
+	}
+	return m.systemctl(ctx, "enable", "--now", "--quiet", t.Unit()+".timer")
+}
+
+// write writes both units of a task and makes systemd read them.
+func (m *Manager) write(ctx context.Context, t Task) error {
 	svc, tmr := path.Join(m.Dir, t.Unit()+".service"), path.Join(m.Dir, t.Unit()+".timer")
 	tx := sys.NewTxn(m.F)
-	if _, err := tx.WriteFile(svc, []byte(renderService(t)), 0o644); err != nil {
+	if _, err := tx.WriteFile(svc, []byte(renderService(t, m.Exe)), 0o644); err != nil {
 		return err
 	}
 	if _, err := tx.WriteFile(tmr, []byte(renderTimer(t)), 0o644); err != nil {
@@ -255,7 +271,45 @@ func (m *Manager) Add(ctx context.Context, s sites.Site, t Task) error {
 	if err := m.systemctl(ctx, "daemon-reload"); err != nil {
 		return errors.Join(err, tx.Rollback())
 	}
-	return m.systemctl(ctx, "enable", "--now", "--quiet", t.Unit()+".timer")
+	return nil
+}
+
+// phpRe finds calls of PHP version v in a command: php8.6, /usr/bin/php8.6.
+func phpRe(v string) *regexp.Regexp {
+	return regexp.MustCompile(`(^|[\s;&|("'` + "`" + `])((?:/usr/bin/)?php)` + regexp.QuoteMeta(v) + `($|[\s;&|)"'` + "`" + `])`)
+}
+
+// ChangePHP makes the tasks of a site that call PHP from call PHP to.
+func (m *Manager) ChangePHP(ctx context.Context, domain, from, to string) error {
+	ts, err := m.List(ctx, domain)
+	if err != nil {
+		return err
+	}
+	re := phpRe(from)
+	for _, t := range ts {
+		c := re.ReplaceAllString(t.Command, "${1}${2}"+to+"${3}")
+		if c == t.Command {
+			continue
+		}
+		t.Command = c
+		if err := m.write(ctx, t); err != nil {
+			return err
+		}
+		m.log("task %s: %s", t.Name, c)
+	}
+	return nil
+}
+
+// PHPUsers names the tasks that call PHP version v.
+func (m *Manager) PHPUsers(ctx context.Context, v string) ([]string, error) {
+	ts, err := m.List(ctx, "")
+	var out []string
+	for _, t := range ts {
+		if phpRe(v).MatchString(t.Command) {
+			out = append(out, t.Name+" of "+t.Site)
+		}
+	}
+	return out, err
 }
 
 // Remove stops and deletes a task.

@@ -62,20 +62,34 @@ x grep -q 'satisfy any' /etc/nginx/sites-available/pw.test.conf && fail "allow l
 echo "=== remove users, then off"
 t site auth pw.test rm anna >/dev/null
 want 401 -u 'anna:new one' || fail "removed user still let in"
-t site auth pw.test rm ben >/dev/null
-want 200 || fail "last user removed, still protected"
-x test -e /etc/nginx/tuimgmt/auth/pw.test.htpasswd && fail "htpasswd left after the last user"
+t site auth pw.test rm ben >/dev/null 2>&1 && fail "the last user was removed"
+want 401 || fail "open after removing the last user"
 echo pw | t site auth pw.test add c --password - >/dev/null
 t site auth pw.test off >/dev/null
 want 200 || fail "off"
+x test -e /etc/nginx/tuimgmt/auth/pw.test.htpasswd && fail "htpasswd left after off"
 
 echo "=== allow list alone: others get 403, certificate checks still pass"
 t site edit pw.test --allow 203.0.113.0/24 >/dev/null
 want 403 || fail "not allowed address let in"
 r=$(x curl -s -H 'Host: pw.test' http://127.0.0.1/.well-known/acme-challenge/pw || true)
 [ "$r" = tok ] || fail "acme challenge behind the allow list: $r"
+t site edit pw.test --allow "" >/dev/null 2>&1 && fail "an empty --allow was accepted"
+want 403 || fail "open after an empty --allow"
 t site edit pw.test --allow none >/dev/null
 want 200 || fail "allow list off"
+
+echo "=== the app doesn't get the password, but other tokens"
+t site rm --files --user pwp.test >/dev/null 2>&1 || true
+t site add --domain pwp.test --type php >/dev/null
+x sh -c 'echo "<?php echo json_encode([\$_SERVER[\"HTTP_AUTHORIZATION\"] ?? \"\", \$_SERVER[\"PHP_AUTH_PW\"] ?? \"\"]);" > /home/pwp/htdocs/pwp.test/public/h.php; chown pwp: /home/pwp/htdocs/pwp.test/public/h.php'
+echo geheim | t site auth pwp.test add anna --password - >/dev/null
+h() { x curl -s -H 'Host: pwp.test' "$@" http://127.0.0.1/h.php; }
+sleep 1
+[ "$(h -u anna:geheim)" = '["",""]' ] || fail "PHP got: $(h -u anna:geheim)"
+t site edit pwp.test --allow 127.0.0.1 >/dev/null; sleep 1
+[ "$(h -H 'Authorization: Bearer abc')" = '["Bearer abc",""]' ] || fail "bearer token: $(h -H 'Authorization: Bearer abc')"
+t site rm --files --user pwp.test >/dev/null
 
 echo "=== delete removes the file"
 echo pw | t site auth pw.test add c --password - >/dev/null

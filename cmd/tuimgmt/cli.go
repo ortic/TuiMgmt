@@ -272,6 +272,9 @@ func runSite(args []string) error {
 			return errors.New("--target, --drop-path and --temporary are for redirects")
 		}
 		if *allow != "\x00" {
+			if strings.Trim(*allow, ", \t\n") == "" { // an empty variable in a script, say
+				return errors.New("--allow: addresses, or none to let everyone in")
+			}
 			a, err := sites.ParseAllow(*allow)
 			if err != nil {
 				return err
