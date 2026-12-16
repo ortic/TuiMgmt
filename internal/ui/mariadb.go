@@ -55,15 +55,21 @@ type mariadbScreen struct {
 	msg      string
 	msgErr   bool
 	logs     []string
+	console  *dbConsole
+	height   int
 }
 
 func newMariaDBScreen(deps Deps) *mariadbScreen { return &mariadbScreen{deps: deps} }
 
 func (s *mariadbScreen) Title() string       { return "MariaDB" }
 func (s *mariadbScreen) Init() tea.Cmd       { return s.load() }
-func (s *mariadbScreen) CapturesInput() bool { return s.mode == modeForm }
+func (s *mariadbScreen) CapturesInput() bool { return s.mode == modeForm || s.console != nil }
+func (s *mariadbScreen) InSubView() bool     { return s.console != nil }
 
 func (s *mariadbScreen) Keys() []key.Binding {
+	if s.console != nil {
+		return []key.Binding{kSQLRun, kSQLHist, kSQLScroll, kSQLWrite, kSQLClose}
+	}
 	switch s.mode {
 	case modeForm:
 		return formKeys
@@ -71,9 +77,9 @@ func (s *mariadbScreen) Keys() []key.Binding {
 		return nil
 	}
 	if s.view == viewUsers {
-		return []key.Binding{kMove, kView, kNew, kGrant, kRevoke, kPasswd, kDelete}
+		return []key.Binding{kMove, kView, kNew, kGrant, kRevoke, kPasswd, kDelete, kConsole}
 	}
-	return []key.Binding{kMove, kView, kNew, kDump, kImport, kDelete, kRefresh}
+	return []key.Binding{kMove, kView, kNew, kConsole, kDump, kImport, kDelete, kRefresh}
 }
 
 func (s *mariadbScreen) manager(log func(string)) *mariadb.Manager {
@@ -113,6 +119,9 @@ func (s *mariadbScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 	case dataChangedMsg:
 		return s, s.load()
 	case opMsg:
+		if msg.owner == consoleOwner {
+			return s, s.consoleDone(msg)
+		}
 		if msg.owner != "mariadb" {
 			return s, nil
 		}
@@ -124,6 +133,9 @@ func (s *mariadbScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 		s.note = nil
 		return s, func() tea.Msg { return dataChangedMsg{} }
 	case tea.KeyMsg:
+		if s.console != nil {
+			return s, s.consoleKey(msg)
+		}
 		return s, s.key(msg)
 	}
 	return s, nil
@@ -185,6 +197,13 @@ func (s *mariadbScreen) key(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	case "r":
 		return s.load()
+	case "c":
+		db := ""
+		if d, ok := s.selDB(); ok && s.view == viewDBs {
+			db = d.Name
+		}
+		s.console = newDBConsole(db)
+		return nil
 	}
 	if s.view == viewDBs {
 		return s.dbKey(k)
@@ -389,6 +408,10 @@ func (s *mariadbScreen) submit() tea.Cmd {
 }
 
 func (s *mariadbScreen) View(width, height int) string {
+	s.height = height
+	if s.console != nil {
+		return s.consoleView(width, height)
+	}
 	switch s.mode {
 	case modeForm:
 		return s.form.View(width)

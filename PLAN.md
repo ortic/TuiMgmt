@@ -177,7 +177,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Grants: all rights on one DB or read-only (`SELECT, SHOW VIEW`); list; revoke. Custom grants: not planned
 - [x] Dump (`mariadb-dump --single-transaction --routines --triggers --events`) to `/var/backups/tuimgmt/db/<db>-<date>.sql.gz`
 - [x] Import `.sql` / `.sql.gz` into a DB (defaults to the newest dump). Progress: not shown (spinner only)
-- [ ] Optional: small query console (read-only by default)
+- [x] Optional: small query console (`c`, `tuimgmt db query`): read-only by default (SELECT/SHOW/DESCRIBE/EXPLAIN/WITH, one statement, read-only transaction rolled back, 30 s); ctrl+t write mode, audited with passwords masked; client in --sandbox
 - [x] Names are checked against `^[A-Za-z0-9_]{1,64}$` and quoted, strings escaped; SQL with passwords goes in over stdin (never in `ps`), passwords are masked in logs and the audit log
 - [x] Also without the TUI: `tuimgmt db list|users|create|drop|dump|import|user-add|passwd|user-rm|grant|revoke`
 

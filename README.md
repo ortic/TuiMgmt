@@ -153,7 +153,11 @@ tuimgmt db user-add report --db shop --read
 tuimgmt db dump shop
 tuimgmt db import shop /var/backups/tuimgmt/db/shop-….sql.gz
 tuimgmt site add --domain shop.example.ch --type proxy --db   # writes DATABASE_URL into the app's .env
+tuimgmt db query shop "select count(*) from orders"
+tuimgmt db query shop "update orders set state='done' where id=7" --write
 ```
+
+**SQL console**: `c` opens it for the selected database (or for none, in the users view). It is read-only by default: one `SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN` or `WITH` statement at a time, in a read-only transaction that is rolled back, for at most 30 s. `ctrl+t` switches to write mode; statements in write mode go into the audit log, with passwords masked. `↑↓` browse the history, `pgup`/`pgdn` and `shift+←→` scroll the result (at most 5000 lines). The client runs with `--sandbox`, so client commands such as `\!` are refused.
 
 ## Logs
 
