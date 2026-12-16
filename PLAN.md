@@ -291,6 +291,13 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] URL with token in a root-only file, sent with net/http (never argv); a test message must succeed before anything is saved
 - [x] Settings `w`, `tuimgmt alerts set|off|test|status|check`; `test/itest-alerts.sh` with a receiver in the container
 
+## 20. Scheduled tasks (after v1 plan)
+
+- [x] Per-site tasks as systemd timers (`tuimgmt-task-<site>--<name>`): run as the site user in its folder with `.env` loaded by the user's shell; no overlapping runs; output in the journal; metadata as a JSON comment in the unit
+- [x] Schedules checked with `systemd-analyze calendar`; command escaped for the unit (`%`, `$`, quotes); Laravel scheduler preset
+- [x] Sites `t` (n new, enter change, s run now, l output, e on/off, d delete), `tuimgmt task list|add|rm|run|log|enable|disable`; deleting a site removes its tasks; failed tasks are alerts
+- [x] Tests: unit tests (escaping), `test/itest-tasks.sh` (timer fires, failure → alert, `.env` → /etc/shadow symlink doesn't leak)
+
 ---
 
 ## Milestones

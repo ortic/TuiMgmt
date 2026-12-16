@@ -20,6 +20,7 @@ import (
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/supervisor"
 	"tuimgmt/internal/sys"
+	"tuimgmt/internal/tasks"
 )
 
 // dataChangedMsg tells all screens to reload after a change.
@@ -52,6 +53,9 @@ func (d Deps) managers(log func(string)) (*sites.Manager, *supervisor.Manager) {
 	sm.PG.Log = log
 	sm.Redis = redis.NewManager(d.Runner, d.Files)
 	sm.Redis.Log = log
+	tm := tasks.NewManager(d.Runner, d.Files)
+	tm.Log = log
+	sm.Tasks = tm
 	return sm, sup
 }
 

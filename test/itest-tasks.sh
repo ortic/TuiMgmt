@@ -1,0 +1,60 @@
+#!/bin/sh
+# Integration test of scheduled tasks, in the container test/itest.sh left
+# running (ITEST_NAME picks another container):
+#   make build-all && test/itest.sh 13 && test/itest-tasks.sh 13
+set -eu
+V=${1:-13}
+NAME=${ITEST_NAME:-tuimgmt-itest-$V}
+docker cp bin/tuimgmt-linux-amd64 "$NAME":/usr/local/bin/tuimgmt
+x() { docker exec "$NAME" "$@"; }
+t() { docker exec "$NAME" sh -c 'echo "exec docker-default" > /proc/self/attr/apparmor/exec 2>/dev/null || true; exec tuimgmt "$@"' sh "$@"; }
+fail() { echo "FAIL: $*"; t task list 2>/dev/null || true; exit 1; }
+S=/home/tk/htdocs/tk.test
+U=/etc/systemd/system/tuimgmt-task-tk-test
+
+t site rm --files --user tk.test >/dev/null 2>&1 || true
+t site add --domain tk.test --no-app >/dev/null
+x sh -c "echo GREETING=hi >> $S/.env"
+
+echo "=== a task runs as the site user, in its folder, with .env"
+t task add tk.test hello --schedule 'every tuesday' --command 'true' 2>/dev/null && fail "bad schedule accepted"
+t task add tk.test 'a b' --schedule hourly --command 'true' 2>/dev/null && fail "bad name accepted"
+t task add tk.test hello --schedule minutely --command 'echo "$GREETING from $(id -un) in $(pwd) 100%" >> out.txt'
+x systemctl is-enabled tuimgmt-task-tk-test--hello.timer >/dev/null || fail "timer not enabled"
+t task run tk.test hello >/dev/null
+sleep 2
+x grep -qx "hi from tk in $S 100%" "$S/out.txt" || fail "output: $(x cat $S/out.txt 2>&1)"
+x sh -c "[ \$(stat -c %U $S/out.txt) = tk ]" || fail "owner"
+t task list tk.test | grep -q 'hello .*minutely .*on .*success' || fail "list after a run"
+
+echo "=== the timer fires by itself"
+n=$(x sh -c "wc -l < $S/out.txt")
+for _ in $(seq 1 35); do sleep 2; [ "$(x sh -c "wc -l < $S/out.txt")" -gt "$n" ] && break; done
+[ "$(x sh -c "wc -l < $S/out.txt")" -gt "$n" ] || fail "minutely timer didn't run"
+
+echo "=== a failing task: result, log, alert"
+t task add tk.test broken --schedule hourly --command 'echo going wrong; exit 3' >/dev/null
+t task run tk.test broken >/dev/null
+sleep 2
+t task list tk.test | grep -q 'broken .*exit-code' || fail "failed result"
+t task log tk.test broken | grep -q 'going wrong' || fail "log"
+t alerts status | grep -q 'task broken of tk.test failed' || fail "alert"
+
+echo "=== .env symlinked to /etc/shadow: the user's shell can't read it"
+x runuser -u tk -- sh -c "cd $S && mv .env .env.real && ln -s /etc/shadow .env"
+t task add tk.test leak --schedule hourly --command 'env > env.txt' >/dev/null
+t task run tk.test leak >/dev/null
+sleep 2
+x grep -q 'root:' "$S/env.txt" 2>/dev/null && fail "shadow leaked"
+x runuser -u tk -- sh -c "cd $S && rm .env && mv .env.real .env"
+
+echo "=== change, off, delete with the site"
+t task add tk.test hello --schedule hourly --command 'true' >/dev/null
+[ "$(t task list tk.test | grep -c '^tk.test  *hello ')" = 1 ] || fail "changed task twice"
+t task list tk.test | grep -q 'hello .*hourly' || fail "schedule not changed"
+t task disable tk.test hello >/dev/null
+x systemctl is-enabled tuimgmt-task-tk-test--hello.timer >/dev/null 2>&1 && fail "still enabled"
+t site rm --files --user tk.test >/dev/null
+x sh -c "ls $U--* 2>/dev/null" && fail "units left after the site was deleted"
+t alerts status | grep -q 'task broken' && fail "alert of a deleted task"
+echo "PASS tasks debian $V"

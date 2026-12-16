@@ -138,6 +138,19 @@ With HTTPS, new names are added to the certificate. The domain, user and type of
 
 **Editing a program**: `e` in Apps, or `tuimgmt app edit <name> [--command …] [--dir …] [--user …] [--procs n] [--stop-wait s]`. This changes the command, folder, user, number of processes and stop wait. The app of a site keeps its command; its port changes with `site edit`.
 
+## Scheduled tasks
+
+Cron jobs of a site, such as the Laravel scheduler, a cleanup or an import, are systemd timers: `t` on a site in Sites, or `tuimgmt task`. A task runs as the site user in the site's folder, with its `.env` loaded (by the user's own shell, so root never reads the user's files). A new run doesn't start while the previous one is still running. The output goes to the journal (`l` in the view, or `tuimgmt task log`). A failed run shows in the list and, with alerts on, is reported. Deleting a site removes its tasks.
+
+The schedule is a systemd calendar expression: `minutely`, `*:0/5` (every 5 minutes), `hourly`, `daily`, `Mon *-*-* 04:00`, … It is checked with `systemd-analyze calendar` before it is saved.
+
+```sh
+tuimgmt task add blog.example.com scheduler --laravel          # php artisan schedule:run every minute
+tuimgmt task add shop.example.com cleanup --schedule '*-*-* 03:00' --command './app/shop cleanup --days 30'
+tuimgmt task list                                               # all sites: schedule, last run, result
+tuimgmt task run|log|enable|disable|rm shop.example.com cleanup
+```
+
 ## Backups
 
 `b` on a site in Sites shows its backups: `n` backs up now, `f` restores the files, `D` restores the database. Daily backups of all sites are turned on in Settings (`b`), at about 03:30, keeping the newest 7 per site by default.
@@ -183,6 +196,7 @@ tuimgmt can tell you when something goes wrong instead of waiting for you to ope
 - the disk `/`, from 90% full
 - certificates with fewer than 10 days left (renewal starts at 30, so this means renewal keeps failing)
 - the daily backup, when its last run failed
+- scheduled tasks whose last run failed
 
 A message goes to a webhook when a problem appears and once more when it is resolved, not every 5 minutes. If the webhook can't be reached, the message is sent on a later check. Set it in Settings (`w`) or:
 
@@ -310,6 +324,7 @@ test/itest-backup.sh 13          # backups, restore, schedule, rsync copy (after
 test/itest-restic.sh 13          # restic: local and sftp repository, fetch + restore (after itest.sh)
 test/itest-pgredis.sh 13         # PostgreSQL and Redis: isolation between sites, backup, attach (after itest.sh)
 test/itest-alerts.sh 13          # alerts to a test webhook: once per problem, resolved, retry (after itest.sh)
+test/itest-tasks.sh 13           # scheduled tasks: user, folder, .env, timer, failure → alert (after itest.sh)
 test/itest.sh 12 && test/itest-sites.sh 12 && test/itest-certs.sh 12 && test/itest-fw.sh 12 && test/itest-db.sh 12 && test/itest-users.sh 12 && test/itest-settings.sh 12
 ```
 

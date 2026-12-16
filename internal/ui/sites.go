@@ -71,6 +71,7 @@ type sitesScreen struct {
 	logs   []string
 
 	bk           *siteBackups // backups view of one site
+	tk           *siteTasks   // scheduled tasks view of one site
 	restoreStamp string
 }
 
@@ -82,7 +83,7 @@ func (s *sitesScreen) CapturesInput() bool {
 	return s.mode == modeForm || s.mode == modeConfirm || s.filter.typing
 }
 func (s *sitesScreen) InSubView() bool {
-	return s.mode == modeList && (s.bk != nil || s.filter.active())
+	return s.mode == modeList && (s.bk != nil || s.tk != nil || s.filter.active())
 }
 
 func (s *sitesScreen) applyFilter() {
@@ -105,7 +106,10 @@ func (s *sitesScreen) Keys() []key.Binding {
 	if s.bk != nil {
 		return []key.Binding{kMove, kBackupNow, kRestFiles, kRestDB, kBack}
 	}
-	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kEdit, kSiteLog, kSitePHP, kAttach, kLimits, kNginx, kBackups, kListFilter, kDelete, kRefresh}
+	if s.tk != nil {
+		return []key.Binding{kMove, kTaskNew, kTaskEdit, kTaskRun, kTaskLog, kTaskOnOff, kTaskDel, kBack}
+	}
+	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kEdit, kSiteLog, kSitePHP, kAttach, kLimits, kNginx, kBackups, kTasks, kListFilter, kDelete, kRefresh}
 }
 
 func (s *sitesScreen) load() tea.Cmd {
@@ -147,6 +151,7 @@ func (s *sitesScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 			s.msg = msg.title + ": done"
 		}
 		s.reloadBackups()
+		s.reloadTasks()
 		return s, func() tea.Msg { return dataChangedMsg{} }
 	case siteCustomMsg:
 		return s, s.customDone(msg)
@@ -157,7 +162,7 @@ func (s *sitesScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 }
 
 func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
-	if s.mode == modeList && s.bk == nil {
+	if s.mode == modeList && s.bk == nil && s.tk == nil {
 		if h, ch, cmd := s.filter.key(msg); h {
 			if ch {
 				s.applyFilter()
@@ -197,6 +202,9 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 					return sm.SetLimits(ctx, site, up, mem)
 				})
 			}
+			if strings.HasPrefix(s.form.title, "Task for ") {
+				return s.submitTask()
+			}
 			if strings.HasPrefix(s.form.title, "Add to ") {
 				site, what := s.target, s.form.val("what")
 				kind := map[string]string{"MariaDB": "mariadb", "PostgreSQL": "postgres", "Redis": "redis"}[what]
@@ -228,6 +236,9 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 	}
 	if s.bk != nil {
 		return s.backupsKey(msg.String())
+	}
+	if s.tk != nil {
+		return s.tasksKey(msg.String())
 	}
 	switch msg.String() {
 	case "up", "k":
@@ -302,6 +313,15 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 			}
 			s.bk, s.msg = &siteBackups{site: site}, ""
 			s.reloadBackups()
+		}
+	case "t":
+		if site, ok := s.selected(); ok {
+			if !site.Managed {
+				s.msg, s.msgErr, s.logs = "tuimgmt didn't make "+site.Domain, true, nil
+				return nil
+			}
+			s.tk, s.msg = &siteTasks{site: site}, ""
+			s.reloadTasks()
 		}
 	case "x":
 		if site, ok := s.selected(); ok {
@@ -546,6 +566,9 @@ func (s *sitesScreen) View(width, height int) string {
 	}
 	if s.bk != nil {
 		return s.backupsView(width, height)
+	}
+	if s.tk != nil {
+		return s.tasksView(width, height)
 	}
 	var b strings.Builder
 	b.WriteString(styleSection.Render("Sites") + "\n")

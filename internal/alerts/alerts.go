@@ -1,7 +1,7 @@
 // Package alerts watches the server and tells a webhook (Slack, Discord,
 // Mattermost, Rocket.Chat, ntfy, …) when something goes wrong: a service
 // or app that is down, a disk that fills up, a certificate about to
-// expire, a failed backup. A systemd timer runs the check every 5 minutes;
+// expire, a failed backup or scheduled task. A systemd timer runs the check every 5 minutes;
 // a message goes out only when a problem appears or is resolved.
 //
 // The webhook URL holds a token, so it lives in a root-only file and is
@@ -25,6 +25,7 @@ import (
 	"tuimgmt/internal/certs"
 	"tuimgmt/internal/supervisor"
 	"tuimgmt/internal/sys"
+	"tuimgmt/internal/tasks"
 )
 
 const (
@@ -81,6 +82,7 @@ type Inputs struct {
 	Certs           []certs.Cert
 	BackupScheduled bool
 	Backup          backup.LastRun
+	Tasks           []tasks.Task
 	Now             time.Time
 }
 
@@ -111,6 +113,11 @@ func Problems(in Inputs) []Problem {
 			out = append(out, Problem{"cert:" + c.Name, fmt.Sprintf("certificate %s expires in %d days", c.Name, n)})
 		}
 	}
+	for _, t := range in.Tasks {
+		if t.Enabled && t.Failed() {
+			out = append(out, Problem{"task:" + t.Unit(), fmt.Sprintf("task %s of %s failed (%s)", t.Name, t.Site, t.Result)})
+		}
+	}
 	if in.BackupScheduled && in.Backup.When != "" && !in.Backup.OK {
 		out = append(out, Problem{"backup", "the daily backup failed (" + in.Backup.When + ")"})
 	}
@@ -129,6 +136,7 @@ func Gather(ctx context.Context, r sys.Runner, sup *supervisor.Manager, cm *cert
 	in.Certs, _ = cm.List(ctx)
 	in.BackupScheduled = bm.Scheduled()
 	in.Backup = bm.Last(ctx)
+	in.Tasks, _ = tasks.NewManager(r, bm.F).List(ctx, "")
 	return in
 }
 
