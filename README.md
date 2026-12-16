@@ -246,14 +246,14 @@ tuimgmt settings upgrade
 They run in Debian containers with systemd (needs Docker):
 
 ```
+docker build --build-arg DEBIAN=13 -t tuimgmt-debian13 test/   # once
+docker build --build-arg DEBIAN=12 -t tuimgmt-debian12 test/
 test/itest-all.sh 13            # everything below, with a summary (logs in /tmp/tuimgmt-itest-13-*.log)
 ```
 
 Or one at a time:
 
 ```
-docker build --build-arg DEBIAN=13 -t tuimgmt-debian13 test/
-docker build --build-arg DEBIAN=12 -t tuimgmt-debian12 test/
 make build-all && test/itest.sh 13 --php && test/itest-sites.sh 13 && test/itest-certs.sh 13 && test/itest-fw.sh 13 && test/itest-db.sh 13 && test/itest-users.sh 13 && test/itest-settings.sh 13
 test/itest-interrupt.sh 13       # setup killed in the middle of apt, then run again
 test/itest-security.sh 13        # a site user's symlink attacks etc. (after itest.sh)
