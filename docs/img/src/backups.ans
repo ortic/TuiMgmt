@@ -1,8 +1,8 @@
-[1m[94m TuiMgmt [0m[90m1542968 · Debian GNU/Linux 13 (trixie)[39m
+[1m[94m TuiMgmt [0m[90ma589438 · Debian GNU/Linux 13 (trixie)[39m
 [90m╭──────────────────╮[94m╭──────────────────────────────────────────────────────────────────────────────╮
-[90m│[39m [90m1[39m Dashboard      [90m│[94m│[39m [1m[94mBackups of blog.example.com[0m  [90m/var/backups/tuimgmt/sites/blog.example.com[39m     [94m│
+[90m│[39m [90m1[39m Dashboard      [90m│[94m│[39m [1m[94mBackups of shop.example.com[0m  [90m/var/backups/tuimgmt/sites/shop.example.com[39m     [94m│
 [90m│[39m [1m[94m2 Sites         [0m [90m│[94m│[39m [90mTIME                [39m [90mSIZE      [39m [90mCONTAINS                                  [39m   [94m│
-[90m│[39m [90m3[39m Apps           [90m│[94m│[39m [1m[30m[104m2026-12-16 11:32:47  1.0 KiB    files + database[0m                             [94m│
+[90m│[39m [90m3[39m Apps           [90m│[94m│[39m [1m[30m[104m2026-12-16 12:47:27  4.6 MiB    files + database[0m                             [94m│
 [90m│[39m [90m4[39m Logs           [90m│[94m│[39m                                                                              [94m│
 [90m│[39m [90m5[39m Users          [90m│[94m│[39m [90mkeeps the newest 7 per site · backups stay when the site is deleted         [39m [94m│
 [90m│[39m [90m6[39m MariaDB        [90m│[94m│[39m                                                                              [94m│
@@ -25,4 +25,4 @@
 [90m│[39m                  [90m│[94m│[39m                                                                              [94m│
 [90m│[39m                  [90m│[94m│[39m                                                                              [94m│
 [90m╰──────────────────╯[94m╰──────────────────────────────────────────────────────────────────────────────╯
-[39m [38;2;97;97;97m↑↓[39m [38;2;73;73;73mselect[38;2;60;60;60m • [38;2;97;97;97mn[39m [38;2;73;73;73mback up now[38;2;60;60;60m • [38;2;97;97;97mf[39m [38;2;73;73;73mrestore files[38;2;60;60;60m • [38;2;97;97;97mD[39m [38;2;73;73;73mrestore database[38;2;60;60;60m • [38;2;97;97;97mesc[39m [38;2;73;73;73mback[38;2;60;60;60m • [38;2;97;97;97mesc[39m [38;2;73;73;73mmenu[38;2;60;60;60m • [38;2;97;97;97mtab[39m [38;2;73;73;73mswitc…
+[39m [38;5;59m↑↓[39m [38;5;59mselect • n[39m [38;5;59mback up now • f[39m [38;5;59mrestore files • D[39m [38;5;59mrestore database • esc[39m [38;5;59mback • esc[39m [38;5;59mmenu • tab[39m [38;5;59mswitc…
