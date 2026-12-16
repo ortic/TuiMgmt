@@ -12,7 +12,7 @@ import (
 
 func TestACLRoundTrip(t *testing.T) {
 	acl := RenderACL("aa", []User{{Name: "shop", Hash: "bb"}, {Name: "blog", Hash: "cc"}})
-	if !strings.HasPrefix(acl, "user default off\nuser tuimgmt on #aa ~* &* +@all\nuser blog on #cc resetchannels ~blog:* &blog:* +@all -@dangerous\n") {
+	if !strings.HasPrefix(acl, "user default off\nuser tuimgmt on #aa ~* &* +@all\nuser blog on #cc resetchannels ~blog:* &blog:* +@all -@dangerous -scan -randomkey -dbsize -pubsub|channels") {
 		t.Errorf("acl:\n%s", acl)
 	}
 	us := parseACL(acl)
@@ -58,5 +58,27 @@ func TestSetupDrop(t *testing.T) {
 	}
 	if u := URL("shop_ch", "p"); u != "redis://shop_ch:p@127.0.0.1:6379/0" {
 		t.Error(u)
+	}
+}
+
+func TestRefresh(t *testing.T) {
+	root := t.TempDir()
+	r := &sys.FakeRunner{}
+	r.Default(sys.Result{})
+	m := NewManager(r, sys.NewRealFiles(root, ""))
+	os.MkdirAll(filepath.Join(root, "etc/tuimgmt"), 0o700)
+	os.MkdirAll(filepath.Join(root, "etc/redis"), 0o755)
+	os.WriteFile(filepath.Join(root, PassFile), []byte("adminpw\n"), 0o600)
+	old := "user default off\nuser tuimgmt on #" + hash("adminpw") + " ~* &* +@all\nuser shop on #ab resetchannels ~shop:* &shop:* +@all -@dangerous\n"
+	os.WriteFile(filepath.Join(root, ACLFile), []byte(old), 0o640)
+	if ch, err := m.Refresh(context.Background()); err != nil || !ch {
+		t.Fatalf("%v %v", ch, err)
+	}
+	acl, _ := os.ReadFile(filepath.Join(root, ACLFile))
+	if !strings.Contains(string(acl), "user shop on #ab resetchannels ~shop:* &shop:* +@all -@dangerous -scan") || !strings.Contains(strings.Join(r.Calls(), "\n"), "ACL LOAD") {
+		t.Errorf("acl:\n%s", acl)
+	}
+	if ch, err := m.Refresh(context.Background()); err != nil || ch {
+		t.Errorf("second refresh: %v %v", ch, err)
 	}
 }

@@ -571,7 +571,7 @@ func stepRedis(ctx context.Context, e *Env, _ Options) (bool, error) {
 	rd := redis.NewManager(e.Runner, e.Files)
 	rd.Log = e.Log
 	if rd.Installed() && e.Files.Exists(redis.ACLFile) {
-		return false, nil
+		return rd.Refresh(ctx) // newer rules from an update of tuimgmt
 	}
 	return true, rd.Install(ctx)
 }
