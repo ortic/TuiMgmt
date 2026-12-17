@@ -145,6 +145,21 @@ func NewManager(r sys.Runner, f sys.Files) *Manager {
 	return &Manager{R: r, F: f, DumpDir: "/var/backups/tuimgmt/db"}
 }
 
+// Binary is MariaDB's server program; it is there when MariaDB is installed.
+const Binary = "/usr/sbin/mariadbd"
+
+// Installed tells whether MariaDB is installed.
+func (m *Manager) Installed() bool { return m.F.Exists(Binary) }
+
+// NewIfInstalled is NewManager when MariaDB is installed, nil otherwise
+// (MariaDB is optional; a nil manager means "no MariaDB" everywhere).
+func NewIfInstalled(r sys.Runner, f sys.Files) *Manager {
+	if m := NewManager(r, f); m.Installed() {
+		return m
+	}
+	return nil
+}
+
 func (m *Manager) log(s string) {
 	if m.Log != nil {
 		m.Log(s)

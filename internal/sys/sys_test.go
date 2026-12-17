@@ -52,13 +52,13 @@ func TestServiceStates(t *testing.T) {
 	f := &FakeRunner{}
 	f.On("systemctl list-units --all --type=service --no-legend --plain 'php*-fpm.service'",
 		Result{Stdout: "php8.5-fpm.service loaded active running The PHP 8.5 FastCGI Process Manager\n"})
-	f.On("systemctl show --property=Id,LoadState,ActiveState,SubState nginx.service supervisor.service mariadb.service fail2ban.service certbot.timer postgresql.service redis-server.service php8.5-fpm.service",
+	f.On("systemctl show --property=Id,LoadState,ActiveState,SubState nginx.service supervisor.service fail2ban.service certbot.timer mariadb.service postgresql.service redis-server.service php8.5-fpm.service",
 		Result{Stdout: strings.Join([]string{
 			"Id=nginx.service\nLoadState=loaded\nActiveState=active\nSubState=running",
 			"Id=supervisor.service\nLoadState=loaded\nActiveState=failed\nSubState=failed",
-			"Id=mariadb.service\nLoadState=not-found\nActiveState=inactive\nSubState=dead",
 			"Id=fail2ban.service\nLoadState=loaded\nActiveState=active\nSubState=running",
 			"Id=certbot.timer\nLoadState=loaded\nActiveState=active\nSubState=waiting",
+			"Id=mariadb.service\nLoadState=not-found\nActiveState=inactive\nSubState=dead",
 			"Id=postgresql.service\nLoadState=not-found\nActiveState=inactive\nSubState=dead",
 			"Id=redis-server.service\nLoadState=loaded\nActiveState=active\nSubState=running",
 			"Id=php8.5-fpm.service\nLoadState=loaded\nActiveState=active\nSubState=running",
@@ -67,23 +67,21 @@ func TestServiceStates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 7 {
-		t.Fatalf("want 7 units (not PostgreSQL, it isn't installed), got %d: %+v", len(got), got)
+	var labels []string
+	for _, u := range got {
+		labels = append(labels, u.Label)
 	}
-	if got[5].Label != "Redis" {
-		t.Errorf("redis: %+v", got[5])
+	// MariaDB and PostgreSQL aren't installed: not shown
+	if l := strings.Join(labels, ","); l != "nginx,Supervisor,fail2ban,certbot renewal,Redis,php8.5-fpm" {
+		t.Fatalf("units: %s", l)
 	}
-	got = append(got[:5], got[6])
 	if !got[0].Installed || got[0].Active != "active" {
 		t.Errorf("nginx: %+v", got[0])
 	}
 	if got[1].Active != "failed" {
 		t.Errorf("supervisor: %+v", got[1])
 	}
-	if got[2].Installed {
-		t.Errorf("mariadb should be missing: %+v", got[2])
-	}
-	if got[5].Label != "php8.5-fpm" || got[5].Sub != "running" {
+	if got[5].Sub != "running" {
 		t.Errorf("php: %+v", got[5])
 	}
 }

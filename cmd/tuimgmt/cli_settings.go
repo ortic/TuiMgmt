@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"tuimgmt/internal/bootstrap"
+	"tuimgmt/internal/mariadb"
 	"tuimgmt/internal/postgres"
 	"tuimgmt/internal/redis"
 	"tuimgmt/internal/sites"
@@ -121,6 +122,7 @@ func runSettings(args []string) error {
   ports <from> <to>           range for new apps' ports
   auto-updates on|off         unattended security updates
   upgrade                     install all pending updates now
+  mariadb on                  install MariaDB (sites get a database with --db); again: repair its set-up
   postgres on                 install PostgreSQL (sites get a database with --pg)
   redis on                    install Redis (sites get a user with --redis); again: repair its ACL setup`)
 	if len(args) == 0 {
@@ -149,6 +151,9 @@ func runSettings(args []string) error {
 			fmt.Println("reboot        required")
 		}
 		r, f := sys.ExecRunner{}, sys.NewRealFiles("", "")
+		if mariadb.NewManager(r, f).Installed() {
+			fmt.Println("mariadb       installed")
+		}
 		if pg := postgres.NewManager(r, f); pg.Installed() {
 			fmt.Printf("postgres      %s\n", pg.Version(ctx))
 		}
@@ -176,13 +181,16 @@ func runSettings(args []string) error {
 			return usage
 		}
 		err = bootstrap.SetAutoUpdates(ctx, e, arg(0) == "on")
-	case "postgres", "redis":
+	case "mariadb", "postgres", "redis":
 		if arg(0) != "on" {
 			return usage
 		}
-		if args[0] == "postgres" {
+		switch args[0] {
+		case "mariadb":
+			err = bootstrap.InstallMariaDB(ctx, e)
+		case "postgres":
 			err = bootstrap.InstallPostgres(ctx, e)
-		} else {
+		default:
 			err = bootstrap.InstallRedis(ctx, e)
 		}
 	case "upgrade":

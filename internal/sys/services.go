@@ -19,13 +19,13 @@ type ServiceState struct {
 var CoreServices = []ServiceState{
 	{Unit: "nginx.service", Label: "nginx"},
 	{Unit: "supervisor.service", Label: "Supervisor"},
-	{Unit: "mariadb.service", Label: "MariaDB"},
 	{Unit: "fail2ban.service", Label: "fail2ban"},
 	{Unit: "certbot.timer", Label: "certbot renewal"},
 }
 
 // OptionalServices are shown when they are installed.
 var OptionalServices = []ServiceState{
+	{Unit: "mariadb.service", Label: "MariaDB"},
 	{Unit: "postgresql.service", Label: "PostgreSQL"},
 	{Unit: "redis-server.service", Label: "Redis"},
 }

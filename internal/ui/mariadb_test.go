@@ -20,7 +20,7 @@ func TestMariaDBScreen(t *testing.T) {
 	q(mariadb.QueryDatabases, "shop\t1048576\t12\n")
 	q(mariadb.QueryUsers, "shop\tlocalhost\nreport\t%\n")
 	q(mariadb.QueryGrants, "shop\tlocalhost\tshop\tall\nreport\t%\tshop\tread\n")
-	root := t.TempDir()
+	root := mariadbRoot(t)
 	var s Screen = newMariaDBScreen(Deps{Runner: f, Files: sys.NewRealFiles(root, ""), Paths: sys.PathsUnder(root)})
 	s = runCmds(t, s, s.Init())
 	v := s.View(90, 20)
@@ -66,7 +66,7 @@ func TestMariaDBConsole(t *testing.T) {
 	f.On(sys.CommandLine("mariadb", "--batch", "--skip-column-names", "-e", mariadb.QueryDatabases), sys.Result{Stdout: "shop\t1048576\t12\n"})
 	table := "+----+" + strings.Repeat("-", 200) + "+\n| id | " + strings.Repeat("x", 199) + "END|\n+----+\n"
 	f.On(sys.CommandLine("mariadb", "--sandbox", "--table", "--show-warnings", "--database=shop"), sys.Result{Stdout: table})
-	root := t.TempDir()
+	root := mariadbRoot(t)
 	ms := newMariaDBScreen(Deps{Runner: f, Files: sys.NewRealFiles(root, ""), Paths: sys.PathsUnder(root)})
 	var s Screen = ms
 	s = runCmds(t, s, s.Init())
@@ -119,4 +119,31 @@ func TestMariaDBConsole(t *testing.T) {
 		t.Fatal("esc should close the console")
 	}
 	_ = s
+}
+
+// mariadbRoot is a test root where MariaDB is installed.
+func mariadbRoot(t *testing.T) string {
+	root := t.TempDir()
+	if _, err := sys.NewRealFiles(root, "").WriteFile(mariadb.Binary, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func TestMariaDBScreenNotInstalled(t *testing.T) {
+	f := &sys.FakeRunner{}
+	f.Default(sys.Result{})
+	root := t.TempDir()
+	var s Screen = newMariaDBScreen(Deps{Runner: f, Files: sys.NewRealFiles(root, ""), Paths: sys.PathsUnder(root)})
+	s, _ = s.Update(s.Init()())
+	v := s.View(80, 20)
+	if !strings.Contains(v, "isn't installed") || !strings.Contains(v, "settings mariadb on") {
+		t.Fatalf("view:\n%s", v)
+	}
+	if _, cmd := s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")}); cmd != nil {
+		t.Fatal("n did something without MariaDB")
+	}
+	if len(f.Calls()) != 0 {
+		t.Fatalf("ran commands: %v", f.Calls())
+	}
 }

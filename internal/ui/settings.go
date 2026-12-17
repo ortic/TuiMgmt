@@ -29,6 +29,7 @@ type (
 		auto     bool
 		backups  bool
 		reboot   bool
+		maria    string // "": not installed; else databases
 		pg       string // "": not installed; else version and databases
 		redis    string // "": not installed; else version, users, memory
 		alerts   *alerts.Config
@@ -59,6 +60,7 @@ var (
 	kBackupSch  = key.NewBinding(key.WithKeys("b"), key.WithHelp("b", "daily backups"))
 	kBackupRem  = key.NewBinding(key.WithKeys("o"), key.WithHelp("o", "copy backups to"))
 	kRestic     = key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "restic"))
+	kMariaDB    = key.NewBinding(key.WithKeys("M"), key.WithHelp("M", "MariaDB"))
 	kPostgres   = key.NewBinding(key.WithKeys("P"), key.WithHelp("P", "PostgreSQL"))
 	kRedis      = key.NewBinding(key.WithKeys("K"), key.WithHelp("K", "Redis"))
 	kAlerts     = key.NewBinding(key.WithKeys("w"), key.WithHelp("w", "alerts"))
@@ -129,7 +131,7 @@ func (s *settingsScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kInstallPHP, kRemovePHP, kEmail, kPorts, kAuto, kBackupSch, kBackupRem, kRestic, kPostgres, kRedis, kAlerts, kUpgrade, kReboot, kRefresh}
+	return []key.Binding{kMove, kInstallPHP, kRemovePHP, kEmail, kPorts, kAuto, kBackupSch, kBackupRem, kRestic, kMariaDB, kPostgres, kRedis, kAlerts, kUpgrade, kReboot, kRefresh}
 }
 
 func (s *settingsScreen) env(log func(string)) *bootstrap.Env {
@@ -156,6 +158,13 @@ func (s *settingsScreen) load() tea.Cmd {
 			res, _ := d.Runner.Query(ctx, "systemctl", "is-active", "php"+v+"-fpm")
 			p.active = strings.TrimSpace(res.Stdout)
 			m.php = append(m.php, p)
+		}
+		if sm.DB != nil {
+			dbs, err := sm.DB.Databases(ctx)
+			m.maria = "installed · " + plural(len(dbs), "database")
+			if err != nil {
+				m.maria = "not answering: " + firstLine(err.Error())
+			}
 		}
 		if sm.PG.Installed() {
 			dbs, err := sm.PG.Databases(ctx)
@@ -356,6 +365,14 @@ func (s *settingsScreen) key(msg tea.KeyMsg) tea.Cmd {
 		f.get("s3id").show, f.get("s3key").show = isS3, isS3
 		f.check("now", "Snapshot now", true, "")
 		s.form, s.formKind, s.mode = f, "restic", modeForm
+	case "M":
+		f := newForm("Install MariaDB", "Install")
+		f.intro = "Installs MariaDB from Debian's packages, listening on localhost only, and secures it (no anonymous users, no test database, root only over the unix socket). Sites then get a database with a user of their own (Sites: n or a); backups include it."
+		if s.data.maria != "" {
+			f.title, f.submit = "MariaDB set-up", "Repair"
+			f.intro = "Writes tuimgmt's MariaDB settings again (localhost only), restarts MariaDB if they changed and removes anonymous users and the test database. Databases and users stay."
+		}
+		s.form, s.formKind, s.mode = f, "mariadb", modeForm
 	case "P":
 		if s.data.pg != "" {
 			s.msg, s.msgErr, s.logs = "PostgreSQL is installed; sites get a database with n (new) or a (add) on the Sites screen", false, nil
@@ -579,6 +596,10 @@ func (s *settingsScreen) submit() tea.Cmd {
 			*note = "A test message was sent to " + c.Host() + "."
 			return am.Set(ctx, c, sys.Executable())
 		})
+	case "mariadb":
+		return s.start("install MariaDB", true, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
+			return bootstrap.InstallMariaDB(ctx, e)
+		})
 	case "postgres":
 		return s.start("install PostgreSQL", true, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
 			return bootstrap.InstallPostgres(ctx, e)
@@ -707,6 +728,11 @@ func (s *settingsScreen) View(width, height int) string {
 		rs = styleOK.Render(d.state.BackupRestic) + styleDim.Render(" (after each daily run)")
 	}
 	row("restic", rs+styleDim.Render("  s"))
+	md := styleDim.Render("not installed")
+	if d.maria != "" {
+		md = styleOK.Render(d.maria)
+	}
+	row("MariaDB", md+styleDim.Render("  M"))
 	pg := styleDim.Render("not installed")
 	if d.pg != "" {
 		pg = styleOK.Render(d.pg)

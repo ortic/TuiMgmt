@@ -158,8 +158,10 @@ func (d *dashboard) overview() tea.Cmd {
 				}
 			}
 		}
-		dbs, _ := sm.DB.Databases(ctx)
-		o.dbs = len(dbs)
+		if sm.DB != nil {
+			dbs, _ := sm.DB.Databases(ctx)
+			o.dbs = len(dbs)
+		}
 		if sm.PG != nil && sm.PG.Installed() {
 			pgs, _ := sm.PG.Databases(ctx)
 			o.dbs += len(pgs)

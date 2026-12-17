@@ -14,10 +14,11 @@ import (
 )
 
 type dbLoadedMsg struct {
-	dbs    []mariadb.DB
-	users  []mariadb.User
-	grants []mariadb.Grant
-	err    error
+	dbs     []mariadb.DB
+	users   []mariadb.User
+	grants  []mariadb.Grant
+	err     error
+	missing bool // MariaDB isn't installed
 }
 
 var (
@@ -43,6 +44,7 @@ type mariadbScreen struct {
 	users    []mariadb.User
 	grants   []mariadb.Grant
 	loadErr  error
+	missing  bool // MariaDB isn't installed
 	loaded   bool
 	view     int
 	cur      [2]int
@@ -93,6 +95,9 @@ func (s *mariadbScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
+	if s.missing {
+		return []key.Binding{kRefresh}
+	}
 	if s.view == viewUsers {
 		return []key.Binding{kMove, kView, kNew, kGrant, kRevoke, kPasswd, kDelete, kConsole, kListFilter}
 	}
@@ -110,6 +115,9 @@ func (s *mariadbScreen) load() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if !m.Installed() {
+			return dbLoadedMsg{missing: true}
+		}
 		dbs, err := m.Databases(ctx)
 		users, _ := m.Users(ctx)
 		grants, _ := m.Grants(ctx)
@@ -131,6 +139,7 @@ func (s *mariadbScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 	switch msg := msg.(type) {
 	case dbLoadedMsg:
 		s.allDBs, s.allUsers, s.grants, s.loadErr, s.loaded = msg.dbs, msg.users, msg.grants, msg.err, true
+		s.missing = msg.missing
 		s.applyFilter()
 		s.cur[viewDBs] = max(0, min(s.cur[viewDBs], len(s.dbs)-1))
 		s.cur[viewUsers] = max(0, min(s.cur[viewUsers], len(s.users)-1))
@@ -189,6 +198,12 @@ func (s *mariadbScreen) dbNames() []string {
 }
 
 func (s *mariadbScreen) key(msg tea.KeyMsg) tea.Cmd {
+	if s.missing && s.mode == modeList {
+		if msg.String() == "r" {
+			return s.load()
+		}
+		return nil
+	}
 	if s.mode == modeList {
 		if h, ch, cmd := s.filter.key(msg); h {
 			if ch {
@@ -456,6 +471,9 @@ func (s *mariadbScreen) View(width, height int) string {
 	b.WriteString(styleSection.Render("MariaDB") + "  " + strings.Join(tabs, styleDim.Render(" | ")) + styleDim.Render("  (v switches)") + "\n")
 	if !s.loaded {
 		return b.String() + styleDim.Render("Loading…")
+	}
+	if s.missing {
+		return b.String() + "\n" + wrap("MariaDB isn't installed on this server. Install it in Settings (M) or with tuimgmt settings mariadb on; sites can use PostgreSQL instead (Settings P).", width)
 	}
 	if s.loadErr != nil {
 		b.WriteString(styleErr.Render(wrap("mariadb: "+firstLine(s.loadErr.Error()), width)) + "\n")

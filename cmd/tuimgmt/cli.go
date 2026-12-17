@@ -47,8 +47,9 @@ func managers(dryRun bool) (*sites.Manager, *supervisor.Manager, *sys.DryRunner)
 	}
 	sm.Certs = certs.NewManager(r, f, email)
 	sm.Certs.Log = logf
-	sm.DB = mariadb.NewManager(r, f)
-	sm.DB.Log = logf
+	if sm.DB = mariadb.NewIfInstalled(r, f); sm.DB != nil {
+		sm.DB.Log = logf
+	}
 	sm.PG = postgres.NewManager(r, f)
 	sm.PG.Log = logf
 	sm.Redis = redis.NewManager(r, f)

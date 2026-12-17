@@ -54,7 +54,7 @@ func TestInstallPHPMinimumAndAll(t *testing.T) {
 	if _, err := stepPHP(ctx, e, Options{PHP: true, PHPVersions: []string{"8.5"}}); err == nil {
 		t.Fatal("accepted a version the repository lacks")
 	}
-	if got := strings.Join(Services(e.PHPVersions...), " "); !strings.HasSuffix(got, "php8.4-fpm php8.3-fpm") {
+	if got := strings.Join(Services(DefaultOptions(), e.PHPVersions...), " "); !strings.HasSuffix(got, "php8.4-fpm php8.3-fpm") {
 		t.Fatalf("services: %s", got)
 	}
 }

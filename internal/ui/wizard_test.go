@@ -46,7 +46,7 @@ func TestWizardFlow(t *testing.T) {
 	root := t.TempDir()
 	f := &sys.FakeRunner{}
 	f.Default(sys.Result{})
-	f.On("systemctl is-active nginx supervisor mariadb fail2ban", sys.Result{Stdout: "active\nactive\nactive\nactive\n"})
+	f.On("systemctl is-active nginx supervisor fail2ban", sys.Result{Stdout: "active\nactive\nactive\n"})
 	paths := sys.PathsUnder(filepath.Join(root, "tuimgmt"))
 	var m tea.Model = New(Deps{
 		Runner: f, Files: sys.NewRealFiles(root, filepath.Join(root, "backups")), Paths: paths,
@@ -70,8 +70,23 @@ func TestWizardFlow(t *testing.T) {
 	m, _ = m.Update(wizChecksMsg{{Name: "Running as root"}})
 	m, _ = m.Update(press("enter"))
 
-	// Options: PHP off by default; q in the email field is text, not quit.
+	// Options: MariaDB on, the rest of the databases and PHP off by
+	// default; q in the email field is text, not quit.
 	v := view()
+	if !strings.Contains(v, "[x] MariaDB") || !strings.Contains(v, "[ ] PostgreSQL") || !strings.Contains(v, "[ ] Redis") {
+		t.Fatalf("databases:\n%s", v)
+	}
+	m, _ = m.Update(press(" "))
+	if v := view(); !strings.Contains(v, "[ ] MariaDB") || !strings.Contains(v, "No database") {
+		t.Fatalf("space should turn MariaDB off:\n%s", v)
+	}
+	m, _ = m.Update(press("down"))
+	m, _ = m.Update(press(" "))
+	if !strings.Contains(view(), "[x] PostgreSQL") {
+		t.Fatal("space should turn PostgreSQL on")
+	}
+	m, _ = m.Update(press("down"))
+	m, _ = m.Update(press("down"))
 	if !strings.Contains(v, "[ ] PHP") || !strings.Contains(v, "[x] Firewall") || !strings.Contains(v, "SSH (22, 2222)") {
 		t.Fatalf("options:\n%s", v)
 	}
@@ -116,7 +131,7 @@ func TestWizardFlow(t *testing.T) {
 		t.Fatalf("done page:\n%s", v)
 	}
 	s, err := bootstrap.LoadState(sys.NewRealFiles(root, ""), paths.StateFile)
-	if err != nil || s.Email != "q@x.ch" || s.PHPVersion != "" || !s.Firewall {
+	if err != nil || s.Email != "q@x.ch" || s.PHPVersion != "" || !s.Firewall || !s.NoMariaDB {
 		t.Fatalf("state %+v %v", s, err)
 	}
 
@@ -140,9 +155,7 @@ func TestWizardFailureAndRetry(t *testing.T) {
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m, _ = m.Update(wizChecksMsg{})
 	m, _ = m.Update(press("enter"))
-	for range 4 {
-		m, _ = m.Update(press("down"))
-	}
+	m, _ = m.Update(press("up")) // wraps around to Install
 	m, cmd := m.Update(press("enter"))
 	m = drain(t, m, cmd)
 	v := m.View()

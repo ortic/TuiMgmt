@@ -92,7 +92,7 @@ Keep the private key offline too, not in the repository. Without the secret, the
 
 ## First start
 
-On a server that isn't set up yet, tuimgmt opens a setup wizard. It checks the server first (root, Debian 12/13 or Ubuntu 24.04/26.04, disk space, internet, ports 80/443 free, SSH port). Then it installs nginx, Supervisor, MariaDB, certbot, ufw and fail2ban, plus PHP if you choose it (the latest version, or every version from 8.3 on side by side — press space twice on the PHP row; from packages.sury.org, which builds for Debian and Ubuntu). Running it again only fixes what is missing.
+On a server that isn't set up yet, tuimgmt opens a setup wizard. It checks the server first (root, Debian 12/13 or Ubuntu 24.04/26.04, disk space, internet, ports 80/443 free, SSH port). Then it installs nginx, Supervisor, certbot, ufw and fail2ban, the databases you tick (MariaDB is on by default; PostgreSQL and Redis are off; with none ticked sites get no database until you install one in Settings — `tuimgmt setup --no-mariadb --postgres` does the same without the TUI), plus PHP if you choose it (the latest version, or every version from 8.3 on side by side — press space twice on the PHP row; from packages.sury.org, which builds for Debian and Ubuntu). Running it again only fixes what is missing.
 
 Without the TUI, e.g. from a script:
 

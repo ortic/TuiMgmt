@@ -38,7 +38,7 @@ func TestDiscover(t *testing.T) {
 	for _, p := range []string{"/var/log/nginx/access.log", "/var/log/nginx/error.log",
 		"/var/log/nginx/shop.ch.access.log", "/var/log/nginx/shop.ch.error.log",
 		"/var/log/supervisor/shop-ch.out.log", "/var/log/supervisor/shop-ch.err.log", "/var/log/supervisor/supervisord.log",
-		"/var/log/php8.6-fpm.log", "/var/log/fail2ban.log", "/var/log/tuimgmt.log"} {
+		"/var/log/php8.6-fpm.log", "/var/log/fail2ban.log", "/var/log/tuimgmt.log", "/usr/sbin/mariadbd"} {
 		write(t, root, p, "x\n")
 	}
 	l := &Logs{Root: root}
