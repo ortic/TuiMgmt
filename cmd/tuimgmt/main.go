@@ -37,7 +37,7 @@ func main() {
 const overview = `tuimgmt manages this Debian server: start it without arguments for the TUI
 (over SSH: ssh -t <server> sudo tuimgmt), or run one of these as root:
 
-  setup      install and configure nginx, Supervisor, MariaDB, certbot, ufw, fail2ban
+  setup      install and configure nginx, Supervisor, certbot, ufw, fail2ban, MariaDB (optional)
              (--php, --postgres, --redis)
   site       sites: add, list, edit, rm, https, php, limits, nginx, attach a database/Redis
   app        apps (Supervisor): list, start/stop/restart, deploy (from a file or stdin), rollback, queue, edit

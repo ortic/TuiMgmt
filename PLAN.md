@@ -1,6 +1,6 @@
 # TuiMgmt – Plan
 
-A terminal UI (TUI) for managing **one** Debian server over SSH. When it starts for the first time it installs the web stack: nginx, Supervisor, MariaDB, certbot, ufw and fail2ban, plus PHP-FPM if you want it. After that it opens a simple keyboard-driven interface for **sites, apps (Supervisor), logs, users, MariaDB, firewall, fail2ban and certificates**.
+A terminal UI (TUI) for managing **one** Debian server over SSH. When it starts for the first time it installs the web stack: nginx, Supervisor, certbot, ufw and fail2ban, MariaDB (on by default) and PostgreSQL/Redis if chosen, plus PHP-FPM if you want it. After that it opens a simple keyboard-driven interface for **sites, apps (Supervisor), logs, users, MariaDB, firewall, fail2ban and certificates**.
 
 Most web apps will be **Rust binaries** behind nginx as a **reverse proxy**. PHP is optional.
 
@@ -15,7 +15,7 @@ Most web apps will be **Rust binaries** behind nginx as a **reverse proxy**. PHP
 | Scope | **One server**, the one it runs on. No managing of several servers from one place |
 | Privileges | Runs as root (via sudo) and refuses to start otherwise |
 | Target OS | Debian 12 (bookworm) and Debian 13 (trixie); Ubuntu 24.04 (noble) and 26.04 (resolute), amd64 + arm64. Not Ubuntu 22.04: its nginx 1.18 has no `ssl_reject_handshake` |
-| Database | **MariaDB** from Debian |
+| Database | **MariaDB** from Debian (optional since 2026-12-17; PostgreSQL instead or as well) |
 | PHP | **Optional** (off by default). If chosen: the **latest** PHP version from the [sury.org](https://packages.sury.org/php/) repo (8.5 at the moment). It can also be installed later from the TUI |
 | Main site type | **Reverse proxy** to an app (usually Rust) that Supervisor runs on `127.0.0.1:<port>` |
 | Security tools | **certbot, ufw and fail2ban** are installed in the first version, and each has its own screen in the TUI |
@@ -67,7 +67,8 @@ Runs when `/etc/tuimgmt/state.json` is missing (or with `--bootstrap`). A wizard
 
 - [x] Pre-checks: root, supported Debian version, apt reachable, free disk space, ports 80/443 free (e.g. no Apache)
 - [x] Wizard:
-  - [x] Always installed: nginx, Supervisor, MariaDB, certbot (+ python3-certbot-nginx), ufw, fail2ban
+  - [x] Always installed: nginx, Supervisor, certbot (+ python3-certbot-nginx), ufw, fail2ban
+  - [x] Checkboxes for MariaDB (on), PostgreSQL, Redis; filled in from what the server has when run again
   - [x] Checkbox **PHP** (off by default): adds the sury repo and installs the latest `phpX.Y-fpm` with the usual extensions (`cli mysql curl gd intl mbstring xml zip bcmath opcache`) + composer
   - [x] Checkboxes: unattended-upgrades (on), email address for Let's Encrypt
   - [x] Shows the current SSH port and warns before ufw is turned on, so you can't lock yourself out
@@ -285,6 +286,8 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Existing sites: `a` on Sites / `tuimgmt site attach <domain> mariadb|postgres|redis` (appends to `.env` as the site user, restarts a running app)
 - [x] Backups: `pg_dump` into `pg.sql.gz`, restored as the site's role; delete with data drops database, role, Redis user and keys
 - [x] Tests: unit tests, `test/itest-pgredis.sh` (cross-site access refused in both, FLUSHDB refused, no passwords in logs, setup idempotent)
+
+- [x] MariaDB optional: setup `--no-mariadb` (kept out on later runs, `no_mariadb` in state.json) / `--mariadb`, Settings `M`, `tuimgmt settings mariadb on`; screens, CLI and site forms show only installed databases — `test/itest-nomariadb.sh`
 
 ## 19. Alerts (after v1 plan)
 

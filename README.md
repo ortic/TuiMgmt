@@ -1,6 +1,6 @@
 # TuiMgmt
 
-A terminal UI for managing a Debian 12/13 or Ubuntu 24.04/26.04 web server over SSH: nginx as a reverse proxy for your (Rust) apps, Supervisor, MariaDB, certbot, ufw, fail2ban and optionally PHP.
+A terminal UI for managing a Debian 12/13 or Ubuntu 24.04/26.04 web server over SSH: nginx as a reverse proxy for your (Rust) apps, Supervisor, certbot, ufw, fail2ban, MariaDB and/or PostgreSQL, and optionally Redis and PHP.
 
 ```
 ssh -t server sudo tuimgmt
