@@ -64,13 +64,33 @@ type OSRelease struct {
 	PrettyName      string
 }
 
-// SupportedDebian lists the Debian versions tuimgmt supports.
-var SupportedDebian = map[string]string{"12": "bookworm", "13": "trixie"}
+// SupportedOS lists the versions tuimgmt supports, by os-release ID and
+// VERSION_ID, with their codenames. Ubuntu 22.04 is missing on purpose: its
+// nginx 1.18 lacks ssl_reject_handshake, which the catch-all server needs.
+var SupportedOS = map[string]map[string]string{
+	"debian": {"12": "bookworm", "13": "trixie"},
+	"ubuntu": {"24.04": "noble", "26.04": "resolute"},
+}
+
+// SupportedNames is SupportedOS for people, as in "Debian 12/13 or Ubuntu 24.04/26.04".
+const SupportedNames = "Debian 12/13 or Ubuntu 24.04/26.04"
 
 // Supported tells whether tuimgmt supports this OS.
 func (o OSRelease) Supported() bool {
-	_, ok := SupportedDebian[o.VersionID]
-	return o.ID == "debian" && ok
+	_, ok := SupportedOS[o.ID][o.VersionID]
+	return ok
+}
+
+// IsUbuntu tells whether the OS is Ubuntu (PHP comes from the ondrej PPA
+// instead of packages.sury.org, which builds for Debian only).
+func (o OSRelease) IsUbuntu() bool { return o.ID == "ubuntu" }
+
+// Mirror is a host of the OS's package archive, to check the connection.
+func (o OSRelease) Mirror() string {
+	if o.IsUbuntu() {
+		return "archive.ubuntu.com"
+	}
+	return "deb.debian.org"
 }
 
 // ParseOSRelease parses the os-release format (KEY=value, values may be quoted).

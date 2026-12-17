@@ -8,7 +8,7 @@ NAME=${ITEST_NAME:-tuimgmt-itest-$V}
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --privileged --cgroupns=host \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
-  "tuimgmt-debian$V" >/dev/null
+  "$(test/image.sh "$V")" >/dev/null
 docker cp bin/tuimgmt-linux-amd64 "$NAME":/usr/local/bin/tuimgmt
 sleep 3
 x() { docker exec "$NAME" "$@"; }

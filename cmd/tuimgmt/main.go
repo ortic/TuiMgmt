@@ -48,7 +48,7 @@ const overview = `tuimgmt manages this Debian server: start it without arguments
   db         MariaDB: databases, users, grants, dump, import, query
   user       Linux users and their SSH keys
   sftp       SFTP-only access for a site user
-  php        PHP versions (sury.org)
+  php        PHP versions (sury.org or the ondrej PPA)
   backup     site backups: run, list, restore, schedule, copy to another host, restic
   alerts     webhook alerts when services, apps, disk, certificates, backups or tasks fail
   settings   email, app ports, automatic updates, upgrade, PostgreSQL, Redis
@@ -120,7 +120,7 @@ func run() error {
 			return fmt.Errorf("must run as root: sudo tuimgmt")
 		}
 		if !osr.Supported() && !*force {
-			return fmt.Errorf("%s isn't supported (Debian 12 or 13 needed); start with --force to try anyway", osr.PrettyName)
+			return fmt.Errorf("%s isn't supported ("+sys.SupportedNames+" needed); start with --force to try anyway", osr.PrettyName)
 		}
 	}
 

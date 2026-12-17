@@ -275,8 +275,8 @@ func (s *settingsScreen) key(msg tea.KeyMsg) tea.Cmd {
 		return tea.Batch(s.load(), s.checkPending())
 	case "i":
 		f := newForm("Install PHP", "Install")
-		f.intro = "Adds the sury.org repository (once) and installs PHP-FPM with the usual extensions and composer. Several versions can be installed side by side; each site picks one (Sites, p)."
-		f.text("version", "Version", "", "empty: the latest; or e.g. 8.4")
+		f.intro = "Adds the PHP repository once (sury.org on Debian, the ondrej/php PPA on Ubuntu) and installs PHP-FPM with the usual extensions and composer. Several versions can be installed side by side; each site picks one (Sites, p)."
+		f.text("version", "Version", "", "empty: the latest; e.g. 8.4; all: every one from "+bootstrap.MinPHP+" on")
 		s.form, s.formKind, s.mode = f, "php", modeForm
 	case "x":
 		if len(s.data.php) == 0 {
@@ -408,9 +408,22 @@ func (s *settingsScreen) submit() tea.Cmd {
 	f := s.form
 	switch s.formKind {
 	case "php":
-		v := f.val("version")
+		v := strings.TrimSpace(f.val("version"))
+		if v == "all" {
+			return s.start("install PHP "+bootstrap.MinPHP+" and later", true, func(ctx context.Context, e *bootstrap.Env, note *string) error {
+				got, err := bootstrap.InstallAllPHP(ctx, e)
+				if err == nil {
+					*note = "PHP " + strings.Join(got, ", ") + " is installed."
+				}
+				return err
+			})
+		}
 		if v != "" {
-			if err := bootstrap.ValidPHPVersion(v); err != nil {
+			err := bootstrap.ValidPHPVersion(v)
+			if err == nil && bootstrap.ComparePHP(v, bootstrap.MinPHP) < 0 {
+				err = fmt.Errorf("PHP %s is too old: %s or newer", v, bootstrap.MinPHP)
+			}
+			if err != nil {
 				f.err = err.Error()
 				return nil
 			}

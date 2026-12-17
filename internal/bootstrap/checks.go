@@ -63,7 +63,7 @@ func PreChecks(ctx context.Context, e *Env, lenient bool) []Check {
 	if osName == "" {
 		osName = "unknown"
 	}
-	cs = append(cs, Check{"Debian 12 or 13", soft(e.OS.Supported()), osName})
+	cs = append(cs, Check{sys.SupportedNames, soft(e.OS.Supported()), osName})
 
 	var st syscall.Statfs_t
 	if err := syscall.Statfs("/", &st); err == nil {
@@ -83,12 +83,13 @@ func PreChecks(ctx context.Context, e *Env, lenient bool) []Check {
 	}
 
 	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	_, err := net.DefaultResolver.LookupHost(rctx, "deb.debian.org")
+	mirror := e.OS.Mirror()
+	_, err := net.DefaultResolver.LookupHost(rctx, mirror)
 	cancel()
 	if err != nil {
-		cs = append(cs, Check{"Internet (deb.debian.org)", Fail, err.Error()})
+		cs = append(cs, Check{"Internet (" + mirror + ")", Fail, err.Error()})
 	} else {
-		cs = append(cs, Check{"Internet (deb.debian.org)", OK, ""})
+		cs = append(cs, Check{"Internet (" + mirror + ")", OK, ""})
 	}
 
 	cs = append(cs, portCheck(ctx, e.Runner))

@@ -27,7 +27,7 @@ func settingsEnv(dryRun bool) (*bootstrap.Env, *sys.DryRunner, error) {
 
 // runPHP is `tuimgmt php list|install [version]|remove <version>`.
 func runPHP(args []string) error {
-	usage := fmt.Errorf("usage: tuimgmt php list | install [version] | remove <version> [--dry-run]\n(sites switch versions with: tuimgmt site php <domain> <version>)")
+	usage := fmt.Errorf("usage: tuimgmt php list | install [version…|all] | remove <version> [--dry-run]\n(sites switch versions with: tuimgmt site php <domain> <version>)")
 	if len(args) == 0 {
 		return usage
 	}
@@ -68,17 +68,32 @@ func runPHP(args []string) error {
 		if err != nil {
 			return err
 		}
-		v := ""
-		if len(pos) > 0 {
-			v = pos[0]
+		if len(pos) == 1 && pos[0] == "all" {
+			got, err := bootstrap.InstallAllPHP(ctx, e)
+			if err == nil {
+				fmt.Println("PHP", strings.Join(got, ", "), "is installed")
+			}
+			audit(*dryRun, "php install all", err)
+			printPlanned(d)
+			return err
 		}
-		got, err := bootstrap.InstallPHP(ctx, e, v)
-		if err == nil {
-			fmt.Println("PHP", got, "is installed")
+		want := pos
+		if len(want) == 0 {
+			want = []string{""} // the latest
 		}
-		audit(*dryRun, "php install "+got, err)
+		for _, v := range want {
+			got, err := bootstrap.InstallPHP(ctx, e, v)
+			if err == nil {
+				fmt.Println("PHP", got, "is installed")
+			}
+			audit(*dryRun, "php install "+got, err)
+			if err != nil {
+				printPlanned(d)
+				return err
+			}
+		}
 		printPlanned(d)
-		return err
+		return nil
 	case "remove":
 		if len(pos) != 1 {
 			return usage

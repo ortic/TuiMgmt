@@ -10,7 +10,7 @@ fail() { echo "FAIL: $*"; exit 1; }
 x() { docker exec "$NAME" "$@"; }
 DEB=$(ls dist/tuimgmt_*_amd64.deb | head -1)
 docker rm -f "$NAME" >/dev/null 2>&1 || true
-docker run -d --name "$NAME" "tuimgmt-debian$V" sleep infinity >/dev/null
+docker run -d --name "$NAME" "$(test/image.sh "$V")" sleep infinity >/dev/null
 python3 -m http.server -d dist -b 0.0.0.0 $PORT >/dev/null 2>&1 &
 SRV=$!
 trap 'kill $SRV 2>/dev/null; docker rm -f "$NAME" >/dev/null 2>&1' EXIT

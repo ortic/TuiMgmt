@@ -1,6 +1,6 @@
 # TuiMgmt
 
-A terminal UI for managing a Debian 12/13 web server over SSH: nginx as a reverse proxy for your (Rust) apps, Supervisor, MariaDB, certbot, ufw, fail2ban and optionally PHP.
+A terminal UI for managing a Debian 12/13 or Ubuntu 24.04/26.04 web server over SSH: nginx as a reverse proxy for your (Rust) apps, Supervisor, MariaDB, certbot, ufw, fail2ban and optionally PHP.
 
 ```
 ssh -t server sudo tuimgmt
@@ -92,12 +92,12 @@ Keep the private key offline too, not in the repository. Without the secret, the
 
 ## First start
 
-On a server that isn't set up yet, tuimgmt opens a setup wizard. It checks the server first (root, Debian 12/13, disk space, internet, ports 80/443 free, SSH port). Then it installs nginx, Supervisor, MariaDB, certbot, ufw and fail2ban, plus PHP if you choose it (the latest version from packages.sury.org). Running it again only fixes what is missing.
+On a server that isn't set up yet, tuimgmt opens a setup wizard. It checks the server first (root, Debian 12/13 or Ubuntu 24.04/26.04, disk space, internet, ports 80/443 free, SSH port). Then it installs nginx, Supervisor, MariaDB, certbot, ufw and fail2ban, plus PHP if you choose it (the latest version, or every version from 8.3 on side by side — press space twice on the PHP row; from packages.sury.org on Debian, from the `ondrej/php` PPA on Ubuntu; its signing key is built into tuimgmt). Running it again only fixes what is missing.
 
 Without the TUI, e.g. from a script:
 
 ```
-sudo tuimgmt setup --yes [--php] [--postgres] [--redis] [--no-firewall] [--no-auto-updates] [--email you@example.com]
+sudo tuimgmt setup --yes [--php [--php-versions 8.3,8.5|all]] [--postgres] [--redis] [--no-firewall] [--no-auto-updates] [--email you@example.com]
 sudo tuimgmt setup --dry-run      # list the changes only
 ```
 
@@ -305,12 +305,12 @@ tuimgmt user lock anna
 
 ## PHP and settings
 
-PHP is optional. The **Settings** screen (0) installs it later (`i`: the latest or a chosen version; several can be installed side by side) and removes versions no site uses (`x`). A PHP site moves to another version with `p` in Sites. Settings also has the Let's Encrypt email (`e`), the port range for new apps (`p`), automatic security updates (`a`), installing all updates with live output (`u`) and a reboot when one is needed (`R`).
+PHP is optional. The **Settings** screen (0) installs it later (`i`: the latest, a chosen version, or `all`; several can be installed side by side, from PHP 8.3 on; the newest is the default for new sites) and removes versions no site uses (`x`). A PHP site moves to another version with `p` in Sites. Settings also has the Let's Encrypt email (`e`), the port range for new apps (`p`), automatic security updates (`a`), installing all updates with live output (`u`) and a reboot when one is needed (`R`).
 
 Each site can get its own limits with `m` in Sites (or `tuimgmt site limits <domain> --upload 300 --memory 256`): the largest upload in MB (nginx and PHP) and, for PHP sites, `memory_limit`.
 
 ```sh
-tuimgmt php install            # the latest; or: tuimgmt php install 8.4
+tuimgmt php install            # the latest; or: tuimgmt php install 8.3 8.4; or: tuimgmt php install all (8.3 and later)
 tuimgmt site php shop.example.ch 8.4
 tuimgmt php remove 8.5
 tuimgmt settings email ops@example.ch
@@ -321,12 +321,11 @@ tuimgmt settings upgrade
 
 ## Integration tests
 
-They run in Debian containers with systemd (needs Docker):
+They run in Debian or Ubuntu containers with systemd (needs Docker). The version is the first argument: `12`, `13` (Debian), `24.04`, `26.04` (Ubuntu). The images are built from `test/Dockerfile` the first time (`test/image.sh`).
 
 ```
-docker build --build-arg DEBIAN=13 -t tuimgmt-debian13 test/   # once
-docker build --build-arg DEBIAN=12 -t tuimgmt-debian12 test/
 test/itest-all.sh 13            # everything below, with a summary (logs in /tmp/tuimgmt-itest-13-*.log)
+test/itest-all.sh 24.04         # the same on Ubuntu 24.04
 ```
 
 Or one at a time:
@@ -360,7 +359,7 @@ The container is `tuimgmt-itest-<V>`; with `ITEST_NAME=<name>` every script uses
 |---|---|
 | `--dry-run` | show what would change, change nothing |
 | `--dev` | no root/OS checks, implies `--dry-run`, state in a temp folder |
-| `--force` | start on an OS that isn't Debian 12/13 |
+| `--force` | start on an OS that isn't Debian 12/13 or Ubuntu 24.04/26.04 |
 | `--bootstrap` | open the setup wizard even if the server is set up |
 | `--no-bootstrap` | don't open the wizard on a server that isn't set up |
 | `--version` | print the version |
