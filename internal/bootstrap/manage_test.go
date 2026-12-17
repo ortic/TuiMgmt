@@ -151,21 +151,29 @@ func TestInstallAndRemovePHP(t *testing.T) {
 
 func TestPHPRepoUbuntu(t *testing.T) {
 	e, r, root := settingsTestEnv(t)
-	e.OS = sys.OSRelease{ID: "ubuntu", VersionID: "24.04", VersionCodename: "noble"}
+	e.OS = sys.OSRelease{ID: "ubuntu", VersionID: "26.04", VersionCodename: "resolute"}
+	os.MkdirAll(filepath.Join(root, "/usr/share/keyrings"), 0o755)
+	os.WriteFile(filepath.Join(root, suryKeyring), []byte("k"), 0o644)
+	// what the first Ubuntu version wrote
+	os.MkdirAll(filepath.Join(root, "/etc/apt/keyrings"), 0o755)
+	os.MkdirAll(filepath.Join(root, "/etc/apt/sources.list.d"), 0o755)
+	os.WriteFile(filepath.Join(root, ondrejKeyring), []byte("k"), 0o644)
+	os.WriteFile(filepath.Join(root, ondrejList), []byte(Header+"deb x resolute main\n"), 0o644)
 	ctx := context.Background()
 	if ch, err := stepPHPRepo(ctx, e, Options{}); err != nil || !ch {
 		t.Fatalf("%v %v", ch, err)
 	}
-	list, _ := os.ReadFile(filepath.Join(root, ondrejList))
-	if !strings.Contains(string(list), "[signed-by=/etc/apt/keyrings/ondrej-php.asc] https://ppa.launchpadcontent.net/ondrej/php/ubuntu noble main") {
+	list, _ := os.ReadFile(filepath.Join(root, suryList))
+	if !strings.Contains(string(list), "https://packages.sury.org/php/ resolute main") {
 		t.Fatalf("list:\n%s", list)
 	}
-	if key, _ := os.ReadFile(filepath.Join(root, ondrejKeyring)); !strings.HasPrefix(string(key), "-----BEGIN PGP PUBLIC KEY BLOCK-----") {
-		t.Fatal("key missing")
+	for _, f := range []string{ondrejList, ondrejKeyring} {
+		if _, err := os.Stat(filepath.Join(root, f)); err == nil {
+			t.Errorf("%s left", f)
+		}
 	}
-	calls := strings.Join(r.Calls(), "\n")
-	if strings.Contains(calls, "sury") || !strings.Contains(calls, "apt-get update") {
-		t.Fatalf("calls:\n%s", calls)
+	if !strings.Contains(strings.Join(r.Calls(), "\n"), "apt-get update") {
+		t.Fatal("no apt-get update")
 	}
 	n := len(r.Calls())
 	if ch, err := stepPHPRepo(ctx, e, Options{}); err != nil || ch || len(r.Calls()) != n {

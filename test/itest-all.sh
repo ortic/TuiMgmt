@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs every integration test on one Debian version and prints a summary:
+# Runs every integration test on one OS version (12, 13, 24.04, 26.04) and prints a summary:
 #   test/itest-all.sh 13        (or 12; logs in /tmp/tuimgmt-itest-<V>-<test>.log)
 # ITEST_NAME=<container> runs it in a container of that name instead of
 # tuimgmt-itest-<V> (for several runs at once).
@@ -32,5 +32,5 @@ if make -s release VERSION=v9.9.9 >/dev/null 2>&1; then run dist test/itest-dist
 make -s build-all >/dev/null
 docker rm -f "$NAME" >/dev/null 2>&1
 [ -n "$PEBBLE" ] || docker rm -f tuimgmt-pebble >/dev/null 2>&1
-echo "debian $V passed:$pass"
-[ -z "$failed" ] || { echo "debian $V FAILED:$failed"; exit 1; }
+echo "$V passed:$pass"
+[ -z "$failed" ] || { echo "$V FAILED:$failed"; exit 1; }

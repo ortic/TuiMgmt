@@ -81,8 +81,7 @@ func (o OSRelease) Supported() bool {
 	return ok
 }
 
-// IsUbuntu tells whether the OS is Ubuntu (PHP comes from the ondrej PPA
-// instead of packages.sury.org, which builds for Debian only).
+// IsUbuntu tells whether the OS is Ubuntu.
 func (o OSRelease) IsUbuntu() bool { return o.ID == "ubuntu" }
 
 // Mirror is a host of the OS's package archive, to check the connection.

@@ -82,10 +82,6 @@ APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 `
 
-func ondrejListContent(codename string) []byte {
-	return []byte(Header + "deb [signed-by=" + ondrejKeyring + "] https://ppa.launchpadcontent.net/ondrej/php/ubuntu " + codename + " main\n")
-}
-
 func suryListContent(codename string) []byte {
 	return []byte(Header + "deb [signed-by=" + suryKeyring + "] https://packages.sury.org/php/ " + codename + " main\n")
 }

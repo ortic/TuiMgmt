@@ -7,7 +7,6 @@ package bootstrap
 
 import (
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -333,46 +332,34 @@ const (
 	suryKeyDeb  = "https://packages.sury.org/debsuryorg-archive-keyring.deb"
 )
 
-// Ubuntu: the same maintainer's PPA; sury.org builds for Debian only. Its
-// key is built in (fingerprint B8DC7E53946656EFBCE4C1DD71DAEAAB4AD4CAB6),
-// so nothing is fetched from a keyserver.
+// What a3bf574 (the first Ubuntu version) wrote: the ondrej/php PPA. It has
+// no packages for 26.04, while packages.sury.org builds for Ubuntu 24.04 and
+// 26.04 too, so sury.org is used everywhere and these are taken away.
 const (
 	ondrejKeyring = "/etc/apt/keyrings/ondrej-php.asc"
 	ondrejList    = "/etc/apt/sources.list.d/php-ondrej.list"
 )
 
-//go:embed ondrej-php.asc
-var ondrejKey []byte
-
-// stepPHPRepo adds the repository PHP comes from: packages.sury.org on
-// Debian, the ondrej/php PPA on Ubuntu.
+// stepPHPRepo adds the repository PHP comes from: packages.sury.org, which
+// builds for Debian 12/13 and Ubuntu 24.04/26.04.
 func stepPHPRepo(ctx context.Context, e *Env, o Options) (bool, error) {
-	if e.OS.IsUbuntu() {
-		return stepOndrejPPA(ctx, e)
+	changed := false
+	if b, err := e.Files.ReadFile(ondrejList); err == nil && strings.HasPrefix(string(b), Header) {
+		e.log("replacing the ondrej/php PPA by packages.sury.org")
+		if _, err := e.Files.Remove(ondrejList); err != nil {
+			return false, err
+		}
+		if _, err := e.Files.Remove(ondrejKeyring); err != nil {
+			return true, err
+		}
+		changed = true
 	}
-	return stepSuryRepo(ctx, e, o)
-}
-
-func stepOndrejPPA(ctx context.Context, e *Env) (bool, error) {
-	codename := e.OS.VersionCodename
-	if codename == "" {
-		return false, errors.New("unknown Ubuntu codename")
+	ch, err := stepSuryRepo(ctx, e, o)
+	if changed && !ch && err == nil {
+		// the sury list was there already: apt must forget the PPA
+		err = e.stream(ctx, "apt-get", "update", "-o", "DPkg::Lock::Timeout=300")
 	}
-	e.log("PHP comes from the ondrej/php PPA (%s)", codename)
-	tx := sys.NewTxn(e.Files)
-	if _, err := tx.WriteFile(ondrejKeyring, ondrejKey, 0o644); err != nil {
-		return false, err
-	}
-	if _, err := tx.WriteFile(ondrejList, ondrejListContent(codename), 0o644); err != nil {
-		return tx.Changed(), errors.Join(err, tx.Rollback())
-	}
-	if !tx.Changed() {
-		return false, nil
-	}
-	if err := e.stream(ctx, "apt-get", "update", "-o", "DPkg::Lock::Timeout=300"); err != nil {
-		return true, errors.Join(err, tx.Rollback())
-	}
-	return true, nil
+	return changed || ch, err
 }
 
 func stepSuryRepo(ctx context.Context, e *Env, _ Options) (bool, error) {
@@ -395,7 +382,7 @@ func stepSuryRepo(ctx context.Context, e *Env, _ Options) (bool, error) {
 	}
 	codename := e.OS.VersionCodename
 	if codename == "" {
-		return changed, errors.New("unknown Debian codename")
+		return changed, errors.New("unknown codename of the OS release")
 	}
 	ch, err := e.Files.WriteFile(suryList, suryListContent(codename), 0o644)
 	if err != nil {

@@ -48,7 +48,7 @@ const overview = `tuimgmt manages this Debian server: start it without arguments
   db         MariaDB: databases, users, grants, dump, import, query
   user       Linux users and their SSH keys
   sftp       SFTP-only access for a site user
-  php        PHP versions (sury.org or the ondrej PPA)
+  php        PHP versions (sury.org)
   backup     site backups: run, list, restore, schedule, copy to another host, restic
   alerts     webhook alerts when services, apps, disk, certificates, backups or tasks fail
   settings   email, app ports, automatic updates, upgrade, PostgreSQL, Redis
