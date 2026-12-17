@@ -39,7 +39,7 @@ echo "=== a site switches PHP version"
 t site add --domain php.test --type php --php "$latest" --skip-dns-check >/dev/null
 x sh -c 'echo "<?php echo \"v=\" . PHP_MAJOR_VERSION . \".\" . PHP_MINOR_VERSION;" > /home/php/htdocs/php.test/public/index.php'
 get php.test "v=$latest" || fail "site doesn't run PHP $latest"
-# Ubuntu 26.04 has only its own PHP until the ondrej PPA builds for it.
+# Only one PHP version available (a repository without older ones): skip.
 if [ -n "$older" ]; then
   t php remove "$latest" 2>&1 | grep -q "used by php.test" || fail "removed a version in use"
   t site php php.test "$older"

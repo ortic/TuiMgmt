@@ -42,7 +42,7 @@ t task add tk.test env --schedule daily --command true >/dev/null
 t task list tk.test | grep -q 'env .*daily .*off' || fail "changing an off task turned it on"
 
 echo "=== the Laravel scheduler follows the site's PHP"
-# Ubuntu 26.04 has only its own PHP until the ondrej PPA builds for it.
+# Only one PHP version available (a repository without older ones): skip.
 if t php list | grep -qw "8\.4"; then
   V1=$(x ls /etc/php | sort -V | tail -1)
   t site rm --files --user tkp.test >/dev/null 2>&1 || true

@@ -17,7 +17,7 @@ import (
 func runSetup(args []string) error {
 	fs := flag.NewFlagSet("setup", flag.ExitOnError)
 	var (
-		php       = fs.Bool("php", false, "install the latest PHP (packages.sury.org on Debian, the ondrej/php PPA on Ubuntu)")
+		php       = fs.Bool("php", false, "install the latest PHP from packages.sury.org")
 		phpVers   = fs.String("php-versions", "", "with --php: the versions to install, e.g. 8.3,8.5, or \"all\" (every one from "+bootstrap.MinPHP+" on); default: the latest")
 		pg        = fs.Bool("postgres", false, "install PostgreSQL")
 		rds       = fs.Bool("redis", false, "install Redis (ACL users per site)")

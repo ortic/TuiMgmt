@@ -334,7 +334,7 @@ func (w *wizard) optionsView(width int) string {
 	}
 	phpHint := "not installed (space: the latest, again: all from " + bootstrap.MinPHP + ")"
 	if w.opts.PHP {
-		phpHint = "the latest version (sury.org / ondrej PPA), with composer"
+		phpHint = "the latest version from packages.sury.org, with composer"
 		if w.opts.PHPAll {
 			phpHint = "every version from " + bootstrap.MinPHP + " on, side by side; the newest is the default"
 		}

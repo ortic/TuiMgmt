@@ -275,7 +275,7 @@ func (s *settingsScreen) key(msg tea.KeyMsg) tea.Cmd {
 		return tea.Batch(s.load(), s.checkPending())
 	case "i":
 		f := newForm("Install PHP", "Install")
-		f.intro = "Adds the PHP repository once (sury.org on Debian, the ondrej/php PPA on Ubuntu) and installs PHP-FPM with the usual extensions and composer. Several versions can be installed side by side; each site picks one (Sites, p)."
+		f.intro = "Adds the sury.org repository (once) and installs PHP-FPM with the usual extensions and composer. Several versions can be installed side by side; each site picks one (Sites, p)."
 		f.text("version", "Version", "", "empty: the latest; e.g. 8.4; all: every one from "+bootstrap.MinPHP+" on")
 		s.form, s.formKind, s.mode = f, "php", modeForm
 	case "x":
