@@ -29,11 +29,17 @@ echo "=== second run"; setup "$@" > "/tmp/$NAME.second"; cat "/tmp/$NAME.second"
 if grep -- '-> changed' "/tmp/$NAME.second"; then echo "FAIL: second run changed something"; exit 1; fi
 
 echo "=== checks"
-x systemctl is-active nginx supervisor mariadb fail2ban certbot.timer
+case " $* " in *" --no-mariadb "*) MARIADB=no ;; *) MARIADB=yes ;; esac
+if [ $MARIADB = yes ]; then
+  x systemctl is-active nginx supervisor mariadb fail2ban certbot.timer
+else
+  x systemctl is-active nginx supervisor fail2ban certbot.timer
+  if x test -e /usr/sbin/mariadbd; then echo "FAIL: MariaDB installed with --no-mariadb"; exit 1; fi
+fi
 x nginx -t
 code=$(x curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/ || true)
 [ "$code" = "000" ] || { echo "FAIL: catch-all should close the connection, got $code"; exit 1; }
-if x mariadb --batch -N -e "SHOW DATABASES" | grep -qx test; then echo "FAIL: test db exists"; exit 1; fi
+if [ $MARIADB = yes ] && x mariadb --batch -N -e "SHOW DATABASES" | grep -qx test; then echo "FAIL: test db exists"; exit 1; fi
 x ufw status verbose
 x fail2ban-client status
 x cat /etc/tuimgmt/state.json
