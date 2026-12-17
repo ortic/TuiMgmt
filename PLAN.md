@@ -14,7 +14,7 @@ Most web apps will be **Rust binaries** behind nginx as a **reverse proxy**. PHP
 | How it is started | `ssh -t server sudo tuimgmt`. No daemon and no open port; it uses SSH authentication |
 | Scope | **One server**, the one it runs on. No managing of several servers from one place |
 | Privileges | Runs as root (via sudo) and refuses to start otherwise |
-| Target OS | Debian 12 (bookworm) and Debian 13 (trixie), amd64 + arm64 |
+| Target OS | Debian 12 (bookworm) and Debian 13 (trixie); Ubuntu 24.04 (noble) and 26.04 (resolute), amd64 + arm64. Not Ubuntu 22.04: its nginx 1.18 has no `ssl_reject_handshake` |
 | Database | **MariaDB** from Debian |
 | PHP | **Optional** (off by default). If chosen: the **latest** PHP version from the [sury.org](https://packages.sury.org/php/) repo (8.5 at the moment). It can also be installed later from the TUI |
 | Main site type | **Reverse proxy** to an app (usually Rust) that Supervisor runs on `127.0.0.1:<port>` |
@@ -219,6 +219,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 ## 13. Settings
 
 - [x] Install PHP later (sury repo; the latest or a chosen version; several side by side, the newest is the default) and remove a version (refused while sites use it; purges `phpX.Y-*` and `/etc/php/X.Y`)
+- [x] PHP 8.3 and later only (older versions are refused and not listed as available); install all of them at once: `all` in Settings `i`, `tuimgmt php install all|8.3 8.4`, setup `--php-versions 8.3,8.5|all`, wizard (space twice on PHP)
 - [x] Move a PHP site to another installed version (Sites `p`, `tuimgmt site php`): the pool moves to the other FPM, same socket, short downtime; rolled back if `php-fpmX.Y -t` fails
 - [x] Email for Let's Encrypt (also updates the certbot account), port range for new apps (kept in state.json; a setup run keeps both)
 - [x] Limits per site (`m` in Sites, `tuimgmt site limits`): upload size (nginx `client_max_body_size` + PHP), PHP `memory_limit`; unset = the defaults, configs unchanged
@@ -244,7 +245,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Unit tests: validation, templates, parsers (`supervisorctl status`, `ufw status numbered`, `fail2ban-client status`, `certbot certificates`, `/etc/passwd`, os-release)
 - [x] Tests with the fake `Runner`: each action produces the expected commands and files
 - [x] UI tests for the main flows (own harness: keys in, view checked against the terminal size)
-- [x] Integration tests in **Debian 12 and 13 containers with systemd** (Incus or a systemd Docker image): bootstrap from scratch, create a site with a small test app (a tiny Rust/Go HTTP server) and request it with curl, DB + user, ufw rule, fail2ban unban, user with SSH key, delete everything
+- [x] Integration tests in **Debian 12/13 and Ubuntu 24.04/26.04 containers with systemd** (Incus or a systemd Docker image): bootstrap from scratch, create a site with a small test app (a tiny Rust/Go HTTP server) and request it with curl, DB + user, ufw rule, fail2ban unban, user with SSH key, delete everything
 - [x] Sites + apps: `test/itest-sites.sh 12|13` (proxy site, deploy v1/v2, broken build rolls back, static files, `.env` denied, static site, disable, PHP site, delete with user)
 - [x] PHP + settings: `test/itest-settings.sh 12|13` (install PHP later, two versions, site switches and really runs the other version, removal refused while used, port range used by new apps, email, auto updates, setup keeps settings, upgrade)
 - [x] Users: `test/itest-users.sh 12|13` (SSH login with the key, 700/600, sudo with the generated password, key add/remove, lock stops key logins, nologin, self-protection, symlinked authorized_keys doesn't touch /etc/shadow, users with sites aren't deleted)

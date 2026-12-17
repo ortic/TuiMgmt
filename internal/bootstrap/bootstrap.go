@@ -7,6 +7,7 @@ package bootstrap
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,8 +31,10 @@ import (
 // Options are the choices of the setup wizard.
 type Options struct {
 	PHP         bool
-	Postgres    bool // install PostgreSQL (Debian's)
-	Redis       bool // install Redis (Debian's), with ACL users per site
+	PHPVersions []string // with PHP: these versions; empty: the latest
+	PHPAll      bool     // with PHP: every version from MinPHP on
+	Postgres    bool     // install PostgreSQL (Debian's)
+	Redis       bool     // install Redis (Debian's), with ACL users per site
 	Firewall    bool
 	AutoUpdates bool
 	Email       string // for Let's Encrypt; may be empty
@@ -84,8 +87,10 @@ type Env struct {
 	// WantPHP is the PHP version to install; empty: the latest.
 	WantPHP string
 
-	// Found while running.
-	PHPVersion string
+	// Found while running: the PHP versions installed, the newest first
+	// (PHPVersion, the default for new sites).
+	PHPVersion  string
+	PHPVersions []string
 }
 
 func (e *Env) log(format string, a ...any) {
@@ -130,7 +135,7 @@ func Steps(o Options) []Step {
 		{"Install packages", stepPackages},
 	}
 	if o.PHP {
-		s = append(s, Step{"Add PHP repository (sury.org)", stepSuryRepo}, Step{"Install PHP", stepPHP})
+		s = append(s, Step{"Add PHP repository", stepPHPRepo}, Step{"Install PHP", stepPHP})
 	}
 	if o.Postgres {
 		s = append(s, Step{"Install PostgreSQL", stepPostgres})
@@ -328,6 +333,48 @@ const (
 	suryKeyDeb  = "https://packages.sury.org/debsuryorg-archive-keyring.deb"
 )
 
+// Ubuntu: the same maintainer's PPA; sury.org builds for Debian only. Its
+// key is built in (fingerprint B8DC7E53946656EFBCE4C1DD71DAEAAB4AD4CAB6),
+// so nothing is fetched from a keyserver.
+const (
+	ondrejKeyring = "/etc/apt/keyrings/ondrej-php.asc"
+	ondrejList    = "/etc/apt/sources.list.d/php-ondrej.list"
+)
+
+//go:embed ondrej-php.asc
+var ondrejKey []byte
+
+// stepPHPRepo adds the repository PHP comes from: packages.sury.org on
+// Debian, the ondrej/php PPA on Ubuntu.
+func stepPHPRepo(ctx context.Context, e *Env, o Options) (bool, error) {
+	if e.OS.IsUbuntu() {
+		return stepOndrejPPA(ctx, e)
+	}
+	return stepSuryRepo(ctx, e, o)
+}
+
+func stepOndrejPPA(ctx context.Context, e *Env) (bool, error) {
+	codename := e.OS.VersionCodename
+	if codename == "" {
+		return false, errors.New("unknown Ubuntu codename")
+	}
+	e.log("PHP comes from the ondrej/php PPA (%s)", codename)
+	tx := sys.NewTxn(e.Files)
+	if _, err := tx.WriteFile(ondrejKeyring, ondrejKey, 0o644); err != nil {
+		return false, err
+	}
+	if _, err := tx.WriteFile(ondrejList, ondrejListContent(codename), 0o644); err != nil {
+		return tx.Changed(), errors.Join(err, tx.Rollback())
+	}
+	if !tx.Changed() {
+		return false, nil
+	}
+	if err := e.stream(ctx, "apt-get", "update", "-o", "DPkg::Lock::Timeout=300"); err != nil {
+		return true, errors.Join(err, tx.Rollback())
+	}
+	return true, nil
+}
+
 func stepSuryRepo(ctx context.Context, e *Env, _ Options) (bool, error) {
 	changed := false
 	if !e.Files.Exists(suryKeyring) {
@@ -386,26 +433,72 @@ func LatestPHP(aptCacheOut string) string {
 // (opcache is built in from PHP 8.5 on, for example).
 var PHPExtensions = []string{"fpm", "cli", "mysql", "curl", "gd", "intl", "mbstring", "xml", "zip", "bcmath", "opcache"}
 
-func stepPHP(ctx context.Context, e *Env, _ Options) (bool, error) {
+// MinPHP is the oldest PHP version tuimgmt installs.
+const MinPHP = "8.3"
+
+// supportedPHP keeps the versions from MinPHP on.
+func supportedPHP(vs []string) []string {
+	return slices.DeleteFunc(slices.Clone(vs), func(v string) bool { return ComparePHP(v, MinPHP) < 0 })
+}
+
+// phpWanted is what stepPHP installs: e.WantPHP, the versions of the
+// options, all supported ones, or the latest.
+func phpWanted(e *Env, o Options, avail []string) ([]string, error) {
+	want := o.PHPVersions
+	if e.WantPHP != "" {
+		want = []string{e.WantPHP}
+	}
+	latest := "X.Y" // the sury repo isn't really added in a dry run
+	if len(avail) > 0 {
+		latest = avail[0]
+	} else if !e.DryRun {
+		return nil, fmt.Errorf("no php%s-fpm or newer found in the repositories", MinPHP)
+	}
+	switch {
+	case o.PHPAll && e.WantPHP == "":
+		if len(avail) == 0 {
+			return []string{latest}, nil
+		}
+		return avail, nil
+	case len(want) == 0:
+		return []string{latest}, nil
+	}
+	for _, v := range want {
+		if err := ValidPHPVersion(v); err != nil {
+			return nil, err
+		}
+		if ComparePHP(v, MinPHP) < 0 {
+			return nil, fmt.Errorf("PHP %s is too old: %s or newer", v, MinPHP)
+		}
+		if !slices.Contains(avail, v) && !e.DryRun {
+			return nil, fmt.Errorf("the repositories have no php%s-fpm (available: %s)", v, strings.Join(avail, ", "))
+		}
+	}
+	return want, nil
+}
+
+func stepPHP(ctx context.Context, e *Env, o Options) (bool, error) {
 	res, err := e.Runner.Query(ctx, "apt-cache", "search", "--names-only", `^php[0-9]+\.[0-9]+-fpm$`)
 	if err != nil {
 		return false, err
 	}
-	v := LatestPHP(res.Stdout)
-	if e.WantPHP != "" {
-		if !strings.Contains(res.Stdout, "php"+e.WantPHP+"-fpm") && !e.DryRun {
-			return false, fmt.Errorf("the repositories have no php%s-fpm (latest: %s)", e.WantPHP, v)
-		}
-		v = e.WantPHP
+	vs, err := phpWanted(e, o, supportedPHP(parsePHPList(res.Stdout)))
+	if err != nil {
+		return false, err
 	}
-	if v == "" {
-		if !e.DryRun {
-			return false, errors.New("no phpX.Y-fpm package found in the repositories")
-		}
-		v = "X.Y" // the sury repo isn't really added in a dry run
+	slices.SortFunc(vs, func(a, b string) int { return ComparePHP(b, a) })
+	e.PHPVersion, e.PHPVersions = vs[0], vs
+	e.log("PHP: %s", strings.Join(vs, ", "))
+	var pkgs []string
+	for _, v := range vs {
+		pkgs = append(pkgs, phpPackages(ctx, e, v)...)
 	}
-	e.PHPVersion = v
-	e.log("latest PHP: %s", v)
+	pkgs = append(pkgs, "composer")
+	return installMissing(ctx, e, pkgs)
+}
+
+// phpPackages are the packages of one PHP version that the repositories have.
+func phpPackages(ctx context.Context, e *Env, v string) []string {
 	avail := map[string]bool{}
 	if res, err := e.Runner.Query(ctx, "apt-cache", "pkgnames", "php"+v+"-"); err == nil {
 		for l := range strings.SplitSeq(res.Stdout, "\n") {
@@ -419,8 +512,7 @@ func stepPHP(ctx context.Context, e *Env, _ Options) (bool, error) {
 			pkgs = append(pkgs, p)
 		}
 	}
-	pkgs = append(pkgs, "composer")
-	return installMissing(ctx, e, pkgs)
+	return pkgs
 }
 
 const (
@@ -621,16 +713,16 @@ func stepAutoUpdates(ctx context.Context, e *Env, _ Options) (bool, error) {
 }
 
 // Services are started and enabled at the end of the bootstrap.
-func Services(phpVersion string) []string {
+func Services(phpVersions ...string) []string {
 	s := []string{"nginx", "supervisor", "mariadb", "fail2ban"}
-	if phpVersion != "" {
-		s = append(s, "php"+phpVersion+"-fpm")
+	for _, v := range phpVersions {
+		s = append(s, "php"+v+"-fpm")
 	}
 	return s
 }
 
 func stepServices(ctx context.Context, e *Env, _ Options) (bool, error) {
-	units := Services(e.PHPVersion)
+	units := Services(e.PHPVersions...)
 	if _, err := e.exec(ctx, "systemctl", append([]string{"enable", "--now"}, units...)...); err != nil {
 		return false, err
 	}

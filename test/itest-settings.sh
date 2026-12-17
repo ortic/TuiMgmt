@@ -19,22 +19,40 @@ latest=$(t php list | sed -n 's/^\([0-9.]*\) (default).*/\1/p')
 x systemctl is-active "php$latest-fpm" || fail "fpm not running"
 older=$(t php list | sed -n 's/^available: //p' | tr ' ' '\n' | grep -vx "$latest" | head -1)
 echo "latest $latest, older $older"
-t php install "$older"
+[ -n "$older" ] && t php install "$older"
 t php install 5.0 2>/dev/null && fail "installed a missing version"
+t php install 8.2 2>&1 | grep -q "too old" || fail "8.2 not refused as too old"
+t php list | sed -n 's/^available: //p' | tr ' ' '\n' | grep -qx 8.2 && fail "8.2 listed as available"
+if [ -n "$older" ]; then
+  echo "=== all versions from 8.3"
+  t php install all
+  for v in $(t php list | sed -n 's/^available: //p'); do
+    x systemctl is-active --quiet "php$v-fpm" || fail "php$v-fpm not running after install all"
+  done
+  t php list | grep -q "^$latest (default)" || fail "default isn't the newest after install all"
+  for v in $(t php list | sed -n 's/^\([0-9.]*\).*sites: *$/\1/p' | grep -vx "$latest" | grep -vx "$older"); do
+    t php remove "$v" >/dev/null || fail "remove $v"
+  done
+fi
 
 echo "=== a site switches PHP version"
 t site add --domain php.test --type php --php "$latest" --skip-dns-check >/dev/null
 x sh -c 'echo "<?php echo \"v=\" . PHP_MAJOR_VERSION . \".\" . PHP_MINOR_VERSION;" > /home/php/htdocs/php.test/public/index.php'
 get php.test "v=$latest" || fail "site doesn't run PHP $latest"
-t php remove "$latest" 2>&1 | grep -q "used by php.test" || fail "removed a version in use"
-t site php php.test "$older"
-get php.test "v=$older" || fail "site didn't switch to $older"
-x test -f "/etc/php/$latest/fpm/pool.d/php-test.conf" && fail "old pool left"
-t site list | grep php.test
-t php remove "$latest"
-x test -d "/etc/php/$latest" && fail "/etc/php/$latest left"
-t php list | grep -q "^$older (default)" || fail "default not moved to $older"
-get php.test "v=$older" || fail "site broken after removing the other version"
+# Ubuntu 26.04 has only its own PHP until the ondrej PPA builds for it.
+if [ -n "$older" ]; then
+  t php remove "$latest" 2>&1 | grep -q "used by php.test" || fail "removed a version in use"
+  t site php php.test "$older"
+  get php.test "v=$older" || fail "site didn't switch to $older"
+  x test -f "/etc/php/$latest/fpm/pool.d/php-test.conf" && fail "old pool left"
+  t site list | grep php.test
+  t php remove "$latest"
+  x test -d "/etc/php/$latest" && fail "/etc/php/$latest left"
+  t php list | grep -q "^$older (default)" || fail "default not moved to $older"
+  get php.test "v=$older" || fail "site broken after removing the other version"
+else
+  echo "only PHP $latest available: no switch"
+fi
 echo "=== limits"
 t site limits php.test --upload 300 --memory 256
 x grep -q 'client_max_body_size 300m;' /etc/nginx/sites-available/php.test.conf || fail "nginx upload limit"

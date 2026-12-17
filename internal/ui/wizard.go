@@ -258,7 +258,15 @@ func (w *wizard) optionsKey(msg tea.KeyMsg) tea.Cmd {
 	case " ", "enter", "x":
 		switch w.cursor {
 		case fieldPHP:
-			w.opts.PHP = !w.opts.PHP
+			// off → the latest → every version from MinPHP on → off
+			switch {
+			case !w.opts.PHP:
+				w.opts.PHP = true
+			case !w.opts.PHPAll:
+				w.opts.PHPAll = true
+			default:
+				w.opts.PHP, w.opts.PHPAll = false, false
+			}
 		case fieldFirewall:
 			w.opts.Firewall = !w.opts.Firewall
 		case fieldUpdates:
@@ -324,8 +332,15 @@ func (w *wizard) optionsView(width int) string {
 		}
 		return "[ ]"
 	}
+	phpHint := "not installed (space: the latest, again: all from " + bootstrap.MinPHP + ")"
+	if w.opts.PHP {
+		phpHint = "the latest version (sury.org / ondrej PPA), with composer"
+		if w.opts.PHPAll {
+			phpHint = "every version from " + bootstrap.MinPHP + " on, side by side; the newest is the default"
+		}
+	}
 	rows := []struct{ label, hint string }{
-		{box(w.opts.PHP) + " PHP", "latest version from packages.sury.org, with composer"},
+		{box(w.opts.PHP) + " PHP", phpHint},
 		{box(w.opts.Firewall) + " Firewall", "allow SSH (" + strings.Join(ports, ", ") + "), HTTP, HTTPS; block the rest"},
 		{box(w.opts.AutoUpdates) + " Auto updates", "install security updates automatically"},
 		{"Let's Encrypt email", ""},
@@ -385,8 +400,8 @@ func (w *wizard) progressView(width, height int) string {
 			msg = "Dry run finished; nothing was changed."
 		}
 		b.WriteString(styleOK.Render(msg) + " ")
-		if w.env.PHPVersion != "" {
-			b.WriteString("PHP " + w.env.PHPVersion + ". ")
+		if len(w.env.PHPVersions) > 0 {
+			b.WriteString("PHP " + strings.Join(w.env.PHPVersions, ", ") + ". ")
 		}
 		b.WriteString("Press " + styleBold.Render("enter") + " for the dashboard.\n")
 		lines++

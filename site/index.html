@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TuiMgmt — Run a Debian Web Server From a Terminal UI, Over SSH</title>
-<meta name="description" content="TuiMgmt is a terminal UI for one Debian 12/13 web server, started over SSH: nginx as a reverse proxy for your Rust, Node.js or PHP apps, Supervisor, MariaDB, PostgreSQL, Redis, Let's Encrypt, ufw, fail2ban, backups and alerts. No web panel, no agent, no extra port.">
+<meta name="description" content="TuiMgmt is a terminal UI for one Debian 12/13 or Ubuntu 24.04/26.04 web server, started over SSH: nginx as a reverse proxy for your Rust, Node.js or PHP apps, Supervisor, MariaDB, PostgreSQL, Redis, Let's Encrypt, ufw, fail2ban, backups and alerts. No web panel, no agent, no extra port.">
 <link rel="canonical" href="{{ base_url }}">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#0f8a5f">
@@ -43,7 +43,7 @@
   <div class="wrap hero-text">
     <p class="eyebrow">A server panel that lives in your terminal</p>
     <h1>Your web server, <span class="accent">one SSH command away.</span></h1>
-    <p class="lead">TuiMgmt sets up a Debian 12 or 13 server and runs it from a terminal UI: sites behind nginx, your Rust, Node.js or PHP apps under Supervisor, Let's Encrypt certificates, MariaDB, PostgreSQL and Redis, the firewall, fail2ban, logs, users and backups. No web panel to expose, no agent, no extra port.</p>
+    <p class="lead">TuiMgmt sets up a Debian 12/13 or Ubuntu 24.04/26.04 server and runs it from a terminal UI: sites behind nginx, your Rust, Node.js or PHP apps under Supervisor, Let's Encrypt certificates, MariaDB, PostgreSQL and Redis, the firewall, fail2ban, logs, users and backups. No web panel to expose, no agent, no extra port.</p>
     <div class="terminal" aria-label="Starting it">
       <span class="prompt">$</span> <code>ssh -t server sudo tuimgmt</code>
       <button class="copy" type="button" data-copy="ssh -t server sudo tuimgmt" aria-label="Copy the command">Copy</button>
@@ -52,7 +52,7 @@
       <a class="btn btn-primary btn-large" href="#install">Install it</a>
       <a class="btn btn-secondary btn-large" href="https://github.com/ortic/TuiMgmt">Source on GitHub</a>
     </div>
-    <p class="hero-note">{{ version_note }} · Debian 12 and 13 · amd64 and arm64</p>
+    <p class="hero-note">{{ version_note }} · Debian 12/13 · Ubuntu 24.04/26.04 · amd64 and arm64</p>
     <ul class="chips" aria-label="At a glance">
       <li>Single static binary</li>
       <li>Every command also without the TUI</li>
@@ -271,7 +271,7 @@ tuimgmt alerts set https://ntfy.sh/my-topic --format text</code></pre>
     </details>
     <details>
       <summary>Which systems does it run on?</summary>
-      <p>Debian 12 and 13, on amd64 and arm64. It manages the one server it runs on. It works in a terminal of 80×24 and up.</p>
+      <p>Debian 12 and 13, Ubuntu 24.04 and 26.04, on amd64 and arm64. It manages the one server it runs on. It works in a terminal of 80×24 and up.</p>
     </details>
     <details>
       <summary>Can I use it on a server I set up by hand?</summary>
@@ -287,7 +287,7 @@ tuimgmt alerts set https://ntfy.sh/my-topic --format text</code></pre>
     </details>
     <details>
       <summary>How is it tested?</summary>
-      <p>Unit tests for the logic and the screens, and integration tests that set up real Debian 12 and 13 containers with systemd: sites, certificates against a test CA, firewall, databases, users, backups, restic, alerts, and attacks by a site user on root.</p>
+      <p>Unit tests for the logic and the screens, and integration tests that set up real Debian 12/13 and Ubuntu 24.04/26.04 containers with systemd: sites, certificates against a test CA, firewall, databases, users, backups, restic, alerts, and attacks by a site user on root.</p>
     </details>
   </div>
 </section>

@@ -25,8 +25,11 @@ ID=debian
 	if (OSRelease{ID: "debian", VersionID: "11"}).Supported() {
 		t.Fatal("Debian 11 should not be supported")
 	}
-	if (OSRelease{ID: "ubuntu", VersionID: "13"}).Supported() {
-		t.Fatal("Ubuntu should not be supported")
+	if (OSRelease{ID: "ubuntu", VersionID: "13"}).Supported() || (OSRelease{ID: "ubuntu", VersionID: "22.04"}).Supported() {
+		t.Fatal("Ubuntu 13 and 22.04 should not be supported")
+	}
+	if u := (OSRelease{ID: "ubuntu", VersionID: "24.04"}); !u.Supported() || !u.IsUbuntu() || u.Mirror() != "archive.ubuntu.com" {
+		t.Fatal("Ubuntu 24.04 should be supported")
 	}
 }
 

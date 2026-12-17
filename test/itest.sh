@@ -1,16 +1,17 @@
 #!/bin/sh
-# Integration test: runs `tuimgmt setup` twice in a Debian container with
-# systemd and checks the result.
+# Integration test: runs `tuimgmt setup` twice in a Debian or Ubuntu
+# container with systemd and checks the result.
 #   make build-all && test/itest.sh 13 [setup flags, e.g. --php]
-# The images come from test/Dockerfile:
-#   docker build --build-arg DEBIAN=13 -t tuimgmt-debian13 test/
+# Versions: 12, 13 (Debian), 24.04, 26.04 (Ubuntu). The images come from
+# test/Dockerfile; test/image.sh builds them when they are missing.
 set -eu
 V=${1:-13}; [ $# -gt 0 ] && shift
+IMG=$(test/image.sh "$V")
 NAME=${ITEST_NAME:-tuimgmt-itest-$V}
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --privileged --cgroupns=host \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
-  "tuimgmt-debian$V" >/dev/null
+  "$IMG" >/dev/null
 docker cp bin/tuimgmt-linux-amd64 "$NAME":/usr/local/bin/tuimgmt
 sleep 3
 x() { docker exec "$NAME" "$@"; }
@@ -37,4 +38,4 @@ x ufw status verbose
 x fail2ban-client status
 x cat /etc/tuimgmt/state.json
 x tail -3 /var/log/tuimgmt.log
-echo "PASS debian $V"
+echo "PASS $IMG"

@@ -1,7 +1,8 @@
-# A Debian with systemd, to try the bootstrap like on a real server.
-#   docker build --build-arg DEBIAN=13 -t tuimgmt-debian13 test/
-ARG DEBIAN=13
-FROM debian:${DEBIAN}
+# A Debian or Ubuntu with systemd, to try the bootstrap like on a real server.
+#   docker build --build-arg BASE=debian:13 -t tuimgmt-debian13 test/
+# (test/image.sh does this for the test scripts.)
+ARG BASE=debian:13
+FROM ${BASE}
 ENV container=docker
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

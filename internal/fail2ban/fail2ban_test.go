@@ -90,3 +90,15 @@ func TestApplyRollback(t *testing.T) {
 		t.Fatal(calls)
 	}
 }
+
+func TestNginxJailsReadFiles(t *testing.T) {
+	out := string(Render(DefaultConfig([]int{22})))
+	_, sec, _ := strings.Cut(out, "[nginx-http-auth]")
+	sec, _, _ = strings.Cut(sec, "\n[")
+	if !strings.Contains(sec, "backend = auto") {
+		t.Errorf("nginx-http-auth would follow a [DEFAULT] backend = systemd:\n%s", out)
+	}
+	if c, ok := ParseConfig(out); !ok || !c.Enabled["nginx-http-auth"] {
+		t.Errorf("not read back: %+v", c)
+	}
+}

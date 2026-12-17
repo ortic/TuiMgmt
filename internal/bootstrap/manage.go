@@ -81,13 +81,19 @@ func ComparePHP(a, b string) int {
 
 // AvailablePHP lists the phpX.Y-fpm versions the repositories have,
 // newest first (needs the sury repo for more than Debian's own).
+// Versions before MinPHP are left out.
 func AvailablePHP(ctx context.Context, r sys.Runner) []string {
 	res, err := r.Query(ctx, "apt-cache", "search", "--names-only", `^php[0-9]+\.[0-9]+-fpm$`)
 	if err != nil {
 		return nil
 	}
+	return supportedPHP(parsePHPList(res.Stdout))
+}
+
+// parsePHPList takes the versions out of `apt-cache search`, newest first.
+func parsePHPList(aptCacheOut string) []string {
 	var out []string
-	for line := range strings.SplitSeq(res.Stdout, "\n") {
+	for line := range strings.SplitSeq(aptCacheOut, "\n") {
 		if m := phpFPMPkg.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
 			if v := m[1] + "." + m[2]; !slices.Contains(out, v) {
 				out = append(out, v)
@@ -106,23 +112,42 @@ func InstallPHP(ctx context.Context, e *Env, version string) (string, error) {
 			return "", err
 		}
 	}
-	if _, err := stepSuryRepo(ctx, e, Options{}); err != nil {
-		return "", fmt.Errorf("sury repository: %w", err)
-	}
 	e.WantPHP = version
-	if _, err := stepPHP(ctx, e, Options{}); err != nil {
+	vs, err := installPHP(ctx, e, Options{})
+	if len(vs) == 0 {
 		return "", err
 	}
-	v := e.PHPVersion
-	if _, err := e.exec(ctx, "systemctl", "enable", "--now", "php"+v+"-fpm"); err != nil {
-		return v, err
+	return vs[0], err
+}
+
+// InstallAllPHP installs every version from MinPHP on that the repository
+// has (those installed already stay as they are).
+func InstallAllPHP(ctx context.Context, e *Env) ([]string, error) {
+	e.WantPHP = ""
+	return installPHP(ctx, e, Options{PHPAll: true})
+}
+
+func installPHP(ctx context.Context, e *Env, o Options) ([]string, error) {
+	if _, err := stepPHPRepo(ctx, e, o); err != nil {
+		return nil, fmt.Errorf("PHP repository: %w", err)
+	}
+	if _, err := stepPHP(ctx, e, o); err != nil {
+		return nil, err
+	}
+	vs := e.PHPVersions
+	units := make([]string, len(vs))
+	for i, v := range vs {
+		units[i] = "php" + v + "-fpm"
+	}
+	if _, err := e.exec(ctx, "systemctl", append([]string{"enable", "--now"}, units...)...); err != nil {
+		return vs, err
 	}
 	if e.DryRun {
-		return v, nil
+		return vs, nil
 	}
-	return v, UpdateState(e.Files, e.Paths.StateFile, func(s *State) error {
-		if s.PHPVersion == "" || ComparePHP(v, s.PHPVersion) > 0 {
-			s.PHPVersion = v
+	return vs, UpdateState(e.Files, e.Paths.StateFile, func(s *State) error {
+		if s.PHPVersion == "" || ComparePHP(vs[0], s.PHPVersion) > 0 {
+			s.PHPVersion = vs[0]
 		}
 		return nil
 	})

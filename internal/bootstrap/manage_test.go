@@ -16,8 +16,46 @@ func TestComparePHPAndAvailable(t *testing.T) {
 	}
 	r := &sys.FakeRunner{}
 	r.On(sys.CommandLine("apt-cache", "search", "--names-only", `^php[0-9]+\.[0-9]+-fpm$`), sys.Result{Stdout: "php8.2-fpm - x\nphp8.6-fpm - x\nphp8.10-fpm - x\nphp-fpm - x\n"})
-	if got := strings.Join(AvailablePHP(context.Background(), r), ","); got != "8.10,8.6,8.2" {
+	// 8.2 is older than MinPHP.
+	if got := strings.Join(AvailablePHP(context.Background(), r), ","); got != "8.10,8.6" {
 		t.Fatalf("available: %s", got)
+	}
+}
+
+func TestInstallPHPMinimumAndAll(t *testing.T) {
+	e, r, root := settingsTestEnv(t)
+	os.MkdirAll(filepath.Join(root, "/usr/share/keyrings"), 0o755)
+	os.WriteFile(filepath.Join(root, suryKeyring), []byte("k"), 0o644)
+	r.On(sys.CommandLine("apt-cache", "search", "--names-only", `^php[0-9]+\.[0-9]+-fpm$`), sys.Result{Stdout: "php8.2-fpm - x\nphp8.3-fpm - x\nphp8.4-fpm - x\nphp8.6-fpm - x\n"})
+	ctx := context.Background()
+	if _, err := InstallPHP(ctx, e, "8.2"); err == nil || !strings.Contains(err.Error(), "too old") {
+		t.Fatalf("8.2: %v", err)
+	}
+	vs, err := InstallAllPHP(ctx, e)
+	if err != nil || strings.Join(vs, ",") != "8.6,8.4,8.3" {
+		t.Fatalf("%v %v", vs, err)
+	}
+	calls := strings.Join(r.Calls(), "\n")
+	if !strings.Contains(calls, "systemctl enable --now php8.6-fpm php8.4-fpm php8.3-fpm") || strings.Contains(calls, "php8.2-") {
+		t.Fatalf("calls:\n%s", calls)
+	}
+	for _, p := range []string{"php8.3-fpm", "php8.4-fpm", "php8.6-fpm"} {
+		if !strings.Contains(calls, p) {
+			t.Fatalf("%s not installed:\n%s", p, calls)
+		}
+	}
+	if st, _ := LoadState(e.Files, e.Paths.StateFile); st.PHPVersion != "8.6" {
+		t.Fatalf("default: %s", st.PHPVersion)
+	}
+	// Setup with chosen versions.
+	if _, err := stepPHP(ctx, e, Options{PHP: true, PHPVersions: []string{"8.3", "8.4"}}); err != nil || strings.Join(e.PHPVersions, ",") != "8.4,8.3" {
+		t.Fatalf("%v %v", e.PHPVersions, err)
+	}
+	if _, err := stepPHP(ctx, e, Options{PHP: true, PHPVersions: []string{"8.5"}}); err == nil {
+		t.Fatal("accepted a version the repository lacks")
+	}
+	if got := strings.Join(Services(e.PHPVersions...), " "); !strings.HasSuffix(got, "php8.4-fpm php8.3-fpm") {
+		t.Fatalf("services: %s", got)
 	}
 }
 
@@ -79,7 +117,7 @@ func TestInstallAndRemovePHP(t *testing.T) {
 	os.WriteFile(filepath.Join(root, suryKeyring), []byte("k"), 0o644)
 	r.On(sys.CommandLine("apt-cache", "search", "--names-only", `^php[0-9]+\.[0-9]+-fpm$`), sys.Result{Stdout: "php8.4-fpm - x\nphp8.6-fpm - x\n"})
 	ctx := context.Background()
-	if _, err := InstallPHP(ctx, e, "7.0"); err == nil || !strings.Contains(err.Error(), "no php7.0-fpm") {
+	if _, err := InstallPHP(ctx, e, "8.5"); err == nil || !strings.Contains(err.Error(), "no php8.5-fpm") {
 		t.Fatalf("missing version: %v", err)
 	}
 	v, err := InstallPHP(ctx, e, "")
@@ -108,5 +146,29 @@ func TestInstallAndRemovePHP(t *testing.T) {
 	}
 	if err := RemovePHP(ctx, e, "../x", nil); err == nil {
 		t.Fatal("accepted a bad version")
+	}
+}
+
+func TestPHPRepoUbuntu(t *testing.T) {
+	e, r, root := settingsTestEnv(t)
+	e.OS = sys.OSRelease{ID: "ubuntu", VersionID: "24.04", VersionCodename: "noble"}
+	ctx := context.Background()
+	if ch, err := stepPHPRepo(ctx, e, Options{}); err != nil || !ch {
+		t.Fatalf("%v %v", ch, err)
+	}
+	list, _ := os.ReadFile(filepath.Join(root, ondrejList))
+	if !strings.Contains(string(list), "[signed-by=/etc/apt/keyrings/ondrej-php.asc] https://ppa.launchpadcontent.net/ondrej/php/ubuntu noble main") {
+		t.Fatalf("list:\n%s", list)
+	}
+	if key, _ := os.ReadFile(filepath.Join(root, ondrejKeyring)); !strings.HasPrefix(string(key), "-----BEGIN PGP PUBLIC KEY BLOCK-----") {
+		t.Fatal("key missing")
+	}
+	calls := strings.Join(r.Calls(), "\n")
+	if strings.Contains(calls, "sury") || !strings.Contains(calls, "apt-get update") {
+		t.Fatalf("calls:\n%s", calls)
+	}
+	n := len(r.Calls())
+	if ch, err := stepPHPRepo(ctx, e, Options{}); err != nil || ch || len(r.Calls()) != n {
+		t.Fatalf("second run: %v %v %v", ch, err, r.Calls()[n:])
 	}
 }

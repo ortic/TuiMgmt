@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"tuimgmt/internal/bootstrap"
@@ -16,7 +17,8 @@ import (
 func runSetup(args []string) error {
 	fs := flag.NewFlagSet("setup", flag.ExitOnError)
 	var (
-		php       = fs.Bool("php", false, "install the latest PHP from packages.sury.org")
+		php       = fs.Bool("php", false, "install the latest PHP (packages.sury.org on Debian, the ondrej/php PPA on Ubuntu)")
+		phpVers   = fs.String("php-versions", "", "with --php: the versions to install, e.g. 8.3,8.5, or \"all\" (every one from "+bootstrap.MinPHP+" on); default: the latest")
 		pg        = fs.Bool("postgres", false, "install PostgreSQL")
 		rds       = fs.Bool("redis", false, "install Redis (ACL users per site)")
 		noFW      = fs.Bool("no-firewall", false, "don't enable ufw")
@@ -24,7 +26,7 @@ func runSetup(args []string) error {
 		email     = fs.String("email", "", "email address for Let's Encrypt")
 		yes       = fs.Bool("yes", false, "really change the server (required unless --dry-run)")
 		dryRun    = fs.Bool("dry-run", false, "show what would change, change nothing")
-		force     = fs.Bool("force", false, "run on an OS that isn't Debian 12 or 13")
+		force     = fs.Bool("force", false, "run on an OS that isn't "+sys.SupportedNames)
 	)
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: tuimgmt setup [flags]\n\nInstalls and configures nginx, Supervisor, MariaDB, certbot, ufw, fail2ban (and PHP).\nIt can run again; what is already set up stays as it is.")
@@ -33,6 +35,25 @@ func runSetup(args []string) error {
 	_ = fs.Parse(args)
 	if !*yes && !*dryRun {
 		return fmt.Errorf("this changes the server; run again with --yes (or --dry-run)")
+	}
+	o := bootstrap.Options{PHP: *php, Postgres: *pg, Redis: *rds, Firewall: !*noFW, AutoUpdates: !*noUpdates, Email: *email}
+	switch v := strings.TrimSpace(*phpVers); {
+	case v == "":
+	case !*php:
+		return fmt.Errorf("--php-versions needs --php")
+	case v == "all":
+		o.PHPAll = true
+	default:
+		for p := range strings.SplitSeq(v, ",") {
+			p = strings.TrimSpace(p)
+			if err := bootstrap.ValidPHPVersion(p); err != nil {
+				return err
+			}
+			if bootstrap.ComparePHP(p, bootstrap.MinPHP) < 0 {
+				return fmt.Errorf("PHP %s is too old: %s or newer", p, bootstrap.MinPHP)
+			}
+			o.PHPVersions = append(o.PHPVersions, p)
+		}
 	}
 
 	osr, err := sys.ReadOSRelease()
@@ -60,7 +81,6 @@ func runSetup(args []string) error {
 		return fmt.Errorf("pre-checks failed")
 	}
 
-	o := bootstrap.Options{PHP: *php, Postgres: *pg, Redis: *rds, Firewall: !*noFW, AutoUpdates: !*noUpdates, Email: *email}
 	steps := bootstrap.Steps(o)
 	events := make(chan bootstrap.Event, 64)
 	go func() { _ = bootstrap.Run(ctx, e, o, events) }()

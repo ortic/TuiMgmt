@@ -113,6 +113,10 @@ func Render(c Config) []byte {
 				ps = []string{"22"}
 			}
 			fmt.Fprintf(&b, "backend = systemd\nport    = %s\n", strings.Join(ps, ","))
+		case "nginx-http-auth", "nginx-botsearch", "nginx-limit-req":
+			// They read the log files; Ubuntu 24.04 sets backend = systemd in
+			// [DEFAULT] (jail.d/defaults-debian.conf), which would ignore them.
+			b.WriteString("backend = auto\n")
 		case "recidive":
 			b.WriteString("backend  = auto\nlogpath  = /var/log/fail2ban.log\nbantime  = 1w\nfindtime = 1d\n")
 		}

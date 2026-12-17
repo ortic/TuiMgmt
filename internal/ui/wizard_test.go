@@ -80,6 +80,13 @@ func TestWizardFlow(t *testing.T) {
 		t.Fatal("space should turn PHP on")
 	}
 	m, _ = m.Update(press(" "))
+	if v := view(); !strings.Contains(v, "[x] PHP") || !strings.Contains(v, "every version from 8.3") {
+		t.Fatalf("second space should choose all versions:\n%s", v)
+	}
+	m, _ = m.Update(press(" "))
+	if !strings.Contains(view(), "[ ] PHP") {
+		t.Fatal("third space should turn PHP off")
+	}
 	for range 3 {
 		m, _ = m.Update(press("down"))
 	}
