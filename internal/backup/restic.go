@@ -1,8 +1,10 @@
 package backup
 
-// restic as a second target: the backups in Root go into a restic
-// repository (encrypted, deduplicated) in a local folder, over SFTP, in S3
-// or on a REST server. The repository, its password file and S3 keys live
+// restic as a second target: each site (folder and database, see
+// resticStreamScript) goes into a restic repository (encrypted,
+// deduplicated, incremental) in a local folder, over SFTP, in S3 or on a
+// REST server. Versions before 2026-12-17 snapshotted the tar.gz files of
+// Root instead (tag resticTag); ResticFiles and ResticFetch still read those. The repository, its password file and S3 keys live
 // in ResticEnv (root only), so no secret is ever on a command line; restic
 // runs through sh, which loads that file. Without the password nothing can
 // be restored: ResticPassword shows it so it can be kept somewhere else.
@@ -21,6 +23,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"tuimgmt/internal/sites"
 )
 
 const (
@@ -186,31 +190,239 @@ func (m *Manager) ResticPassword() (string, error) {
 	return strings.TrimSpace(string(b)), err
 }
 
-// ResticSync puts Root into the repository as a new snapshot and forgets
-// old snapshots: one per day for keep days (at least 7), one per week for
-// 8 weeks, one per month for 12 months.
-func (m *Manager) ResticSync(ctx context.Context, keep int) error {
-	if !m.F.Exists(m.Root) {
-		m.log("no backups yet")
-		return nil
+// Sites are snapshotted one stream at a time (restic backup --stdin): the
+// folder as an uncompressed tar made by the site user (as for the local
+// backups, so root never reads through a symlink the user planted) and the
+// database dumps as plain SQL. Uncompressed, restic's content-defined chunks
+// stay the same from day to day, so a snapshot only stores what changed.
+// The streams of one site in one run share their time; the name a stream is
+// stored under is <domain><suffix>.
+const resticSiteTag = "tuimgmt-site"
+
+var resticParts = []struct{ kind, suffix, local string }{
+	{"files", ".files.tar", FilesName},
+	{"mariadb", ".mariadb.sql", DBName},
+	{"pg", ".pg.sql", PGName},
+}
+
+// resticBash is resticScript's start for bash scripts: restic's options are
+// in "${o[@]}".
+const resticBash = `set -a; . ` + ResticEnv + `; set +a; o=(); if [ -n "$TUIMGMT_SFTP" ]; then o=(-o sftp.command="$TUIMGMT_SFTP"); fi
+`
+
+// resticStreamScript: $1 kind, $2..$4 its arguments, $5 the name in the
+// snapshot, $6 its time. A snapshot whose source failed (restic before 0.17
+// can't tell) is forgotten again, so a cut-off stream never looks good.
+const resticStreamScript = resticBash + `src() {
+  case "$1" in
+  files) runuser -u "$2" -- sh -c 'rc=0; tar -C "$1" -cf - --one-file-system -- "$2" || rc=$?; [ "$rc" -le 1 ]' sh "$3" "$4" ;;
+  mariadb) mariadb-dump --single-transaction --routines --triggers --events -- "$2" ;;
+  pg) runuser -u postgres -- env -C / pg_dump --no-owner --no-privileges --clean --if-exists -- "$2" ;;
+  *) return 2 ;;
+  esac
+}
+out=$(src "$1" "$2" "$3" "$4" | restic "${o[@]}" backup --stdin --stdin-filename "$5" --time "$6" --tag ` + resticSiteTag + ` --host tuimgmt --json --quiet; echo "tuimgmt-rc ${PIPESTATUS[0]} ${PIPESTATUS[1]}")
+name=$5
+id=$(printf '%s\n' "$out" | sed -n 's/.*"snapshot_id":"\([0-9a-f]*\)".*/\1/p' | tail -n 1)
+set -- $(printf '%s\n' "$out" | sed -n 's/^tuimgmt-rc //p')
+if [ "$1" != 0 ]; then
+  if [ -n "$id" ]; then restic "${o[@]}" forget --quiet "$id" >&2; fi
+  echo "$name: the source failed (exit $1), no snapshot kept" >&2
+  exit 1
+fi
+[ "$2" = 0 ]
+`
+
+// resticDumpScript writes stream $2 of snapshot $1 gzipped to $3.
+const resticDumpScript = resticBash + `set -o pipefail; umask 077; restic "${o[@]}" dump "$1" "$2" | gzip > "$3" && [ -s "$3" ]`
+
+// SiteTargets are the sites that can be backed up.
+func SiteTargets(ss []sites.Site) []sites.Site {
+	var out []sites.Site
+	for _, s := range ss {
+		if s.Managed && s.HasFiles() {
+			out = append(out, s)
+		}
 	}
-	if _, err := m.restic(ctx, false, "backup", "--tag", resticTag, "--host", "tuimgmt", "--quiet", m.Root); err != nil {
-		return err
+	return out
+}
+
+// ResticSync snapshots each site (its folder and database, see
+// resticStreamScript) and forgets old snapshots: it keeps the last 3 (a run
+// by hand doesn't push out the night's), one per day for keep days (at
+// least 7), one per week for 8 weeks, one per month for 12 months. A site
+// that fails doesn't stop the others.
+func (m *Manager) ResticSync(ctx context.Context, ss []sites.Site, keep int) error {
+	var errs []error
+	for _, s := range ss {
+		if err := m.resticSite(ctx, s); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", s.Domain, err))
+		}
 	}
-	_, err := m.restic(ctx, false, "forget", "--tag", resticTag, "--host", "tuimgmt", "--prune", "--quiet",
+	// also the snapshots of Root older versions made, so they age out
+	_, err := m.restic(ctx, false, "forget", "--tag", resticSiteTag, "--tag", resticTag, "--host", "tuimgmt",
+		"--group-by", "host,paths", "--prune", "--quiet", "--keep-last", "3",
 		"--keep-daily", strconv.Itoa(max(keep, 7)), "--keep-weekly", "8", "--keep-monthly", "12")
-	return err
+	return errors.Join(append(errs, err)...)
+}
+
+func (m *Manager) resticSite(ctx context.Context, s sites.Site) error {
+	if !s.Managed || !s.HasFiles() {
+		return errors.New("nothing to back up")
+	}
+	at := m.Now().Format("2006-01-02 15:04:05")
+	streams := [][]string{{"files", s.User, path.Dir(s.Dir()), s.Domain}}
+	if s.DB != "" {
+		streams = append(streams, []string{"mariadb", s.DB, "", ""})
+	}
+	if s.PG != "" {
+		streams = append(streams, []string{"pg", s.PG, "", ""})
+	}
+	for _, st := range streams {
+		name := ""
+		for _, p := range resticParts {
+			if p.kind == st[0] {
+				name = s.Domain + p.suffix
+			}
+		}
+		m.log("$ %s %s | restic backup --stdin --stdin-filename %s", st[0], st[1], name)
+		if _, err := m.R.Exec(ctx, "bash", append(append([]string{"-c", resticStreamScript, "restic"}, st...), name, at)...); err != nil {
+			return fmt.Errorf("%s: %w", st[0], err)
+		}
+	}
+	return nil
 }
 
 // Snapshot is a restic snapshot.
 type Snapshot struct {
-	ID   string    `json:"short_id"`
-	Time time.Time `json:"time"`
+	ID    string    `json:"short_id"`
+	Time  time.Time `json:"time"`
+	Paths []string  `json:"paths"`
+	Tags  []string  `json:"tags"`
+}
+
+// Site tells which site and part a snapshot of resticSync holds.
+func (s Snapshot) Site() (domain, local string, ok bool) {
+	if !slices.Contains(s.Tags, resticSiteTag) || len(s.Paths) != 1 {
+		return "", "", false
+	}
+	name := strings.TrimPrefix(s.Paths[0], "/")
+	for _, p := range resticParts {
+		if d, ok := strings.CutSuffix(name, p.suffix); ok && d != "" && !strings.ContainsAny(d, "/ ") && d[0] != '.' {
+			return d, p.local, true
+		}
+	}
+	return "", "", false
+}
+
+// ResticBackup is one run of a site in the repository.
+type ResticBackup struct {
+	Site  string
+	Stamp string
+	Time  time.Time
+	Parts map[string]string // FilesName, DBName or PGName → snapshot ID
+}
+
+// ResticBackups lists the site snapshots (of one site, or all with ""),
+// newest first.
+func (m *Manager) ResticBackups(ctx context.Context, domain string) ([]ResticBackup, error) {
+	out, err := m.restic(ctx, true, "snapshots", "--json", "--tag", resticSiteTag)
+	if err != nil {
+		return nil, err
+	}
+	var ss []Snapshot
+	if err := json.Unmarshal([]byte(out), &ss); err != nil {
+		return nil, fmt.Errorf("restic snapshots: %w", err)
+	}
+	slices.SortFunc(ss, func(a, b Snapshot) int { return a.Time.Compare(b.Time) })
+	idx := map[[2]string]int{}
+	var list []ResticBackup
+	for _, s := range ss {
+		d, local, ok := s.Site()
+		if !ok || (domain != "" && d != domain) {
+			continue
+		}
+		t := s.Time.Local()
+		k := [2]string{d, t.Format(stampFormat)}
+		i, seen := idx[k]
+		if !seen {
+			i = len(list)
+			idx[k] = i
+			list = append(list, ResticBackup{Site: d, Stamp: k[1], Time: t, Parts: map[string]string{}})
+		}
+		list[i].Parts[local] = s.ID // the later one of a second wins
+	}
+	slices.SortStableFunc(list, func(a, b ResticBackup) int {
+		if c := b.Time.Compare(a.Time); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Site, b.Site)
+	})
+	return list, nil
+}
+
+// ResticFetchSite brings a site's snapshots of one run back into Root as a
+// usual backup (files.tar.gz, db.sql.gz / pg.sql.gz), to be restored like
+// any other. An existing backup of that time is left alone.
+func (m *Manager) ResticFetchSite(ctx context.Context, domain, stamp string) (Backup, error) {
+	if !reStamp.MatchString(stamp) || domain == "" || strings.ContainsAny(domain, "/ ") || strings.HasPrefix(domain, ".") {
+		return Backup{}, errors.New("backup: <domain> <time> as restic list shows them")
+	}
+	if b, err := m.Get(domain, stamp); err == nil {
+		m.log("%s is here already", b.Dir)
+		return b, nil
+	}
+	list, err := m.ResticBackups(ctx, domain)
+	if err != nil {
+		return Backup{}, err
+	}
+	var rb *ResticBackup
+	for i := range list {
+		if list[i].Stamp == stamp {
+			rb = &list[i]
+		}
+	}
+	if rb == nil || rb.Parts[FilesName] == "" {
+		return Backup{}, fmt.Errorf("the repository has no backup %s of %s", stamp, domain)
+	}
+	dir := path.Join(m.Root, domain, stamp)
+	tmp := dir + partial
+	for _, d := range []string{path.Dir(m.Root), m.Root, path.Dir(dir)} {
+		if err := m.exec(ctx, "install", "-d", "-m", "700", "-o", "root", "-g", "root", d); err != nil {
+			return Backup{}, err
+		}
+	}
+	if err := m.exec(ctx, "rm", "-rf", "--", tmp); err != nil {
+		return Backup{}, err
+	}
+	if err := m.exec(ctx, "install", "-d", "-m", "700", "-o", "root", "-g", "root", tmp); err != nil {
+		return Backup{}, err
+	}
+	fail := func(err error) (Backup, error) {
+		return Backup{}, errors.Join(err, m.exec(context.WithoutCancel(ctx), "rm", "-rf", "--", tmp))
+	}
+	for _, p := range resticParts {
+		id := rb.Parts[p.local]
+		if id == "" {
+			continue
+		}
+		if !reSnap.MatchString(id) {
+			return fail(fmt.Errorf("odd snapshot ID %q", id))
+		}
+		m.log("$ restic dump %s /%s%s | gzip > %s", id, domain, p.suffix, path.Join(dir, p.local))
+		if _, err := m.R.Exec(ctx, "bash", "-c", resticDumpScript, "restic", id, "/"+domain+p.suffix, path.Join(tmp, p.local)); err != nil {
+			return fail(fmt.Errorf("%s: %w", p.kind, err))
+		}
+	}
+	if err := m.exec(ctx, "mv", "-T", "--", tmp, dir); err != nil {
+		return fail(err)
+	}
+	return m.Get(domain, stamp)
 }
 
 // ResticSnapshots lists the snapshots, newest first.
 func (m *Manager) ResticSnapshots(ctx context.Context) ([]Snapshot, error) {
-	out, err := m.restic(ctx, true, "snapshots", "--json", "--tag", resticTag)
+	out, err := m.restic(ctx, true, "snapshots", "--json", "--tag", resticSiteTag, "--tag", resticTag)
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +434,8 @@ func (m *Manager) ResticSnapshots(ctx context.Context) ([]Snapshot, error) {
 	return ss, nil
 }
 
-// ResticFiles lists the backups (<domain>/<time>) a snapshot holds.
+// ResticFiles lists the backups (<domain>/<time>) a snapshot of Root (made
+// by versions before 2026-12-17) holds.
 func (m *Manager) ResticFiles(ctx context.Context, snap string) ([]string, error) {
 	if !reSnap.MatchString(snap) && snap != "latest" {
 		return nil, errors.New("snapshot: its ID (restic snapshots) or latest")

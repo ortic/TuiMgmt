@@ -2,11 +2,16 @@ package backup
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"tuimgmt/internal/sites"
 	"tuimgmt/internal/sys"
 )
 
@@ -102,16 +107,95 @@ func TestResticSetFailKeepsOld(t *testing.T) {
 	}
 }
 
-func TestResticSyncFilesFetch(t *testing.T) {
+func streamLine(args ...string) string {
+	return sys.CommandLine("bash", append([]string{"-c", resticStreamScript, "restic"}, args...)...)
+}
+
+func TestResticSync(t *testing.T) {
+	m, r, _ := fixture(t)
+	m.Now = func() time.Time { return time.Date(2026, 12, 17, 3, 30, 5, 0, time.Local) }
+	shop := sites.Site{Domain: "shop.ch", User: "shop", Type: sites.Proxy, DB: "shop_ch", Managed: true}
+	blog := sites.Site{Domain: "blog.ch", User: "blog", Type: sites.Static, PG: "blog_ch", Managed: true}
+	r.On(streamLine("files", "blog", "/home/blog/htdocs", "blog.ch", "blog.ch.files.tar", "2026-12-17 03:30:05"), sys.Result{ExitCode: 1, Stderr: "tar failed"})
+	err := m.ResticSync(context.Background(), []sites.Site{shop, blog}, 3)
+	if err == nil || !strings.Contains(err.Error(), "blog.ch: files") {
+		t.Fatalf("error: %v", err)
+	}
+	calls := r.Calls()
+	for _, want := range []string{
+		streamLine("files", "shop", "/home/shop/htdocs", "shop.ch", "shop.ch.files.tar", "2026-12-17 03:30:05"),
+		streamLine("mariadb", "shop_ch", "", "", "shop.ch.mariadb.sql", "2026-12-17 03:30:05"),
+		resticLine("forget", "--tag", "tuimgmt-site", "--tag", "tuimgmt", "--host", "tuimgmt", "--group-by", "host,paths", "--prune", "--quiet", "--keep-last", "3", "--keep-daily", "7", "--keep-weekly", "8", "--keep-monthly", "12"),
+	} {
+		if !slices.Contains(calls, want) {
+			t.Errorf("missing %s in\n%s", want, strings.Join(calls, "\n"))
+		}
+	}
+	// a failed site stops its own streams, not the others' nor the forget
+	if slices.Contains(calls, streamLine("pg", "blog_ch", "", "", "blog.ch.pg.sql", "2026-12-17 03:30:05")) {
+		t.Error("dumped the database of a site whose files failed")
+	}
+}
+
+func TestResticBackupsFetchSite(t *testing.T) {
+	m, r, root := fixture(t)
+	t1 := time.Date(2026, 12, 16, 3, 30, 0, 0, time.Local)
+	t2 := time.Date(2026, 12, 17, 3, 30, 0, 0, time.Local)
+	snaps := []Snapshot{
+		{ID: "aaaa0001", Time: t1, Paths: []string{"/shop.ch.files.tar"}, Tags: []string{"tuimgmt-site"}},
+		{ID: "aaaa0002", Time: t1, Paths: []string{"/shop.ch.mariadb.sql"}, Tags: []string{"tuimgmt-site"}},
+		{ID: "aaaa0003", Time: t2, Paths: []string{"/shop.ch.files.tar"}, Tags: []string{"tuimgmt-site"}},
+		{ID: "aaaa0004", Time: t2, Paths: []string{"/blog.ch.files.tar"}, Tags: []string{"tuimgmt-site"}},
+		{ID: "aaaa0005", Time: t2, Paths: []string{"/../x.files.tar"}, Tags: []string{"tuimgmt-site"}},
+		{ID: "aaaa0006", Time: t2, Paths: []string{"/var/backups/tuimgmt/sites"}, Tags: []string{"tuimgmt"}},
+	}
+	js, _ := json.Marshal(snaps)
+	r.On(resticLine("snapshots", "--json", "--tag", "tuimgmt-site"), sys.Result{Stdout: string(js)})
+	list, err := m.ResticBackups(context.Background(), "")
+	if err != nil || len(list) != 3 {
+		t.Fatalf("%+v %v", list, err)
+	}
+	if list[0].Site != "blog.ch" || list[1].Stamp != "20261217-033000" || list[2].Parts[DBName] != "aaaa0002" || list[2].Parts[FilesName] != "aaaa0001" {
+		t.Errorf("%+v", list)
+	}
+	for _, bad := range [][2]string{{"../etc", "20261216-033000"}, {"shop.ch", "x"}, {"shop.ch", "20261215-033000"}} {
+		if _, err := m.ResticFetchSite(context.Background(), bad[0], bad[1]); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+	// the fake dump writes nothing: make the files the real one would
+	tmp := filepath.Join(root, Root, "shop.ch", "20261216-033000"+partial)
+	r.On(sys.CommandLine("mv", "-T", "--", path.Join(Root, "shop.ch", "20261216-033000.partial"), path.Join(Root, "shop.ch", "20261216-033000")), sys.Result{})
+	os.MkdirAll(tmp, 0o700)
+	mkBackup(root, "shop.ch", "20261216-033000", true) // what mv would leave
+	b, err := m.ResticFetchSite(context.Background(), "shop.ch", "20261216-033000")
+	if err != nil || b.Files == "" || b.DB == "" {
+		t.Fatalf("%+v %v", b, err)
+	}
+	// it was there already, so nothing was dumped; take it away and fetch
+	os.RemoveAll(filepath.Join(root, Root, "shop.ch", "20261216-033000"))
+	r2 := &sys.FakeRunner{}
+	r2.Default(sys.Result{})
+	r2.On(resticLine("snapshots", "--json", "--tag", "tuimgmt-site"), sys.Result{Stdout: string(js)})
+	m.R = r2
+	_, err = m.ResticFetchSite(context.Background(), "shop.ch", "20261216-033000")
+	calls := r2.Calls()
+	dump := func(id, name, file string) string {
+		return sys.CommandLine("bash", "-c", resticDumpScript, "restic", id, name, path.Join(tmp[len(root):], file))
+	}
+	for _, want := range []string{dump("aaaa0001", "/shop.ch.files.tar", FilesName), dump("aaaa0002", "/shop.ch.mariadb.sql", DBName)} {
+		if !slices.Contains(calls, want) {
+			t.Errorf("missing %s in\n%s", want, strings.Join(calls, "\n"))
+		}
+	}
+	if err == nil { // the fake mv moved nothing, so Get can't find it
+		t.Error("no error although the backup isn't there")
+	}
+}
+
+func TestResticFetchOld(t *testing.T) {
 	m, r, root := fixture(t)
 	mkBackup(root, "shop.ch", "20261216-033000", false)
-	if err := m.ResticSync(context.Background(), 3); err != nil {
-		t.Fatal(err)
-	}
-	calls := strings.Join(r.Calls(), "\n")
-	if !strings.Contains(calls, "backup --tag tuimgmt --host tuimgmt --quiet /var/backups/tuimgmt/sites") || !strings.Contains(calls, "--keep-daily 7 --keep-weekly 8") {
-		t.Errorf("calls:\n%s", calls)
-	}
 	r.On(resticLine("ls", "--json", "abcd1234"), sys.Result{Stdout: `{"struct_type":"snapshot"}
 {"path":"/var/backups/tuimgmt/sites/shop.ch","type":"dir"}
 {"path":"/var/backups/tuimgmt/sites/shop.ch/20261215-033000","type":"dir"}
