@@ -91,7 +91,7 @@ func (l *Logs) Discover(auditLog string) []Source {
 	file("Services", "Supervisor", "/var/log/supervisor/supervisord.log", false)
 	if l.exists("/var/log/mysql/error.log") {
 		file("Services", "MariaDB", "/var/log/mysql/error.log", false)
-	} else {
+	} else if l.exists("/usr/sbin/mariadbd") {
 		out = append(out, Source{Group: "Services", Name: "MariaDB", Journal: []string{"-u", "mariadb"}})
 	}
 	for _, p := range l.glob("/var/log/php*-fpm*.log") {

@@ -291,7 +291,9 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 		}
 		var opts []string
 		if site.DB == "" && site.PG == "" {
-			opts = append(opts, "MariaDB")
+			if s.deps.Files.Exists(mariadb.Binary) {
+				opts = append(opts, "MariaDB")
+			}
 			if s.deps.Files.Exists(postgres.Marker) {
 				opts = append(opts, "PostgreSQL")
 			}
@@ -447,11 +449,16 @@ func (s *sitesScreen) openNew() {
 	f.text("binary", "File name", "", "in app/; empty: the user name (Rust) or server.js (Node)").show = withApp
 	f.text("health", "Health check", "/", "path that must answer below 500 after a deploy").show = withApp
 	notStatic := func() bool { return typ.options[typ.sel] != string(sites.Static) && !isRedirect() }
-	dbs := []string{"none", "MariaDB"}
+	dbs := []string{"none"}
+	if s.deps.Files.Exists(mariadb.Binary) {
+		dbs = append(dbs, "MariaDB")
+	}
 	if s.deps.Files.Exists(postgres.Marker) {
 		dbs = append(dbs, "PostgreSQL")
 	}
-	f.choice("db", "Database", dbs, 0, "a database + user named after the domain; DATABASE_URL goes into .env").show = notStatic
+	if len(dbs) > 1 {
+		f.choice("db", "Database", dbs, 0, "a database + user named after the domain; DATABASE_URL goes into .env").show = notStatic
+	}
 	if s.deps.Files.Exists(redis.Binary) {
 		f.check("redis", "Redis", false, "a Redis user for keys <name>:*; REDIS_URL and REDIS_PREFIX go into .env").show = notStatic
 	}
@@ -487,7 +494,11 @@ func (s *sitesScreen) submitNew() tea.Cmd {
 		site.User = validate.UserFromDomain(site.Domain)
 	}
 	dyn := site.Type != sites.Static && site.Type != sites.Redirect
-	opts := sites.CreateOptions{DB: dyn && f.val("db") == "MariaDB", PG: dyn && f.val("db") == "PostgreSQL",
+	db := ""
+	if f.has("db") {
+		db = f.val("db")
+	}
+	opts := sites.CreateOptions{DB: dyn && db == "MariaDB", PG: dyn && db == "PostgreSQL",
 		Redis: dyn && f.has("redis") && f.on("redis"), HTTPS: f.on("https"), TLS: sites.HTTPSOptions{SkipDNS: f.on("skipdns")}}
 	switch site.Type {
 	case sites.Proxy:

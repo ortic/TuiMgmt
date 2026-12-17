@@ -46,8 +46,9 @@ func (d Deps) managers(log func(string)) (*sites.Manager, *supervisor.Manager) {
 	}
 	sm.Certs = certs.NewManager(d.Runner, d.Files, email)
 	sm.Certs.Log = log
-	sm.DB = mariadb.NewManager(d.Runner, d.Files)
-	sm.DB.Log = log
+	if sm.DB = mariadb.NewIfInstalled(d.Runner, d.Files); sm.DB != nil {
+		sm.DB.Log = log
+	}
 	sm.PG = postgres.NewManager(d.Runner, d.Files)
 	sm.PG.Log = log
 	sm.Redis = redis.NewManager(d.Runner, d.Files)

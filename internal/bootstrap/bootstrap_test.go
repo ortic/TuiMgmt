@@ -109,7 +109,7 @@ func changedSteps(evs []Event, o Options) []string {
 
 func TestRunIsIdempotent(t *testing.T) {
 	root := t.TempDir()
-	o := Options{Firewall: true, AutoUpdates: true, Email: "a@b.c"}
+	o := Options{MariaDB: true, Firewall: true, AutoUpdates: true, Email: "a@b.c"}
 
 	f := &sys.FakeRunner{}
 	// dpkg says nothing is installed.
@@ -202,5 +202,45 @@ func TestAptUpdateReinstallsCutOffPackages(t *testing.T) {
 		if !strings.Contains(calls, "--reinstall") || !strings.Contains(calls, " galera-4") {
 			t.Errorf("dpkg exit %d: not installed again:\n%s", code, calls)
 		}
+	}
+}
+
+func TestRunWithoutMariaDB(t *testing.T) {
+	root := t.TempDir()
+	o := Options{Firewall: true}
+	f := &sys.FakeRunner{}
+	e := testEnv(t, root, f)
+	f.On("systemctl is-active nginx supervisor fail2ban", sys.Result{Stdout: "active\nactive\nactive\n"})
+	runAll(t, e, o)
+	calls := strings.Join(f.Calls(), "\n")
+	if strings.Contains(calls, "mariadb") {
+		t.Errorf("MariaDB touched without MariaDB:\n%s", calls)
+	}
+	if _, err := os.Stat(filepath.Join(root, mariadbConfPath)); err == nil {
+		t.Error("MariaDB config written")
+	}
+	st, err := LoadState(e.Files, e.Paths.StateFile)
+	if err != nil || !st.NoMariaDB {
+		t.Fatalf("state should say no MariaDB: %+v %v", st, err)
+	}
+	// A later setup keeps it out, unless MariaDB is there.
+	if Detected(f, e.Files, e.Paths.StateFile).MariaDB {
+		t.Error("Detected: MariaDB on")
+	}
+	os.MkdirAll(filepath.Join(root, "usr/sbin"), 0o755)
+	os.WriteFile(filepath.Join(root, "usr/sbin/mariadbd"), nil, 0o755)
+	if !Detected(f, e.Files, e.Paths.StateFile).MariaDB {
+		t.Error("Detected: installed MariaDB off")
+	}
+	// Installing it later (Settings) clears the flag.
+	e.Log = nil // Run's channel is closed
+	if err := InstallMariaDB(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := LoadState(e.Files, e.Paths.StateFile); st.NoMariaDB {
+		t.Error("no_mariadb still set after InstallMariaDB")
+	}
+	if !strings.Contains(strings.Join(f.Calls(), "\n"), "DROP DATABASE IF EXISTS test") {
+		t.Error("InstallMariaDB didn't secure MariaDB")
 	}
 }

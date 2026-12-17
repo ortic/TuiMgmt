@@ -306,6 +306,8 @@ func TestSiteBackupsView(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(root, "var/backups/tuimgmt/sites/shop.ch/20261215-033000/files.tar.gz"), []byte("x"), 0o600)
 	os.WriteFile(filepath.Join(root, "var/backups/tuimgmt/sites/shop.ch/20261215-033000/db.sql.gz"), []byte("y"), 0o600)
+	os.MkdirAll(filepath.Join(root, "usr/sbin"), 0o755)
+	os.WriteFile(filepath.Join(root, "usr/sbin/mariadbd"), nil, 0o755) // MariaDB is installed
 	st := sites.Site{Domain: "shop.ch", User: "shop", Type: sites.Static, DB: "shop_ch"}
 	conf, _ := sites.RenderVhost(st, sites.VhostEnv{})
 	os.WriteFile(filepath.Join(root, "etc/nginx/sites-available/shop.ch.conf"), conf, 0o644)

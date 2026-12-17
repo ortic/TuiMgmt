@@ -1028,7 +1028,7 @@ func (m *Manager) makeService(ctx context.Context, s *Site, kind string) (string
 	switch kind {
 	case "mariadb":
 		if m.DB == nil {
-			return "", errors.New("MariaDB isn't available")
+			return "", errors.New("no MariaDB here: install it in Settings (M) or with tuimgmt settings mariadb on")
 		}
 		pw, err := m.DB.SetupForSite(ctx, name)
 		if err != nil {
@@ -1070,7 +1070,7 @@ func (m *Manager) makeService(ctx context.Context, s *Site, kind string) (string
 // step failed: it's empty, and nobody has its password.
 func (m *Manager) dropServices(ctx context.Context, old, s Site) error {
 	var errs []error
-	if s.DB != old.DB {
+	if s.DB != old.DB && m.DB != nil {
 		errs = append(errs, m.DB.DropDB(ctx, s.DB), m.DB.DropUser(ctx, mariadb.User{Name: s.DB, Host: "localhost"}))
 	}
 	if s.PG != old.PG {

@@ -276,6 +276,8 @@ func (m *Manager) RestoreDB(ctx context.Context, s sites.Site, b Backup) error {
 		return pg.Restore(ctx, s.PG, b.DB)
 	case s.DB == "":
 		return errors.New("the backup has a MariaDB database, the site has none")
+	case m.DB == nil:
+		return errors.New("MariaDB isn't installed (Settings M, tuimgmt settings mariadb on)")
 	}
 	return m.DB.Import(ctx, s.DB, b.DB)
 }

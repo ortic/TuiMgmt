@@ -32,6 +32,7 @@ type Options struct {
 	PHP         bool
 	PHPVersions []string // with PHP: these versions; empty: the latest
 	PHPAll      bool     // with PHP: every version from MinPHP on
+	MariaDB     bool     // install MariaDB (Debian's); off: a server without it (it is never removed)
 	Postgres    bool     // install PostgreSQL (Debian's)
 	Redis       bool     // install Redis (Debian's), with ACL users per site
 	Firewall    bool
@@ -40,7 +41,25 @@ type Options struct {
 }
 
 // DefaultOptions are what the wizard starts with.
-func DefaultOptions() Options { return Options{Firewall: true, AutoUpdates: true} }
+func DefaultOptions() Options { return Options{MariaDB: true, Firewall: true, AutoUpdates: true} }
+
+// Detected are the options for a server that may be set up already: what
+// is installed (MariaDB unless an earlier setup left it out, PostgreSQL,
+// Redis, PHP) and the settings of state.json; a setup with them keeps the
+// server as it is.
+func Detected(r sys.Runner, f sys.Files, statePath string) Options {
+	o := DefaultOptions()
+	if st, err := LoadState(f, statePath); err == nil {
+		o.MariaDB = !st.NoMariaDB
+		o.Firewall, o.AutoUpdates, o.Email = st.Firewall, st.AutoUpdates, st.Email
+	}
+	if mariadb.NewManager(r, f).Installed() {
+		o.MariaDB = true
+	}
+	o.Postgres = postgres.NewManager(r, f).Installed()
+	o.Redis = redis.NewManager(r, f).Installed()
+	return o
+}
 
 // State is written to /etc/tuimgmt/state.json when the bootstrap completes.
 type State struct {
@@ -58,6 +77,7 @@ type State struct {
 	BackupRemote string    `json:"backup_remote,omitempty"` // user@host:/path the backups are copied to
 	BackupPort   int       `json:"backup_port,omitempty"`   // its SSH port; 0: 22
 	BackupRestic string    `json:"backup_restic,omitempty"` // restic repository (shown; the settings are in /etc/tuimgmt/restic.env)
+	NoMariaDB    bool      `json:"no_mariadb,omitempty"`    // set up without MariaDB: a setup run again leaves it out too
 }
 
 // LoadState reads state.json.
@@ -144,7 +164,11 @@ func Steps(o Options) []Step {
 	}
 	s = append(s,
 		Step{"Configure nginx", stepNginx},
-		Step{"Secure MariaDB", stepMariaDB},
+	)
+	if o.MariaDB {
+		s = append(s, Step{"Secure MariaDB", stepMariaDB})
+	}
+	s = append(s,
 		Step{"Configure Supervisor", stepSupervisor},
 		Step{"Configure fail2ban", stepFail2ban},
 	)
@@ -283,9 +307,12 @@ func reinstall(ctx context.Context, e *Env) []string {
 // BasePackages are installed on every server.
 func BasePackages(o Options) []string {
 	p := []string{
-		"nginx", "supervisor", "mariadb-server", "mariadb-client",
+		"nginx", "supervisor",
 		"certbot", "python3-certbot-nginx", "ufw", "fail2ban", "python3-systemd",
 		"curl", "ca-certificates", "rsync", "openssh-client", "nano", "logrotate", "sudo",
+	}
+	if o.MariaDB {
+		p = append(p, MariaDBPackages...)
 	}
 	if o.AutoUpdates {
 		p = append(p, "unattended-upgrades")
@@ -647,8 +674,9 @@ func stepCertbot(ctx context.Context, e *Env, _ Options) (bool, error) {
 	}
 	sm := sites.NewManager(e.Runner, e.Files, supervisor.NewManager(e.Runner, e.Files, e.DryRun))
 	sm.Log = e.Log
-	sm.DB = mariadb.NewManager(e.Runner, e.Files)
-	sm.DB.Log = e.Log
+	if sm.DB = mariadb.NewIfInstalled(e.Runner, e.Files); sm.DB != nil {
+		sm.DB.Log = e.Log
+	}
 	if n, err := sm.Repair(ctx); err != nil {
 		return changed, err
 	} else if n > 0 {
@@ -661,6 +689,30 @@ func stepCertbot(ctx context.Context, e *Env, _ Options) (bool, error) {
 	}
 	_, err = e.exec(ctx, "systemctl", "enable", "--now", "certbot.timer")
 	return changed, err
+}
+
+// MariaDBPackages are installed with MariaDB.
+var MariaDBPackages = []string{"mariadb-server", "mariadb-client"}
+
+// InstallMariaDB installs and secures MariaDB on a server set up without it
+// (Settings); run again, it puts tuimgmt's settings back.
+func InstallMariaDB(ctx context.Context, e *Env) error {
+	if _, err := installMissing(ctx, e, MariaDBPackages); err != nil {
+		return err
+	}
+	if _, err := stepMariaDB(ctx, e, Options{}); err != nil {
+		return err
+	}
+	if _, err := e.exec(ctx, "systemctl", "enable", "mariadb"); err != nil {
+		return err
+	}
+	if e.DryRun || !e.Files.Exists(e.Paths.StateFile) {
+		return nil
+	}
+	return UpdateState(e.Files, e.Paths.StateFile, func(s *State) error {
+		s.NoMariaDB = false
+		return nil
+	})
 }
 
 // InstallPostgres installs PostgreSQL (Settings).
@@ -700,16 +752,20 @@ func stepAutoUpdates(ctx context.Context, e *Env, _ Options) (bool, error) {
 }
 
 // Services are started and enabled at the end of the bootstrap.
-func Services(phpVersions ...string) []string {
-	s := []string{"nginx", "supervisor", "mariadb", "fail2ban"}
+func Services(o Options, phpVersions ...string) []string {
+	s := []string{"nginx", "supervisor"}
+	if o.MariaDB {
+		s = append(s, "mariadb")
+	}
+	s = append(s, "fail2ban")
 	for _, v := range phpVersions {
 		s = append(s, "php"+v+"-fpm")
 	}
 	return s
 }
 
-func stepServices(ctx context.Context, e *Env, _ Options) (bool, error) {
-	units := Services(e.PHPVersions...)
+func stepServices(ctx context.Context, e *Env, o Options) (bool, error) {
+	units := Services(o, e.PHPVersions...)
 	if _, err := e.exec(ctx, "systemctl", append([]string{"enable", "--now"}, units...)...); err != nil {
 		return false, err
 	}
@@ -740,6 +796,9 @@ func stepState(_ context.Context, e *Env, o Options) (bool, error) {
 		AutoUpdates: o.AutoUpdates,
 		Email:       o.Email,
 		SSHPorts:    slices.Clone(e.SSHPorts),
+		// A MariaDB that is there anyway (installed by hand, or by an
+		// earlier setup) counts as chosen.
+		NoMariaDB: !o.MariaDB && !mariadb.NewManager(e.Runner, e.Files).Installed(),
 	}
 	// Keep the date of the first setup.
 	if old, err := LoadState(e.Files, e.Paths.StateFile); err == nil {

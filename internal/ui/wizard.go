@@ -43,7 +43,10 @@ const (
 
 // Fields of the options page, in order.
 const (
-	fieldPHP = iota
+	fieldMariaDB = iota
+	fieldPostgres
+	fieldRedis
+	fieldPHP
 	fieldFirewall
 	fieldUpdates
 	fieldEmail
@@ -92,7 +95,13 @@ func newWizard(env *bootstrap.Env, lenient bool) *wizard {
 	ti.CharLimit = 254
 	ti.Width = 32
 	ti.Prompt = ""
-	return &wizard{env: env, lenient: lenient, dryRun: env.DryRun, opts: bootstrap.DefaultOptions(), email: ti}
+	opts := bootstrap.DefaultOptions()
+	if env.Runner != nil && env.Files != nil {
+		// Run again on a server that has things already: keep them as they are.
+		opts = bootstrap.Detected(env.Runner, env.Files, env.Paths.StateFile)
+		ti.SetValue(opts.Email)
+	}
+	return &wizard{env: env, lenient: lenient, dryRun: env.DryRun, opts: opts, email: ti}
 }
 
 func (w *wizard) Init() tea.Cmd { return w.runChecks() }
@@ -257,6 +266,12 @@ func (w *wizard) optionsKey(msg tea.KeyMsg) tea.Cmd {
 		move(1)
 	case " ", "enter", "x":
 		switch w.cursor {
+		case fieldMariaDB:
+			w.opts.MariaDB = !w.opts.MariaDB
+		case fieldPostgres:
+			w.opts.Postgres = !w.opts.Postgres
+		case fieldRedis:
+			w.opts.Redis = !w.opts.Redis
 		case fieldPHP:
 			// off → the latest → every version from MinPHP on → off
 			switch {
@@ -285,7 +300,7 @@ func (w *wizard) View(width, height int) string {
 	b.WriteString(styleSection.Render("Set up this server") + "\n\n")
 	switch w.page {
 	case pgChecks:
-		b.WriteString(wrap("tuimgmt hasn't set up this server yet. It will install and configure nginx, Supervisor, MariaDB, certbot, ufw and fail2ban, and PHP if you want it. First it checks the server:", width) + "\n\n")
+		b.WriteString(wrap("tuimgmt hasn't set up this server yet. It will install and configure nginx, Supervisor, certbot, ufw and fail2ban, and the databases and PHP you choose. First it checks the server:", width) + "\n\n")
 		b.WriteString(w.checksView())
 	case pgOptions:
 		b.WriteString(w.optionsView(width))
@@ -321,7 +336,7 @@ func (w *wizard) checksView() string {
 
 func (w *wizard) optionsView(width int) string {
 	var b strings.Builder
-	b.WriteString(wrap("Always installed: nginx, Supervisor, MariaDB, certbot, ufw, fail2ban.", width) + "\n\n")
+	b.WriteString(wrap("Always installed: nginx, Supervisor, certbot, ufw, fail2ban.", width) + "\n\n")
 	ports := make([]string, len(w.env.SSHPorts))
 	for i, p := range w.env.SSHPorts {
 		ports[i] = fmt.Sprint(p)
@@ -340,6 +355,9 @@ func (w *wizard) optionsView(width int) string {
 		}
 	}
 	rows := []struct{ label, hint string }{
+		{box(w.opts.MariaDB) + " MariaDB", "MySQL-compatible database, localhost only"},
+		{box(w.opts.Postgres) + " PostgreSQL", "database, localhost only"},
+		{box(w.opts.Redis) + " Redis", "cache, sessions, queues; a user per site"},
 		{box(w.opts.PHP) + " PHP", phpHint},
 		{box(w.opts.Firewall) + " Firewall", "allow SSH (" + strings.Join(ports, ", ") + "), HTTP, HTTPS; block the rest"},
 		{box(w.opts.AutoUpdates) + " Auto updates", "install security updates automatically"},
@@ -361,6 +379,9 @@ func (w *wizard) optionsView(width int) string {
 		default:
 			b.WriteString(marker + label + " " + styleDim.Render(r.hint) + "\n")
 		}
+	}
+	if !w.opts.MariaDB && !w.opts.Postgres {
+		b.WriteString("\n" + styleDim.Render(wrap("No database: sites get none. One can be installed later in Settings.", width)))
 	}
 	if !w.opts.Firewall {
 		b.WriteString("\n" + styleWarn.Render(wrap("Without the firewall every port that a program opens can be reached from the internet.", width)))
