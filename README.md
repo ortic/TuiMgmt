@@ -191,17 +191,19 @@ sudo tuimgmt backup remote sync                                 # copy now; off 
 
 Use a dedicated user on the target that owns only that folder. Restricting the key with rrsync is not supported, because the test login runs a short shell command there.
 
-**restic** (optional, alongside or instead of the copy): in Settings, `s` sets a restic repository. After each daily run the backups also go into it, encrypted and deduplicated. The repository keeps one snapshot per day (at least 7 days, or the backup count if that is higher), one per week for 8 weeks and one per month for 12 months. Repositories can be a local folder (e.g. a mounted disk), `sftp:user@host:/path` (logs in with the key above; the target needs only SFTP), `s3:https://host/bucket/prefix` (any S3 storage; the secret key is read from stdin) or `rest:https://host/path` (restic's REST server). restic is installed when needed. tuimgmt makes the repository password (`/etc/tuimgmt/restic.pass`); together with the S3 keys, it stays in root-only files and is never on a command line. **Keep a copy of the password elsewhere**: without it the snapshots can't be read.
+**restic** (optional, alongside or instead of the copy): in Settings, `s` sets a restic repository. After each daily run each site goes into it, encrypted and **incremental**: the folder as an uncompressed tar stream made by the site user and the database as a plain dump, straight into `restic backup --stdin`, so restic only stores the parts that changed since the last snapshot (a small change to a 20 MB site adds well under 1 MB). Each site has its own snapshots (`<domain>.files.tar`, `<domain>.mariadb.sql` / `.pg.sql`); one whose source failed is forgotten again. The repository keeps the last 3 runs, one snapshot per day (at least 7 days, or the backup count if that is higher), one per week for 8 weeks and one per month for 12 months. Repositories can be a local folder (e.g. a mounted disk), `sftp:user@host:/path` (logs in with the key above; the target needs only SFTP), `s3:https://host/bucket/prefix` (any S3 storage; the secret key is read from stdin) or `rest:https://host/path` (restic's REST server). restic is installed when needed. tuimgmt makes the repository password (`/etc/tuimgmt/restic.pass`); together with the S3 keys, it stays in root-only files and is never on a command line. **Keep a copy of the password elsewhere**: without it the snapshots can't be read.
 
 ```sh
 sudo tuimgmt backup restic set sftp:backup@nas.example.com:/srv/restic/web1
 echo "$SECRET" | sudo tuimgmt backup restic set s3:https://s3.eu-central-1.amazonaws.com/my-bucket/web1 --s3-id AKIA…
 sudo tuimgmt backup restic password                  # write it down
 sudo tuimgmt backup restic sync                      # snapshot now
-sudo tuimgmt backup restic snapshots                 # list; ls <snapshot> shows the backups in one
-sudo tuimgmt backup restic fetch latest shop.example.com 20261216-033012   # back into place, then:
+sudo tuimgmt backup restic list [shop.example.com]   # the backups in the repository
+sudo tuimgmt backup restic fetch shop.example.com 20261216-033012   # back as a local backup, then:
 sudo tuimgmt backup restore shop.example.com 20261216-033012 --files --db
 ```
+
+Repositories filled by versions before 2026-12-17 hold snapshots of the tar.gz folder; they age out with the same retention and can still be read: `restic snapshots` marks them, `restic ls <snapshot>` lists their backups, `restic fetch <snapshot> <domain> <time>` brings one back.
 
 On a new server, `restic set` with the old repository and the old password (`/etc/tuimgmt/restic.pass` put back first) opens the existing snapshots.
 
@@ -338,7 +340,7 @@ test/itest-edit.sh 13            # change names, www redirect, port (with Pebble
 test/itest-upgrade.sh 13         # upgrade from 4f2ba00 with `tuimgmt repair`: program names, grants, symlinks, locks, backups (after itest.sh --php)
 test/itest-acme.sh 13            # upgrade from an older build: challenges move to /var/www/acme
 test/itest-backup.sh 13          # backups, restore, schedule, rsync copy (after itest.sh)
-test/itest-restic.sh 13          # restic: local and sftp repository, fetch + restore (after itest.sh)
+test/itest-restic.sh 13          # restic: local and sftp repository, incremental, failed source, fetch + restore, old snapshots (after itest.sh)
 test/itest-pgredis.sh 13         # PostgreSQL and Redis: isolation between sites, backup, attach (after itest.sh)
 test/itest-alerts.sh 13          # alerts to a test webhook: once per problem, resolved, retry (after itest.sh)
 test/itest-tasks.sh 13           # scheduled tasks: user, folder, .env, timer, failure → alert (after itest.sh)

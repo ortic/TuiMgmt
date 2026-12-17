@@ -343,7 +343,7 @@ func (s *settingsScreen) key(msg tea.KeyMsg) tea.Cmd {
 		s.form, s.formKind, s.mode = f, "remote", modeForm
 	case "s":
 		f := newForm("restic repository", "Save")
-		f.intro = "After each daily run the backups also go into a restic repository: encrypted and deduplicated, with daily, weekly and monthly snapshots. restic is installed if needed. " +
+		f.intro = "After each daily run each site's folder and database also go into a restic repository: encrypted and incremental (only what changed since the last snapshot is stored), with daily, weekly and monthly snapshots. restic is installed if needed. " +
 			"The password is made here (" + backup.ResticPass + "); without it nothing can be restored, so keep a copy elsewhere: sudo tuimgmt backup restic password. " +
 			"sftp: uses the key shown under o. Empty repository: no more snapshots."
 		f.text("repo", "Repository", s.data.state.BackupRestic, "/path, sftp:user@host:/path, s3:https://host/bucket, rest:https://host/path")
@@ -545,7 +545,11 @@ func (s *settingsScreen) submit() tea.Cmd {
 			if repo != "" {
 				*note = "Keep the repository password somewhere else: sudo tuimgmt backup restic password"
 				if now {
-					return m.ResticSync(ctx, keep)
+					ss, err := sm.List()
+					if err != nil {
+						return err
+					}
+					return m.ResticSync(ctx, backup.SiteTargets(ss), keep)
 				}
 			}
 			return nil

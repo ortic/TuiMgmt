@@ -275,6 +275,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Tests: unit tests, `test/itest-backup.sh` (incl. a symlink to /etc/shadow in the site, folder mode after restore, keep, timer run)
 - [x] Copy backups to another host: rsync over SSH with a key of its own, mirror after each daily run (`o` in Settings, `tuimgmt backup remote set|key|sync|off`); target validated against option injection; tested with sshd in the container
 - [x] Optional restic target (encrypted, deduplicated): local folder, sftp, s3, rest; password and S3 keys in root-only files (never on argv); snapshot after the daily run with daily/weekly/monthly retention; `fetch` brings a backup of a snapshot back for the usual restore; Settings `s`, `tuimgmt backup restic …`; `test/itest-restic.sh` (local + sftp, wrong password, option injection)
+- [x] restic incremental (2026-12-17): each site streamed into `restic backup --stdin` (uncompressed tar made by the site user, plain SQL dumps) instead of the tar.gz files; a snapshot of a failed source is forgotten; keep-last 3; `restic list`, `restic fetch <domain> <time>` rebuild a local backup; old snapshots still readable
 
 ## 18. PostgreSQL and Redis (optional, after v1 plan)
 

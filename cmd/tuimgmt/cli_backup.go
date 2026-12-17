@@ -50,9 +50,11 @@ func runBackup(args []string) error {
       "key" prints the public key to put into the target's authorized_keys
   restic set <repository> [--port 22] [--s3-id ID]  (s3: the secret key is read from stdin)
       repository: /path, sftp:user@host:/path, s3:https://host/bucket[/prefix], rest:https://host/path
-  restic off | password | sync | snapshots | ls <snapshot> | fetch <snapshot> <domain> <time>
-      an encrypted, deduplicated copy after every "run --all"; keep the password somewhere else!
-      fetch brings a backup of a snapshot back, then "restore" it as usual`, backup.DefaultKeep)
+  restic off | password | sync | list [<domain>] | fetch <domain> <time> | snapshots
+      after every "run --all" each site's folder and database go into the repository:
+      encrypted and incremental (only what changed is stored); keep the password somewhere else!
+      fetch brings a backup of "list" back, then "restore" it as usual
+  restic ls <snapshot> | fetch <snapshot> <domain> <time>   snapshots of older versions`, backup.DefaultKeep)
 	if len(args) == 0 {
 		return usage
 	}
@@ -89,11 +91,7 @@ func runBackup(args []string) error {
 			if err != nil {
 				return err
 			}
-			for _, s := range ss {
-				if s.Managed && s.HasFiles() {
-					targets = append(targets, s)
-				}
-			}
+			targets = backup.SiteTargets(ss)
 		case !*all && len(pos) == 1:
 			s, err := site(pos[0])
 			if err != nil {
@@ -125,12 +123,12 @@ func runBackup(args []string) error {
 				}
 			}
 			if bm.ResticOn() {
-				err := bm.ResticSync(ctx, *keep)
+				err := bm.ResticSync(ctx, targets, *keep)
 				audit(false, "backup restic sync", err)
 				if err != nil {
 					errs = append(errs, fmt.Errorf("restic: %w", err))
 				} else {
-					fmt.Println("restic snapshot made")
+					fmt.Println("restic snapshots made")
 				}
 			}
 		}
@@ -138,7 +136,7 @@ func runBackup(args []string) error {
 	case "remote":
 		return runBackupRemote(ctx, bm, sm.F, pos, *port)
 	case "restic":
-		return runBackupRestic(ctx, bm, sm.F, pos, *port, *s3id, *keep)
+		return runBackupRestic(ctx, bm, sm, pos, *port, *s3id, *keep)
 	case "list":
 		var domains []string
 		if len(pos) == 1 {
@@ -317,8 +315,9 @@ func resticOf(f sys.Files) string {
 	return st.BackupRestic
 }
 
-func runBackupRestic(ctx context.Context, bm *backup.Manager, f sys.Files, pos []string, port int, s3id string, keep int) error {
-	usage := errors.New("usage: tuimgmt backup restic set <repository> [--port N] [--s3-id ID] | off | password | sync | snapshots | ls <snapshot> | fetch <snapshot> <domain> <time>")
+func runBackupRestic(ctx context.Context, bm *backup.Manager, sm *sites.Manager, pos []string, port int, s3id string, keep int) error {
+	usage := errors.New("usage: tuimgmt backup restic set <repository> [--port N] [--s3-id ID] | off | password | sync | list [<domain>] | fetch <domain> <time> | snapshots | ls <snapshot> | fetch <snapshot> <domain> <time>")
+	f := sm.F
 	if len(pos) == 0 {
 		return usage
 	}
@@ -383,12 +382,44 @@ func runBackupRestic(ctx context.Context, bm *backup.Manager, f sys.Files, pos [
 		if err := need(); err != nil {
 			return err
 		}
-		err := bm.ResticSync(ctx, keep)
+		ss, err := sm.List()
+		if err != nil {
+			return err
+		}
+		err = bm.ResticSync(ctx, backup.SiteTargets(ss), keep)
 		audit(false, "backup restic sync", err)
 		if err == nil {
-			fmt.Println("restic snapshot made")
+			fmt.Println("restic snapshots made")
 		}
 		return err
+	case "list":
+		if len(pos) > 2 {
+			return usage
+		}
+		if err := need(); err != nil {
+			return err
+		}
+		domain := ""
+		if len(pos) == 2 {
+			domain = pos[1]
+		}
+		list, err := bm.ResticBackups(ctx, domain)
+		if err != nil {
+			return err
+		}
+		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, "SITE\tTIME\tCONTAINS")
+		for _, b := range list {
+			c := []string{}
+			if b.Parts[backup.FilesName] != "" {
+				c = append(c, "files")
+			}
+			if b.Parts[backup.DBName] != "" || b.Parts[backup.PGName] != "" {
+				c = append(c, "database")
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\n", b.Site, b.Stamp, strings.Join(c, "+"))
+		}
+		return w.Flush()
 	case "snapshots":
 		if err := need(); err != nil {
 			return err
@@ -398,7 +429,11 @@ func runBackupRestic(ctx context.Context, bm *backup.Manager, f sys.Files, pos [
 			return err
 		}
 		for _, s := range ss {
-			fmt.Printf("%s  %s\n", s.ID, s.Time.Local().Format("2006-01-02 15:04:05"))
+			what := "all backups (older version: ls, fetch <snapshot> …)"
+			if d, local, ok := s.Site(); ok {
+				what = d + " " + local
+			}
+			fmt.Printf("%s  %s  %s\n", s.ID, s.Time.Local().Format("2006-01-02 15:04:05"), what)
 		}
 		return nil
 	case "ls":
@@ -418,14 +453,20 @@ func runBackupRestic(ctx context.Context, bm *backup.Manager, f sys.Files, pos [
 		}
 		return nil
 	case "fetch":
-		if len(pos) != 4 {
+		if len(pos) != 3 && len(pos) != 4 {
 			return usage
 		}
 		if err := need(); err != nil {
 			return err
 		}
-		b, err := bm.ResticFetch(ctx, pos[1], pos[2], pos[3])
-		audit(false, "backup restic fetch "+pos[2]+" "+pos[3], err)
+		var b backup.Backup
+		var err error
+		if len(pos) == 3 {
+			b, err = bm.ResticFetchSite(ctx, pos[1], pos[2])
+		} else {
+			b, err = bm.ResticFetch(ctx, pos[1], pos[2], pos[3])
+		}
+		audit(false, "backup restic fetch "+strings.Join(pos[len(pos)-2:], " "), err)
 		if err == nil {
 			fmt.Printf("%s is back; now e.g.: tuimgmt backup restore %s %s --files --db\n", b.Dir, b.Site, b.Stamp)
 		}
