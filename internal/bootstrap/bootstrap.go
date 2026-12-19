@@ -38,6 +38,11 @@ type Options struct {
 	Firewall    bool
 	AutoUpdates bool
 	Email       string // for Let's Encrypt; may be empty
+	// Staged prepares a server whose web server is still another one's
+	// (a RunCloud import): nginx's configuration without the nginx package
+	// (nginx-common only), nothing started on 80/443, no firewall, MariaDB
+	// or fail2ban changes. A setup without it finishes the job.
+	Staged bool
 }
 
 // DefaultOptions are what the wizard starts with.
@@ -165,14 +170,16 @@ func Steps(o Options) []Step {
 	s = append(s,
 		Step{"Configure nginx", stepNginx},
 	)
-	if o.MariaDB {
+	if o.MariaDB && !o.Staged {
 		s = append(s, Step{"Secure MariaDB", stepMariaDB})
 	}
-	s = append(s,
-		Step{"Configure Supervisor", stepSupervisor},
-		Step{"Configure fail2ban", stepFail2ban},
-	)
-	if o.Firewall {
+	if !o.Staged {
+		s = append(s,
+			Step{"Configure Supervisor", stepSupervisor},
+			Step{"Configure fail2ban", stepFail2ban},
+		)
+	}
+	if o.Firewall && !o.Staged {
 		s = append(s, Step{"Enable firewall (ufw)", stepUFW})
 	}
 	s = append(s, Step{"Enable certificate renewal", stepCertbot})
@@ -317,8 +324,15 @@ func BasePackages(o Options) []string {
 	if o.AutoUpdates {
 		p = append(p, "unattended-upgrades")
 	}
+	if o.Staged { // nginx and ufw conflict with what still runs; certbot's nginx plugin needs nginx
+		p = slices.DeleteFunc(p, func(x string) bool { return x == "nginx" || x == "ufw" || x == "python3-certbot-nginx" })
+		p = append(p, "nginx-common")
+	}
 	return p
 }
+
+// StagedPackages are left out by a staged setup and installed at the cutover.
+var StagedPackages = []string{"nginx", "ufw", "python3-certbot-nginx"}
 
 // missingPackages asks dpkg which of pkgs aren't installed.
 func missingPackages(ctx context.Context, e *Env, pkgs []string) []string {
@@ -536,7 +550,7 @@ const (
 	nginxDebianLink  = "/etc/nginx/sites-enabled/default"
 )
 
-func stepNginx(ctx context.Context, e *Env, _ Options) (bool, error) {
+func stepNginx(ctx context.Context, e *Env, o Options) (bool, error) {
 	mainConf, _ := e.Files.ReadFile("/etc/nginx/nginx.conf")
 	tx := sys.NewTxn(e.Files)
 	steps := []func() (bool, error){
@@ -557,6 +571,10 @@ func stepNginx(ctx context.Context, e *Env, _ Options) (bool, error) {
 	if _, err := e.exec(ctx, "nginx", "-t"); err != nil {
 		e.log("nginx -t failed, restoring the previous configuration")
 		return true, errors.Join(err, tx.Rollback())
+	}
+	if o.Staged {
+		e.log("nginx isn't started yet: another web server has ports 80 and 443")
+		return true, nil
 	}
 	_, err := e.exec(ctx, "systemctl", "reload-or-restart", "nginx")
 	return true, err
@@ -766,6 +784,9 @@ func Services(o Options, phpVersions ...string) []string {
 
 func stepServices(ctx context.Context, e *Env, o Options) (bool, error) {
 	units := Services(o, e.PHPVersions...)
+	if o.Staged { // only what doesn't touch what still serves the sites
+		units = slices.DeleteFunc(units, func(u string) bool { return u == "nginx" || u == "mariadb" || u == "fail2ban" })
+	}
 	if _, err := e.exec(ctx, "systemctl", append([]string{"enable", "--now"}, units...)...); err != nil {
 		return false, err
 	}

@@ -1,0 +1,153 @@
+#!/bin/sh
+# Integration test of the whole RunCloud import: stage, check, a cutover
+# that fails and rolls back by itself, cutover, rollback, cutover, clean-up.
+#   make build-all && test/itest-runcloud-cutover.sh 26.04
+# Starts its own container (no tuimgmt setup) with a fake RunCloud: packages
+# from a local apt repository with RunCloud's relations (nginx-rc conflicts
+# with nginx, runcloud-agent needs nginx-rc), nginx-rc a static web server
+# on port 80, RunCloud's configuration files for one PHP app.
+set -eu
+V=${1:-26.04}
+IMG=$(test/image.sh "$V")
+NAME=${ITEST_NAME:-tuimgmt-itest-rc-$V}
+docker rm -f "$NAME" >/dev/null 2>&1 || true
+docker run -d --name "$NAME" --privileged --cgroupns=host \
+  -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock "$IMG" >/dev/null
+docker cp bin/tuimgmt-linux-amd64 "$NAME":/usr/local/bin/tuimgmt
+sleep 3
+# Everything under Docker's AppArmor profile (see itest.sh: the host's
+# profile for mariadbd hits unconfined processes).
+x() { docker exec -i "$NAME" sh -c 'echo "exec docker-default" > /proc/self/attr/apparmor/exec 2>/dev/null || true; exec "$@"' sh "$@"; }
+t() { x tuimgmt "$@"; }
+fail() { echo "FAIL: $*"; exit 1; }
+U=demo; W=/home/$U/webapps/demo; D=/home/$U/htdocs/demo.test
+get() { x curl -sS --max-time 10 --resolve "demo.test:$1:127.0.0.1" "http://demo.test:$1/${2:-}"; }
+active() { [ "$(x systemctl is-active "$1" 2>/dev/null || true)" = active ]; }
+installed() { x dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null | grep -qx installed; }
+
+echo "=== a RunCloud server"
+x sh -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mariadb-server python3-minimal apt-utils acl rsync >/dev/null'
+x sh -s <<'EOF'
+set -e
+mkdeb() { # name depends conflicts unit-command
+  d=/srv/build/$1; mkdir -p $d/DEBIAN $d/lib/systemd/system $d/usr/share/doc/$1 && echo fake > $d/usr/share/doc/$1/README
+  { echo "Package: $1"; echo "Version: 1.0-1"; echo "Architecture: all"; echo "Maintainer: test <t@t>"
+    [ -n "$2" ] && echo "Depends: $2"; [ -n "$3" ] && echo "Conflicts: $3" && echo "Replaces: $3"
+    echo "Description: fake RunCloud package"; } > $d/DEBIAN/control
+  if [ -n "$4" ]; then
+    unit=$1; [ "$1" = php82rc ] && unit=php82rc-fpm
+    printf '[Service]\nExecStart=%s\n[Install]\nWantedBy=multi-user.target\n' "$4" > $d/lib/systemd/system/$unit.service
+    printf '#!/bin/sh\nsystemctl daemon-reload\nsystemctl enable --now %s.service || true\n' $unit > $d/DEBIAN/postinst
+    chmod 755 $d/DEBIAN/postinst
+  fi
+  dpkg-deb -b -Zgzip $d /srv/rc/ >/dev/null
+}
+mkdir -p /srv/rc
+mkdeb nginx-rc "" nginx "/usr/bin/python3 -m http.server 80 --bind 0.0.0.0 --directory /home/demo/webapps/demo/public"
+mkdeb apache2-rc "" apache2 "/bin/sleep infinity"
+mkdeb php82rc "" "" "/bin/sleep infinity"
+mkdeb php82rc-pecl-imagick php82rc ""  ""
+mkdeb runcloud-agent "nginx-rc, apache2-rc, php82rc" "" "/bin/sleep infinity"
+cd /srv/rc && apt-ftparchive packages . > Packages
+printf 'Types: deb\nURIs: file:/srv/rc\nSuites: ./\nTrusted: yes\n' > /etc/apt/sources.list.d/runcloud.sources
+apt-get update -qq 2>/dev/null; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq runcloud-agent >/dev/null && dpkg -i /srv/rc/php82rc-pecl-imagick_*.deb >/dev/null
+EOF
+x sh -s <<EOF
+set -e
+useradd -m -s /bin/bash $U && groupadd -g 1500 users-rc && usermod -aG users-rc $U
+install -d -m 755 /home/$U/webapps /home/$U/logs/nginx && echo old-log > /home/$U/logs/nginx/x.log
+install -d -o $U -g $U $W $W/public $W/storage /home/$U/.ssh
+echo '<?php echo "demo-php " . PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION;' > $W/public/index.php
+printf 'APP_ENV=production\nDB_CONNECTION=mysql\nDB_HOST=localhost\nDB_DATABASE=$U\nDB_USERNAME=$U\nDB_PASSWORD=pw-demo\n' > $W/.env
+chown -R $U:$U $W && chmod 755 /home/$U && setfacl -m g:users-rc:--- /home/$U
+install -d -m 755 /opt/RunCloud/.ssh /opt/RunCloud/letsencrypt && echo KEY > /opt/RunCloud/.ssh/${U}_rsa && chown $U:$U /opt/RunCloud/.ssh/${U}_rsa
+ln -s /opt/RunCloud/.ssh/${U}_rsa /home/$U/.ssh/id_rsa && chown -h $U:$U /home/$U/.ssh/id_rsa
+mkdir -p /etc/nginx-rc/conf.d/demo.d /etc/nginx-rc/conf.d/demo.domains.d /etc/nginx-rc/extra.d /etc/php82rc/fpm.d
+echo 'include /etc/nginx-rc/conf.d/demo.domains.d/*.conf;' > /etc/nginx-rc/conf.d/demo.conf
+printf 'client_max_body_size 256m;\nroot $W/public;\nlocation ~ /.well-known/acme-challenge { root /opt/RunCloud/letsencrypt; }\nlocation / { include /etc/nginx-rc/conf.d/demo.d/proxy.conf; }\n' > /etc/nginx-rc/conf.d/demo.d/main.conf
+echo 'proxy_pass http://backend;' > /etc/nginx-rc/conf.d/demo.d/proxy.conf
+printf 'server {\n  server_name demo.test;\n  listen 80;\n  include /etc/nginx-rc/conf.d/demo.d/main.conf;\n}\n' > /etc/nginx-rc/conf.d/demo.domains.d/demo.test.conf
+printf 'server {\n  server_name demo.abc.p.runcloud.link;\n  listen 80;\n}\n' > /etc/nginx-rc/conf.d/demo.domains.d/demo.abc.p.runcloud.link.conf
+printf '[demo]\nuser = $U\nphp_value[memory_limit] = 256M\nphp_value[upload_max_filesize] = 256M\n' > /etc/php82rc/fpm.d/demo.conf
+printf '[mysqld]\nbind-address=0.0.0.0\n' > /etc/mysql/mariadb.conf.d/99-server.cnf
+mkdir -p /etc/fail2ban && printf '[DEFAULT]\nbanaction = iptables\n' > /etc/fail2ban/jail.local
+systemctl restart mariadb
+mariadb -e "CREATE DATABASE $U; CREATE USER '$U'@'%' IDENTIFIED BY 'pw-demo'; GRANT ALL ON $U.* TO '$U'@'%'"
+EOF
+active nginx-rc || fail "fake nginx-rc not running"
+get 80 | grep -q index.php || fail "RunCloud doesn't serve"
+
+echo "=== plan + stage"
+t import runcloud | tee /tmp/rcc-plan.log | grep -q "to   $D  (php site" || { cat /tmp/rcc-plan.log; fail plan; }
+t import runcloud stage > /tmp/rcc-stage.log 2>&1 || { tail -40 /tmp/rcc-stage.log; fail stage; }
+grep -q "skipped while RunCloud serves" /tmp/rcc-stage.log || fail "stage: no reload skipped"
+installed nginx && fail "stage installed nginx"
+installed nginx-common || fail "no nginx-common"
+active nginx-rc || fail "nginx-rc stopped by the stage"
+get 80 | grep -q index.php || fail "RunCloud doesn't serve after the stage"
+x test -f /etc/nginx/sites-available/demo.test.conf || fail "no vhost"
+active php8.3-fpm || active php8.4-fpm || active php8.5-fpm || fail "no PHP-FPM"
+installed php8.3-imagick || fail "imagick not installed"
+[ "$(x stat -c %a /home/$U)" = 755 ] || fail "home mode changed while RunCloud serves"
+x sh -c "ls /var/lib/tuimgmt/runcloud/debs-new/nginx_*.deb /var/lib/tuimgmt/runcloud/debs-rollback/nginx-rc_*.deb /var/lib/tuimgmt/runcloud/debs-rollback/runcloud-agent_*.deb" >/dev/null || fail "packages not downloaded"
+x test -f /usr/sbin/policy-rc.d && fail "policy-rc.d left"
+x grep -q '"phase": "staged"' /etc/tuimgmt/runcloud-import.json || fail "phase"
+t import runcloud stage > /tmp/rcc-stage2.log 2>&1 || { tail -20 /tmp/rcc-stage2.log; fail "stage again"; }
+
+echo "=== check"
+t import runcloud check > /tmp/rcc-check.log 2>&1 || { cat /tmp/rcc-check.log; fail check; }
+cat /tmp/rcc-check.log | grep "RunCloud:"
+grep -q "tuimgmt: 200" /tmp/rcc-check.log || fail "check: tuimgmt doesn't answer 200"
+x curl -s --max-time 5 http://127.0.0.1:18080/ >/dev/null 2>&1 && fail "staging nginx still running"
+
+echo "=== a cutover that fails rolls back by itself"
+x sh -c 'echo "this is broken;" > /etc/nginx/conf.d/zz-broken.conf'
+t import runcloud cutover > /tmp/rcc-fail.log 2>&1 && fail "broken cutover succeeded"
+grep -q "rolled back" /tmp/rcc-fail.log || { tail -30 /tmp/rcc-fail.log; fail "no rollback"; }
+x rm /etc/nginx/conf.d/zz-broken.conf
+active nginx-rc || fail "nginx-rc not back after the failed cutover"
+installed runcloud-agent || fail "runcloud-agent not back"
+get 80 | grep -q index.php || fail "RunCloud doesn't serve after the failed cutover"
+x test -f /etc/mysql/mariadb.conf.d/99-server.cnf || fail "99-server.cnf not back"
+
+echo "=== cutover"
+t import runcloud cutover > /tmp/rcc-cut.log 2>&1 || { tail -40 /tmp/rcc-cut.log; fail cutover; }
+installed nginx-rc && fail "nginx-rc still installed"
+active nginx || fail "nginx not running"
+get 80 | grep -q "demo-php 8\." || fail "the site doesn't answer through tuimgmt"
+[ "$(x stat -c %a /home/$U)" = 750 ] || fail "home mode"
+x sh -c 'ufw status | grep -q "Status: active"' || fail "ufw"
+x sh -c 'ss -ltn | grep -q "127.0.0.1:3306"' || fail "MariaDB isn't on 127.0.0.1 only"
+x test -f /etc/mysql/mariadb.conf.d/99-server.cnf.runcloud-import || fail "99-server.cnf not set aside"
+[ "$(x cat /home/$U/.ssh/id_rsa)" = KEY ] || fail "deploy key"
+
+echo "=== rollback"
+x sh -c "echo after-cutover > $D/storage/new.txt && chown $U:$U $D/storage/new.txt"
+t import runcloud rollback > /tmp/rcc-rb.log 2>&1 || { tail -30 /tmp/rcc-rb.log; fail rollback; }
+active nginx-rc || fail "nginx-rc not back"
+active nginx && fail "nginx still running"
+get 80 | grep -q index.php || fail "RunCloud doesn't serve after the rollback"
+[ "$(x cat $W/storage/new.txt)" = after-cutover ] || fail "files written after the cutover not synced back"
+[ "$(x stat -c %a /home/$U)" = 755 ] || fail "home mode not restored"
+x sh -c 'ufw status | grep -q "Status: inactive"' || fail "ufw still on"
+
+echo "=== cutover again + clean-up"
+t import runcloud cutover > /tmp/rcc-cut2.log 2>&1 || { tail -30 /tmp/rcc-cut2.log; fail "cutover again"; }
+get 80 | grep -q "demo-php" || fail "site after the second cutover"
+t import runcloud cleanup > /tmp/rcc-clean.log 2>&1 || { tail -30 /tmp/rcc-clean.log; fail cleanup; }
+for p in runcloud-agent nginx-rc apache2-rc php82rc php82rc-pecl-imagick; do
+  x dpkg-query -W -f='${db:Status-Status}' $p 2>/dev/null | grep -q . && [ "$(x dpkg-query -W -f='${db:Status-Status}' $p)" != not-installed ] && fail "$p left"
+done
+x test -e $W && fail "webapps left"
+x test -e /home/$U/logs && fail "logs left in the home"
+x test -f /var/backups/tuimgmt/runcloud/$U-logs/nginx/x.log || fail "logs not kept"
+x test -e /opt/RunCloud && fail "/opt/RunCloud left"
+x test -e /etc/apt/sources.list.d/runcloud.sources && fail "apt source left"
+x getfacl -p /home/$U 2>/dev/null | grep -q users-rc && fail "ACL left"
+x getent group users-rc >/dev/null && fail "group users-rc left"
+[ "$(x mariadb -N -e "SELECT COUNT(*) FROM mysql.user WHERE User='$U' AND Host='%'")" = 0 ] || fail "$U@% left"
+x mariadb -u $U -ppw-demo -h localhost -N -e "SELECT 1" $U >/dev/null || fail "$U@localhost login"
+get 80 | grep -q "demo-php" || fail "site after the clean-up"
+t import runcloud | grep -q "no RunCloud\|nothing; the import is done" || true
+t setup --yes > /tmp/rcc-setup.log 2>&1 || { tail -20 /tmp/rcc-setup.log; fail "setup after the import"; }
+echo "OK: RunCloud import (stage, check, failed cutover, cutover, rollback, clean-up)"

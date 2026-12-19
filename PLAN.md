@@ -345,12 +345,14 @@ Move a RunCloud server (Ubuntu, nginx-rc, apache2-rc, php*rc, distro MariaDB/Sup
 - [x] `internal/runcloud`: scan web apps from `/etc/nginx-rc/conf.d/<app>*`, `/etc/php<XY>rc/fpm.d/<app>.conf`, `.env`; stack (hybrid/native/proxy/static), domains (preview `*.runcloud.link` dropped), certificates, limits, deploy key links, crontabs, `extra.d` files, Supervisor programs, `.htaccess` lines beyond Laravel's. Test data: the real server's configs
 - [x] `tuimgmt import runcloud`: the plan (only reads)
 - [x] `tuimgmt import runcloud copy [app…]`: files into `/home/<user>/htdocs/<domain>` as the user (rsync, again before the cutover syncs), deploy key link → file, `<dbuser>@localhost` with the password hash and grants of `@'%'`. Test: `test/itest-runcloud.sh V` after itest.sh
-- [ ] Stage: install tuimgmt's packages while nginx-rc holds 80/443 (nginx installed but not started: policy-rc.d; setup's port check knows RunCloud), PHP from sury + `imagick` (an extension list per site/import), ImageMagick's PDF policy kept; write vhosts, pools, Supervisor programs; check them on a staging nginx on other ports (`curl -H Host:` against a copy of the vhosts with other `listen`s)
-- [ ] Certificates before the cutover: `certbot certonly --webroot -w /opt/RunCloud/letsencrypt` (RunCloud's vhosts serve that folder), so HTTPS has no gap
-- [ ] Cutover (`import runcloud cutover`): last `copy`; stop + disable runcloud-agent, nginx-rc, apache2-rc, php*rc-fpm; start nginx/FPM; firewalld → ufw (same ports, SSH first); fail2ban jails; MariaDB to 127.0.0.1 (drop RunCloud's `99-server.cnf`) and drop the `@'%'` users; `tuimgmt repair`/setup run; check every site answers
-- [ ] Rollback (`import runcloud rollback`): the reverse while RunCloud's packages are still there
-- [ ] Clean-up later, by hand or a command: purge RunCloud's packages, `/opt/RunCloud`, `~/webapps`, `~/logs`, group `users-rc` and the ACLs
-
+- [x] `stage`: tuimgmt's setup with `Options.Staged` (nginx-common instead of nginx, no ufw/MariaDB/fail2ban changes, nginx not started; policy-rc.d keeps dpkg from starting it), nginx/ufw downloaded for the cutover and the packages it removes for a rollback, nginx unpacked to test configs (`StageRunner` swaps the binary, skips nginx reloads and `chmod 750 /home/<user>`), PHP extensions RunCloud's PHP had (`PHPExtras`: imagick, redis, soap, …), ImageMagick's PDF policy kept; copy + sites (`s.DB` set when DB name = user)
+- [x] `check`: tuimgmt's vhosts on 127.0.0.1:18080/18443 (staging main conf in /etc/nginx for relative includes), both servers asked per name
+- [x] Certificates before the cutover via `/opt/RunCloud/letsencrypt` (StageRunner rewrites certbot's `-w`); `MigrateWebroots` moves them to /var/www/acme at the cutover's setup
+- [x] `cutover`: records RunCloud's units, home modes, firewalld; stops RunCloud, last sync, sets aside `99-server.cnf` and `jail.local`, installs nginx/ufw (apt removes nginx-rc, runcloud-agent), chmod 750 homes, full setup, firewalld off, sites asked; automatic rollback on failure
+- [x] `rollback`: files synced back, RunCloud's debs installed again, settings and modes restored, services as they were
+- [x] `cleanup`: purge RunCloud's packages (+ firewalld), apt sources, set-aside files, /opt/RunCloud and logs → /var/backups/tuimgmt/runcloud, app folders, ACLs, users-rc, user runcloud, `'%'` DB users
+- Tests: `test/itest-runcloud-cutover.sh V` (own container; fake RunCloud packages with the real relations from a local apt repo; covers a failing cutover). Not covered in a container: certificates through RunCloud's webroot (unit test of the rewrite only), firewalld.
+- [ ] Run it on the real server (the first server) — waiting for the user's go
 ---
 
 ## Milestones

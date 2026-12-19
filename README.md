@@ -321,6 +321,28 @@ tuimgmt settings auto-updates off
 tuimgmt settings upgrade
 ```
 
+## Moving a server off RunCloud
+
+`tuimgmt import runcloud` moves the web apps of a server RunCloud manages (Ubuntu; nginx-rc, apache2-rc, php*rc) into tuimgmt's layout on the same machine. RunCloud keeps serving until one short cutover, and the cutover can be undone:
+
+```
+sudo tuimgmt import runcloud            # the plan: what goes where, what changes (only reads)
+sudo tuimgmt import runcloud stage      # setup without nginx's package, PHP (+ the extensions RunCloud's PHP had),
+                                        # files → /home/<user>/htdocs/<domain>, sites, certificates
+sudo tuimgmt import runcloud check      # tuimgmt's nginx on 127.0.0.1:18080/18443 next to RunCloud's, both asked
+sudo tuimgmt import runcloud cutover    # RunCloud stops, last sync, nginx + ufw installed, setup; rolled back if it fails
+sudo tuimgmt import runcloud rollback   # back to RunCloud (files written since go back too)
+sudo tuimgmt import runcloud cleanup    # for good: RunCloud's packages, folders, ACLs, users-rc, DB users for '%'
+```
+
+What to know:
+
+- RunCloud's `nginx-rc` conflicts with Ubuntu's `nginx`, and `runcloud-agent` needs `nginx-rc`. So `stage` downloads nginx and ufw (and, for a rollback, the RunCloud packages the cutover removes) to `/var/lib/tuimgmt/runcloud`, and unpacks nginx there only to test the configuration. Until the cutover, nginx isn't started, home folders keep their mode (RunCloud's web servers read them), and certbot uses RunCloud's challenge folder `/opt/RunCloud/letsencrypt`. That way HTTPS has no gap; the setup at the cutover points the renewals at `/var/www/acme`.
+- PHP versions older than 8.3 become 8.3. Apps on the hybrid stack lose Apache, and with it `.htaccess`: the plan lists the lines beyond Laravel's standard ones that need an nginx equivalent (`tuimgmt site nginx`).
+- The database stays where it is. Its user gets a twin for `localhost` with the same password, and MariaDB listens on 127.0.0.1 after the cutover. `cleanup` drops the `'%'` accounts.
+- RunCloud's deploy key (`~/.ssh/id_rsa` → `/opt/RunCloud/.ssh/…`) becomes a file in `~/.ssh`. Crontabs, Supervisor programs and files in `/etc/nginx-rc/extra.d` are listed in the plan, not moved.
+- `cleanup` keeps the old logs and `/opt/RunCloud` in `/var/backups/tuimgmt/runcloud`.
+
 ## Integration tests
 
 They run in Debian or Ubuntu containers with systemd (needs Docker). The version is the first argument: `12`, `13` (Debian), `24.04`, `26.04` (Ubuntu). The images are built from `test/Dockerfile` the first time (`test/image.sh`).
@@ -350,6 +372,8 @@ test/itest.sh 12 && test/itest-sites.sh 12 && test/itest-certs.sh 12 && test/ite
 ```
 
 `itest-certs.sh` starts Pebble (Let's Encrypt's test CA) in a container `tuimgmt-pebble` on the network `tuimgmt-net`; `TUIMGMT_ACME_SERVER` points certbot at it. Remove both afterwards with `docker rm -f tuimgmt-pebble; docker network rm tuimgmt-net`.
+
+The RunCloud import: `test/itest-runcloud.sh 26.04` (copy, after `itest.sh 26.04`) and `test/itest-runcloud-cutover.sh 26.04` (stage to clean-up, in its own container `tuimgmt-itest-rc-<V>` with fake RunCloud packages).
 
 The container is `tuimgmt-itest-<V>`; with `ITEST_NAME=<name>` every script uses that one instead, so several test runs can go on at the same time.
 

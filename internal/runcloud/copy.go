@@ -2,7 +2,6 @@ package runcloud
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -12,10 +11,6 @@ import (
 	"tuimgmt/internal/sys"
 )
 
-// StateFile records which site folders the import filled, so a second copy
-// (just before the cutover) may sync them and nothing else.
-const StateFile = "/etc/tuimgmt/runcloud-import.json"
-
 // Copier does what can be done while RunCloud still serves the apps: it
 // only adds (a site folder, a key file, a MariaDB user for localhost) and
 // leaves RunCloud's files and users as they are.
@@ -23,6 +18,8 @@ type Copier struct {
 	R   sys.Runner
 	F   sys.Files
 	Log func(string)
+	// LocalUserMade is set when LocalDBUser made an account.
+	LocalUserMade bool
 }
 
 func (c *Copier) log(format string, a ...any) {
@@ -32,13 +29,7 @@ func (c *Copier) log(format string, a ...any) {
 }
 
 // Copied are the site folders filled by the import: folder → app folder.
-func (c *Copier) Copied() map[string]string {
-	m := map[string]string{}
-	if b, err := c.F.ReadFile(StateFile); err == nil {
-		_ = json.Unmarshal(b, &m)
-	}
-	return m
-}
+func (c *Copier) Copied() map[string]string { return LoadState(c.F).Copied }
 
 // Copy syncs the app's files into the site's folder, replaces RunCloud's
 // deploy key link with a copy, and gives the app's database user a
@@ -75,10 +66,9 @@ func (c *Copier) CopyFiles(ctx context.Context, a App, s sites.Site) error {
 	if res, err := sys.AsUser(ctx, c.R, s.User, "", script, a.Root, dst, dirs[0], dirs[1]); err != nil {
 		return fmt.Errorf("copy %s: %w: %s", a.Root, err, strings.TrimSpace(res.Stderr))
 	}
-	copied[s.Dir()] = a.Root
-	b, _ := json.MarshalIndent(copied, "", "  ")
-	_, err := c.F.WriteFile(StateFile, append(b, '\n'), 0o600)
-	return err
+	st := LoadState(c.F)
+	st.Copied[s.Dir()] = a.Root
+	return st.Save(c.F)
 }
 
 // CopyDeployKey turns ~/.ssh/id_* links into RunCloud's folder into files,
@@ -155,6 +145,7 @@ func (c *Copier) LocalDBUser(ctx context.Context, a App) error {
 	if _, err := c.R.ExecStdin(ctx, strings.Join(sql, "\n")+"\n", "mariadb", "--batch"); err != nil {
 		return fmt.Errorf("MariaDB: %s@localhost: %w", user, err)
 	}
+	c.LocalUserMade = true
 	return nil
 }
 

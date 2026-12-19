@@ -1,6 +1,8 @@
 package main
 
 import (
+	"cmp"
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -8,17 +10,26 @@ import (
 	"strings"
 
 	"tuimgmt/internal/bootstrap"
+	"tuimgmt/internal/certs"
+	"tuimgmt/internal/mariadb"
 	"tuimgmt/internal/runcloud"
 	"tuimgmt/internal/sites"
+	"tuimgmt/internal/supervisor"
 	"tuimgmt/internal/sys"
 )
 
 // runImport is `tuimgmt import runcloud [copy]`: moving a server off RunCloud.
 func runImport(args []string) error {
 	usage := fmt.Errorf(`usage: tuimgmt import runcloud            what the import would do (only reads)
-       tuimgmt import runcloud copy [app…]  copy the apps' files into /home/<user>/htdocs/<domain>,
+       tuimgmt import runcloud copy [app…]  only copy the apps' files into /home/<user>/htdocs/<domain>,
                                             deploy keys into ~/.ssh, database users for localhost
-RunCloud keeps serving the apps meanwhile; copy can run again to sync before the cutover`)
+       tuimgmt import runcloud stage        copy + tuimgmt's setup, PHP, sites and certificates,
+                                            packages for the cutover and a rollback (RunCloud keeps serving)
+       tuimgmt import runcloud check        tuimgmt's nginx on ports 18080/18443 next to RunCloud's, both asked
+       tuimgmt import runcloud cutover      RunCloud stops, nginx/ufw/setup take over (rolled back if it fails)
+       tuimgmt import runcloud rollback     back to RunCloud after a cutover
+       tuimgmt import runcloud cleanup      remove RunCloud for good: packages, folders, ACLs, DB users for '%%'
+Every step but cleanup can run again`)
 	if len(args) == 0 || args[0] != "runcloud" {
 		return usage
 	}
@@ -45,13 +56,7 @@ RunCloud keeps serving the apps meanwhile; copy can run again to sync before the
 	sm, _, _ := managers(true) // only to list the installed PHP versions
 	installed := sm.PHPVersions()
 
-	type planned struct {
-		app   runcloud.App
-		site  sites.Site
-		notes []string
-		err   error
-	}
-	var plan []planned
+	var plan []runcloud.Planned
 	for _, a := range apps {
 		vs := installed
 		if len(vs) == 0 { // setup installs PHP: MinPHP or what the app has, if newer
@@ -61,21 +66,21 @@ RunCloud keeps serving the apps meanwhile; copy can run again to sync before the
 			}
 		}
 		s, notes, err := a.Site(vs)
-		plan = append(plan, planned{a, s, notes, err})
+		plan = append(plan, runcloud.Planned{App: a, Site: s, Notes: notes, Err: err})
 	}
 
 	if len(pos) == 0 || pos[0] == "plan" {
 		for _, p := range plan {
-			a := p.app
+			a := p.App
 			fmt.Printf("%s (%s stack", a.Name, a.Stack)
 			if a.PHPVersion != "" {
 				fmt.Printf(", PHP %s", a.PHPVersion)
 			}
 			fmt.Printf(", user %s)\n  from %s\n", a.User, a.Root)
-			if p.err != nil {
-				fmt.Printf("  NOT IMPORTED: %v\n", p.err)
+			if p.Err != nil {
+				fmt.Printf("  NOT IMPORTED: %v\n", p.Err)
 			} else {
-				s := p.site
+				s := p.Site
 				fmt.Printf("  to   %s  (%s site", s.Dir(), s.Type)
 				if s.PHPVersion != "" {
 					fmt.Printf(", PHP %s", s.PHPVersion)
@@ -89,36 +94,70 @@ RunCloud keeps serving the apps meanwhile; copy can run again to sync before the
 					fmt.Printf("  database %s (user %s) stays where it is\n", db, u)
 				}
 			}
-			for _, n := range append(p.notes, a.Notes...) {
+			for _, n := range append(p.Notes, a.Notes...) {
 				fmt.Println("  - " + n)
 			}
 			fmt.Println()
 		}
-		fmt.Println("Next: tuimgmt import runcloud copy (RunCloud keeps serving the apps)")
+		st := runcloud.LoadState(f)
+		fmt.Printf("Import phase: %s\n", cmp.Or(st.Phase, "not started"))
+		fmt.Println("Next: " + map[string]string{"": "tuimgmt import runcloud stage (RunCloud keeps serving the apps)",
+			runcloud.PhaseStaged:  "tuimgmt import runcloud check, then cutover",
+			runcloud.PhaseCutover: "check the sites; then tuimgmt import runcloud cleanup (or rollback)",
+			runcloud.PhaseCleaned: "nothing; the import is done"}[st.Phase])
 		return nil
 	}
-	if pos[0] != "copy" {
-		return usage
-	}
 	if !sys.IsRoot() && !*dryRun {
-		return fmt.Errorf("must run as root: sudo tuimgmt import runcloud copy")
+		return fmt.Errorf("must run as root: sudo tuimgmt import runcloud %s", pos[0])
+	}
+	if pos[0] != "copy" {
+		if *dryRun {
+			return fmt.Errorf("--dry-run only works with copy")
+		}
+		paths := sys.DefaultPaths()
+		lock, err := sys.AcquireLock(paths.LockFile) // no TUI meanwhile
+		if err != nil {
+			return err
+		}
+		defer lock.Release()
+		logf := func(l string) { fmt.Println("  " + l) }
+		im := &runcloud.Importer{R: r, F: f, Log: logf, Plan: plan,
+			Sites: func(r sys.Runner) *sites.Manager {
+				sm := sitesOn(r, f)
+				sm.Log = logf
+				return sm
+			},
+			Setup:   func(ctx context.Context, r sys.Runner, o bootstrap.Options) error { return setupWith(ctx, r, f, o) },
+			Options: bootstrap.Detected(r, f, paths.StateFile),
+		}
+		run := map[string]func(context.Context) error{"stage": im.Stage, "check": im.Check, "cutover": im.Cutover,
+			"rollback": im.Rollback, "cleanup": im.Cleanup}[pos[0]]
+		if run == nil {
+			return usage
+		}
+		err = run(ctx)
+		audit(false, "import runcloud "+pos[0], err)
+		if err == nil {
+			fmt.Printf("import runcloud %s: done\n", pos[0])
+		}
+		return err
 	}
 	c := &runcloud.Copier{R: r, F: f, Log: func(l string) { fmt.Println("  " + l) }}
 	var failed []string
 	for _, p := range plan {
-		if len(pos) > 1 && !slices.Contains(pos[1:], p.app.Name) && !slices.Contains(pos[1:], p.site.Domain) {
+		if len(pos) > 1 && !slices.Contains(pos[1:], p.App.Name) && !slices.Contains(pos[1:], p.Site.Domain) {
 			continue
 		}
-		if p.err != nil {
-			fmt.Printf("%s: skipped: %v\n", p.app.Name, p.err)
+		if p.Err != nil {
+			fmt.Printf("%s: skipped: %v\n", p.App.Name, p.Err)
 			continue
 		}
-		fmt.Printf("%s → %s\n", p.app.Name, p.site.Dir())
-		err := c.Copy(ctx, p.app, p.site)
-		audit(*dryRun, "import runcloud copy "+p.app.Name+" → "+p.site.Dir(), err)
+		fmt.Printf("%s → %s\n", p.App.Name, p.Site.Dir())
+		err := c.Copy(ctx, p.App, p.Site)
+		audit(*dryRun, "import runcloud copy "+p.App.Name+" → "+p.Site.Dir(), err)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", p.app.Name, err)
-			failed = append(failed, p.app.Name)
+			fmt.Fprintf(os.Stderr, "%s: %v\n", p.App.Name, err)
+			failed = append(failed, p.App.Name)
 		}
 	}
 	printPlanned(d)
@@ -126,4 +165,46 @@ RunCloud keeps serving the apps meanwhile; copy can run again to sync before the
 		return fmt.Errorf("not copied: %s", strings.Join(failed, ", "))
 	}
 	return nil
+}
+
+// sitesOn is managers' site manager on another runner (the import's
+// StageRunner before the cutover).
+func sitesOn(r sys.Runner, f sys.Files) *sites.Manager {
+	sm, _, _ := managers(false)
+	sup := supervisor.NewManager(r, f, false)
+	sup.Log = sm.Log
+	n := sites.NewManager(r, f, sup)
+	n.PortMin, n.PortMax = sm.PortMin, sm.PortMax
+	n.Certs = certs.NewManager(r, f, sm.Certs.Email)
+	n.Certs.Log = sm.Log
+	if n.DB = mariadb.NewIfInstalled(r, f); n.DB != nil {
+		n.DB.Log = sm.Log
+	}
+	n.PG, n.Redis, n.Tasks = sm.PG, sm.Redis, sm.Tasks
+	return n
+}
+
+// setupWith runs tuimgmt's setup (as `tuimgmt setup` does) on a runner.
+func setupWith(ctx context.Context, r sys.Runner, f sys.Files, o bootstrap.Options) error {
+	osr, err := sys.ReadOSRelease()
+	if err != nil {
+		return err
+	}
+	e := &bootstrap.Env{Paths: sys.DefaultPaths(), OS: osr, Version: version, Runner: r, Files: f}
+	e.SSHPorts = sys.SSHPorts(ctx, r)
+	steps := bootstrap.Steps(o)
+	events := make(chan bootstrap.Event, 64)
+	go func() { _ = bootstrap.Run(ctx, e, o, events) }()
+	var final error
+	for ev := range events {
+		switch ev.Kind {
+		case bootstrap.StepStarted:
+			fmt.Printf("  -> [%d/%d] %s\n", ev.Step+1, len(steps), steps[ev.Step].Name)
+		case bootstrap.LogLine:
+			fmt.Println("       " + ev.Line)
+		case bootstrap.Finished:
+			final = ev.Err
+		}
+	}
+	return final
 }
