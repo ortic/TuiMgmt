@@ -24,9 +24,12 @@ var (
 	styleErr         = lipgloss.NewStyle().Foreground(colErr)
 	styleBold        = lipgloss.NewStyle().Bold(true)
 	styleSection     = lipgloss.NewStyle().Bold(true).Foreground(colAccent)
-	styleBadge       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(colWarn).Padding(0, 1)
+	// No Bold on black text: many terminals (Windows Terminal by default)
+	// show bold color 0 as bright black, i.e. gray, which is unreadable on
+	// a colored background. Selections use white on normal blue instead.
+	styleBadge       = lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(colWarn).Padding(0, 1)
 	styleMenuItem    = lipgloss.NewStyle().Padding(0, 1)
-	styleMenuActive  = lipgloss.NewStyle().Padding(0, 1).Bold(true).Foreground(lipgloss.Color("0")).Background(colAccent)
+	styleMenuActive  = lipgloss.NewStyle().Padding(0, 1).Bold(true).Foreground(lipgloss.Color("15")).Background(lipgloss.Color("4"))
 	styleMenuCurrent = lipgloss.NewStyle().Padding(0, 1).Bold(true).Foreground(colAccent)
 )
 
