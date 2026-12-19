@@ -132,6 +132,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.active, m.focusMain = i, true
 			}
 		}
+	case tea.MouseMsg:
+		return m.handleMouse(msg)
 	case tea.KeyMsg:
 		if m.wizard != nil {
 			return m.wizardKey(msg)
@@ -235,7 +237,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, c
 }
 
-func (m Model) View() string {
+func (m Model) View() string { return stripMarks(m.frame()) }
+
+// frame is the view with the row marks of the tables (see mouse.go).
+func (m Model) frame() string {
 	if m.width == 0 {
 		return "starting…"
 	}
@@ -347,6 +352,8 @@ func (m Model) helpView() string {
 		{"r", "refresh"},
 		{"?", "show / hide this help"},
 		{"q / ctrl+c", "quit"},
+		{"mouse", "click the menu or a row (again: open), wheel scrolls"},
+		{"shift+drag", "select text (or start with --no-mouse)"},
 	}
 	for _, r := range rows {
 		fmt.Fprintf(&b, "  %s  %s\n", styleBold.Render(fmt.Sprintf("%-12s", r[0])), r[1])

@@ -388,10 +388,13 @@ The container is `tuimgmt-itest-<V>`; with `ITEST_NAME=<name>` every script uses
 | `--force` | start on an OS that isn't Debian 12/13 or Ubuntu 24.04/26.04 |
 | `--bootstrap` | open the setup wizard even if the server is set up |
 | `--no-bootstrap` | don't open the wizard on a server that isn't set up |
+| `--no-mouse` | leave the mouse to the terminal, for plain text selection |
 | `--version` | print the version |
 
 ## Keys
 
 `↑↓`/`jk` move · `enter` open · `esc` back to the menu · `tab` switch panel · `1`…`9`, `0` jump to a screen · `r` refresh · `?` help · `q` quit
+
+Mouse: click a menu entry to open its screen, click a row of a list to select it and click it again to open it (like `enter`); the wheel scrolls the menu or the screen under the pointer. While tuimgmt has the mouse, hold `shift` (on macOS: `fn` or `option`, depending on the terminal) to select text, or start it with `--no-mouse`.
 
 In the lists of Sites, Apps, Users, MariaDB and Logs, `/` filters: the list narrows with each key you type, `enter` keeps the filter, and `esc` clears it (a second `esc` goes back to the menu).

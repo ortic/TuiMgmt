@@ -89,7 +89,7 @@ func run() error {
 			return sub(os.Args[2:])
 		}
 	}
-	showVersion, dryRun, dev, force, bootstrapF, noBootstrap := defineFlags()
+	showVersion, dryRun, dev, force, bootstrapF, noBootstrap, noMouse := defineFlags()
 	flag.Usage = func() {
 		fmt.Fprint(flag.CommandLine.Output(), overview)
 		flag.PrintDefaults()
@@ -154,17 +154,22 @@ func run() error {
 		Wizard:       (!bootstrapped || *bootstrapF) && !*noBootstrap,
 		Lenient:      *dev || *force,
 	})
-	_, err = tea.NewProgram(m, tea.WithAltScreen()).Run()
+	opts := []tea.ProgramOption{tea.WithAltScreen()}
+	if !*noMouse {
+		opts = append(opts, tea.WithMouseCellMotion())
+	}
+	_, err = tea.NewProgram(m, opts...).Run()
 	return err
 }
 
 func userFromDomain(d string) string { return validate.UserFromDomain(d) }
 
-func defineFlags() (showVersion, dryRun, dev, force, bootstrap, noBootstrap *bool) {
+func defineFlags() (showVersion, dryRun, dev, force, bootstrap, noBootstrap, noMouse *bool) {
 	return flag.Bool("version", false, "print the version and exit"),
 		flag.Bool("dry-run", false, "show what would change, change nothing"),
 		flag.Bool("dev", false, "development mode: no root or OS checks, implies --dry-run, state in a temp folder"),
 		flag.Bool("force", false, "start on an OS that isn't a supported Debian version"),
 		flag.Bool("bootstrap", false, "run the setup wizard even if the server is set up"),
-		flag.Bool("no-bootstrap", false, "don't start the setup wizard on a server that isn't set up")
+		flag.Bool("no-bootstrap", false, "don't start the setup wizard on a server that isn't set up"),
+		flag.Bool("no-mouse", false, "leave the mouse to the terminal (plain text selection); otherwise hold shift to select text")
 }

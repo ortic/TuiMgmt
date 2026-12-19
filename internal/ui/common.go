@@ -177,6 +177,7 @@ func table(cols []column, rows [][]string, cursor int, offset *int, width, heigh
 	}
 	*offset = max(0, min(*offset, len(rows)-room))
 	for i := *offset; i < min(len(rows), *offset+room); i++ {
+		b.WriteString(rowMark(i, cursor))
 		if i == cursor {
 			plain := make([]string, len(rows[i]))
 			for j, v := range rows[i] {
