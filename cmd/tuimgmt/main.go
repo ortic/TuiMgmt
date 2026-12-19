@@ -54,6 +54,7 @@ const overview = `tuimgmt manages this Debian server: start it without arguments
   settings   email, app ports, automatic updates, upgrade, PostgreSQL, Redis
   update     update tuimgmt itself
   repair     bring what an older tuimgmt wrote up to date
+  import     move a RunCloud server's web apps into tuimgmt's layout (import runcloud)
 
 "tuimgmt <command>" without arguments shows its usage. Flags of the TUI:
 `
@@ -70,7 +71,7 @@ func run() error {
 		return tasks.Exec(os.Args[2:])
 	}
 	if len(os.Args) > 1 {
-		sub := map[string]func([]string) error{"setup": runSetup, "site": runSite, "app": runApp, "cert": runCert, "fw": runFW, "ban": runBan, "db": runDB, "user": runUser, "sftp": runSFTP, "php": runPHP, "settings": runSettings, "update": runUpdate, "backup": runBackup, "alerts": runAlerts, "task": runTask, "repair": runRepair}[os.Args[1]]
+		sub := map[string]func([]string) error{"setup": runSetup, "site": runSite, "app": runApp, "cert": runCert, "fw": runFW, "ban": runBan, "db": runDB, "user": runUser, "sftp": runSFTP, "php": runPHP, "settings": runSettings, "update": runUpdate, "backup": runBackup, "alerts": runAlerts, "task": runTask, "repair": runRepair, "import": runImport}[os.Args[1]]
 		if sub != nil {
 			if len(os.Args) == 2 && !slices.Contains([]string{"setup", "update", "repair"}, os.Args[1]) {
 				return sub(nil) // its usage

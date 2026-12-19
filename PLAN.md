@@ -338,6 +338,19 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Password and allowed addresses work for redirects; the app doesn't see the password; the last user can't be removed; `--allow ""` is refused
 - [x] Deleting a site goes on when certbot can't delete the certificate; its tasks go first
 
+## 25. Import from RunCloud (started 2026-12-19)
+
+Move a RunCloud server (Ubuntu, nginx-rc, apache2-rc, php*rc, distro MariaDB/Supervisor/fail2ban, firewalld) into tuimgmt's layout on the same machine. RunCloud keeps serving until a single cutover. First server: the one with `demo-app` (see `.agora/memory.md`). PHP versions older than `MinPHP` become MinPHP (8.2 → 8.3, accepted by the user).
+
+- [x] `internal/runcloud`: scan web apps from `/etc/nginx-rc/conf.d/<app>*`, `/etc/php<XY>rc/fpm.d/<app>.conf`, `.env`; stack (hybrid/native/proxy/static), domains (preview `*.runcloud.link` dropped), certificates, limits, deploy key links, crontabs, `extra.d` files, Supervisor programs, `.htaccess` lines beyond Laravel's. Test data: the real server's configs
+- [x] `tuimgmt import runcloud`: the plan (only reads)
+- [x] `tuimgmt import runcloud copy [app…]`: files into `/home/<user>/htdocs/<domain>` as the user (rsync, again before the cutover syncs), deploy key link → file, `<dbuser>@localhost` with the password hash and grants of `@'%'`. Test: `test/itest-runcloud.sh V` after itest.sh
+- [ ] Stage: install tuimgmt's packages while nginx-rc holds 80/443 (nginx installed but not started: policy-rc.d; setup's port check knows RunCloud), PHP from sury + `imagick` (an extension list per site/import), ImageMagick's PDF policy kept; write vhosts, pools, Supervisor programs; check them on a staging nginx on other ports (`curl -H Host:` against a copy of the vhosts with other `listen`s)
+- [ ] Certificates before the cutover: `certbot certonly --webroot -w /opt/RunCloud/letsencrypt` (RunCloud's vhosts serve that folder), so HTTPS has no gap
+- [ ] Cutover (`import runcloud cutover`): last `copy`; stop + disable runcloud-agent, nginx-rc, apache2-rc, php*rc-fpm; start nginx/FPM; firewalld → ufw (same ports, SSH first); fail2ban jails; MariaDB to 127.0.0.1 (drop RunCloud's `99-server.cnf`) and drop the `@'%'` users; `tuimgmt repair`/setup run; check every site answers
+- [ ] Rollback (`import runcloud rollback`): the reverse while RunCloud's packages are still there
+- [ ] Clean-up later, by hand or a command: purge RunCloud's packages, `/opt/RunCloud`, `~/webapps`, `~/logs`, group `users-rc` and the ACLs
+
 ---
 
 ## Milestones
