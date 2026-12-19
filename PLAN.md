@@ -352,7 +352,8 @@ Move a RunCloud server (Ubuntu, nginx-rc, apache2-rc, php*rc, distro MariaDB/Sup
 - [x] `rollback`: files synced back, RunCloud's debs installed again, settings and modes restored, services as they were
 - [x] `cleanup`: purge RunCloud's packages (+ firewalld), apt sources, set-aside files, /opt/RunCloud and logs → /var/backups/tuimgmt/runcloud, app folders, ACLs, users-rc, user runcloud, `'%'` DB users
 - Tests: `test/itest-runcloud-cutover.sh V` (own container; fake RunCloud packages with the real relations from a local apt repo; covers a failing cutover). Not covered in a container: certificates through RunCloud's webroot (unit test of the rewrite only), firewalld.
-- [ ] Run it on the real server (the first server) — waiting for the user's go
+- [x] Real server (the first server), 2026-12-20: backup in /root/runcloud-backup-20261220 (app.tar, DB dump, DB user, configs; DB + configs also in ~/backups on the dev env), stage, check (identical answers), cutover. Bug found: stopping firewalld stopped fail2ban (PartOf=firewalld.service) and ufw's rules → cutover now restarts both and checks them; the test runs a real firewalld
+- [ ] Clean-up on the real server, once the site has run on tuimgmt for a while (rollback stays possible until then)
 ---
 
 ## Milestones

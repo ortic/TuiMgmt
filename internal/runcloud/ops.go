@@ -485,6 +485,19 @@ func (im *Importer) Cutover(ctx context.Context) (err error) {
 		if _, err := im.exec(ctx, "systemctl", "disable", "--now", "firewalld.service"); err != nil {
 			return err
 		}
+		// Stopping firewalld takes fail2ban along (PartOf=firewalld.service
+		// on Ubuntu) and ufw's rules: start both again.
+		for _, u := range []string{"ufw", "fail2ban"} {
+			if _, err := im.exec(ctx, "systemctl", "restart", u); err != nil {
+				return err
+			}
+		}
+	}
+	if res, err := im.R.Query(ctx, "ufw", "status"); err != nil || !strings.Contains(res.Stdout, "Status: active") {
+		return fmt.Errorf("ufw isn't active after the setup: %s", strings.TrimSpace(res.Stdout))
+	}
+	if !im.unitIs(ctx, "is-active", "fail2ban.service") {
+		return fmt.Errorf("fail2ban isn't running after the setup")
 	}
 	var bad []string
 	sm := im.Sites(im.R)

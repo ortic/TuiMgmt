@@ -26,7 +26,7 @@ active() { [ "$(x systemctl is-active "$1" 2>/dev/null || true)" = active ]; }
 installed() { x dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null | grep -qx installed; }
 
 echo "=== a RunCloud server"
-x sh -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mariadb-server python3-minimal apt-utils acl rsync >/dev/null'
+x sh -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mariadb-server python3-minimal apt-utils acl rsync firewalld fail2ban >/dev/null && systemctl enable --now firewalld && firewall-cmd -q --permanent --add-port=22/tcp --add-port=80/tcp --add-port=443/tcp && firewall-cmd -q --reload'
 x sh -s <<'EOF'
 set -e
 mkdeb() { # name depends conflicts unit-command
@@ -75,6 +75,7 @@ systemctl restart mariadb
 mariadb -e "CREATE DATABASE $U; CREATE USER '$U'@'%' IDENTIFIED BY 'pw-demo'; GRANT ALL ON $U.* TO '$U'@'%'"
 EOF
 active nginx-rc || fail "fake nginx-rc not running"
+active firewalld || fail "firewalld not running"
 get 80 | grep -q index.php || fail "RunCloud doesn't serve"
 
 echo "=== plan + stage"
@@ -117,6 +118,8 @@ active nginx || fail "nginx not running"
 get 80 | grep -q "demo-php 8\." || fail "the site doesn't answer through tuimgmt"
 [ "$(x stat -c %a /home/$U)" = 750 ] || fail "home mode"
 x sh -c 'ufw status | grep -q "Status: active"' || fail "ufw"
+active fail2ban || fail "fail2ban not running after the cutover (firewalld took it along?)"
+active firewalld && fail "firewalld still running"
 x sh -c 'ss -ltn | grep -q "127.0.0.1:3306"' || fail "MariaDB isn't on 127.0.0.1 only"
 x test -f /etc/mysql/mariadb.conf.d/99-server.cnf.runcloud-import || fail "99-server.cnf not set aside"
 [ "$(x cat /home/$U/.ssh/id_rsa)" = KEY ] || fail "deploy key"
@@ -130,10 +133,13 @@ get 80 | grep -q index.php || fail "RunCloud doesn't serve after the rollback"
 [ "$(x cat $W/storage/new.txt)" = after-cutover ] || fail "files written after the cutover not synced back"
 [ "$(x stat -c %a /home/$U)" = 755 ] || fail "home mode not restored"
 x sh -c 'ufw status | grep -q "Status: inactive"' || fail "ufw still on"
+active firewalld || fail "firewalld not back"
 
 echo "=== cutover again + clean-up"
 t import runcloud cutover > /tmp/rcc-cut2.log 2>&1 || { tail -30 /tmp/rcc-cut2.log; fail "cutover again"; }
 get 80 | grep -q "demo-php" || fail "site after the second cutover"
+active fail2ban || fail "fail2ban after the second cutover"
+x sh -c 'ufw status | grep -q "Status: active"' || fail "ufw after the second cutover"
 t import runcloud cleanup > /tmp/rcc-clean.log 2>&1 || { tail -30 /tmp/rcc-clean.log; fail cleanup; }
 for p in runcloud-agent nginx-rc apache2-rc php82rc php82rc-pecl-imagick; do
   x dpkg-query -W -f='${db:Status-Status}' $p 2>/dev/null | grep -q . && [ "$(x dpkg-query -W -f='${db:Status-Status}' $p)" != not-installed ] && fail "$p left"
