@@ -311,6 +311,16 @@ func (m *Manager) log(format string, a ...any) {
 	}
 }
 
+// MainConf is the distribution's supervisord.conf. supervisorctl is always
+// pointed at it: without -c it reads /etc/supervisord.conf first, which
+// another panel may have left with another socket (RunCloud did).
+const MainConf = "/etc/supervisor/supervisord.conf"
+
+// ctl runs supervisorctl with MainConf.
+func (m *Manager) ctl(ctx context.Context, args ...string) (sys.Result, error) {
+	return m.exec(ctx, "supervisorctl", append([]string{"-c", MainConf}, args...)...)
+}
+
 func (m *Manager) exec(ctx context.Context, name string, args ...string) (sys.Result, error) {
 	m.log("$ %s", sys.CommandLine(name, args...))
 	res, err := m.R.Exec(ctx, name, args...)
@@ -358,7 +368,7 @@ func (m *Manager) Get(name string) (Program, bool) {
 
 // Status asks supervisord; the result is keyed by program (group) name.
 func (m *Manager) Status(ctx context.Context) (map[string][]Status, error) {
-	res, err := m.R.Query(ctx, "supervisorctl", "status")
+	res, err := m.R.Query(ctx, "supervisorctl", "-c", MainConf, "status")
 	var ee *sys.ExitError
 	// Exit code 3: some program isn't running, the output is fine.
 	if err != nil && !(errors.As(err, &ee) && ee.Result.ExitCode == 3) {
@@ -421,10 +431,10 @@ func (m *Manager) Apply(ctx context.Context, p Program) (bool, error) {
 	if err != nil || !changed {
 		return false, err
 	}
-	if _, err := m.exec(ctx, "supervisorctl", "reread"); err != nil {
+	if _, err := m.ctl(ctx, "reread"); err != nil {
 		return true, errors.Join(err, tx.Rollback())
 	}
-	if _, err := m.exec(ctx, "supervisorctl", "update", p.Name); err != nil {
+	if _, err := m.ctl(ctx, "update", p.Name); err != nil {
 		return true, err
 	}
 	if !autostart {
@@ -451,13 +461,13 @@ func (m *Manager) Control(ctx context.Context, action, name string) error {
 			return err
 		}
 	}
-	_, err := m.exec(ctx, "supervisorctl", action, name+":*")
+	_, err := m.ctl(ctx, action, name+":*")
 	return err
 }
 
 // Remove stops a program and deletes its config.
 func (m *Manager) Remove(ctx context.Context, p Program) error {
-	_, _ = m.exec(ctx, "supervisorctl", "stop", p.Name+":*") // may not run
+	_, _ = m.ctl(ctx, "stop", p.Name+":*") // may not run
 	conf := p.Conf
 	if conf == "" {
 		conf = m.ConfPath(p.Name)
@@ -465,10 +475,10 @@ func (m *Manager) Remove(ctx context.Context, p Program) error {
 	if _, err := m.F.Remove(conf); err != nil {
 		return err
 	}
-	if _, err := m.exec(ctx, "supervisorctl", "reread"); err != nil {
+	if _, err := m.ctl(ctx, "reread"); err != nil {
 		return err
 	}
-	_, err := m.exec(ctx, "supervisorctl", "update", p.Name)
+	_, err := m.ctl(ctx, "update", p.Name)
 	return err
 }
 

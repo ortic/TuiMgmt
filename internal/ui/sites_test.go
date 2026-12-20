@@ -126,7 +126,7 @@ func TestAppsScreen(t *testing.T) {
 	os.WriteFile(filepath.Join(root, "etc/supervisor/conf.d/old.conf"), []byte("[program:old]\ncommand=/bin/old\nuser=bob\n"), 0o644)
 	f := &sys.FakeRunner{}
 	f.Default(sys.Result{})
-	f.On("supervisorctl status", sys.Result{ExitCode: 3, Stdout: "old FATAL Exited too quickly (process log may have details)\n"})
+	f.On("supervisorctl -c /etc/supervisor/supervisord.conf status", sys.Result{ExitCode: 3, Stdout: "old FATAL Exited too quickly (process log may have details)\n"})
 	var s Screen = newAppsScreen(Deps{Runner: f, Files: sys.NewRealFiles(root, ""), Paths: sys.PathsUnder(root)})
 	s = runCmds(t, s, s.Init())
 	v := s.View(90, 20)
@@ -144,7 +144,7 @@ func TestAppsScreen(t *testing.T) {
 	}
 	s, cmd = s.Update(press("t"))
 	_ = runCmds(t, s, cmd)
-	if !strings.Contains(strings.Join(f.Calls(), "\n"), "supervisorctl restart 'old:*'") {
+	if !strings.Contains(strings.Join(f.Calls(), "\n"), "supervisorctl -c /etc/supervisor/supervisord.conf restart 'old:*'") {
 		t.Fatal("restart not run")
 	}
 }

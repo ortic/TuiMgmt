@@ -94,7 +94,7 @@ func TestCreateListDelete(t *testing.T) {
 	calls := strings.Join(f.Calls(), "\n")
 	for _, want := range []string{"useradd --create-home --home-dir /home/shop --shell /usr/sbin/nologin --user-group shop",
 		"usermod -aG shop www-data", `runuser -u shop -- sh -c 'install -d -m 750 -- "$@"' sh /home/shop/htdocs /home/shop/htdocs/shop.ch /home/shop/htdocs/shop.ch/public /home/shop/htdocs/shop.ch/app`,
-		"nginx -t", "systemctl reload nginx", "supervisorctl update shop-ch"} {
+		"nginx -t", "systemctl reload nginx", "supervisorctl -c /etc/supervisor/supervisord.conf update shop-ch"} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("missing %q in\n%s", want, calls)
 		}

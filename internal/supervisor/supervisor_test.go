@@ -70,7 +70,7 @@ func deployEnv(t *testing.T, healthy bool) (*Manager, *sys.FakeRunner, Program, 
 	os.WriteFile(filepath.Join(root, "tmp-server"), []byte("new"), 0o755)
 	f := &sys.FakeRunner{}
 	f.Default(sys.Result{})
-	f.On("supervisorctl status", sys.Result{Stdout: "shop RUNNING pid 1, uptime 0:00:03\n"})
+	f.On("supervisorctl -c /etc/supervisor/supervisord.conf status", sys.Result{Stdout: "shop RUNNING pid 1, uptime 0:00:03\n"})
 	m := &Manager{R: f, F: sys.NewRealFiles(root, ""), Dir: "/etc/supervisor/conf.d", Wait: time.Second,
 		HTTPGet: func(context.Context, string) (int, error) {
 			if healthy {
@@ -93,7 +93,7 @@ func TestDeploy(t *testing.T) {
 	calls := strings.Join(f.Calls(), "\n")
 	for _, want := range []string{"runuser -u shop -- sh -c",
 		"sh /home/shop/app/server.new /home/shop/app/server /home/shop/app/server.prev stdin",
-		"supervisorctl restart 'shop:*'"} {
+		"supervisorctl -c /etc/supervisor/supervisord.conf restart 'shop:*'"} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("missing %q:\n%s", want, calls)
 		}
@@ -119,14 +119,14 @@ func TestDeployRollsBack(t *testing.T) {
 
 func TestStatusExitCode3(t *testing.T) {
 	f := &sys.FakeRunner{}
-	f.On("supervisorctl status", sys.Result{ExitCode: 3, Stdout: "a STOPPED Dec 16\n"})
+	f.On("supervisorctl -c /etc/supervisor/supervisord.conf status", sys.Result{ExitCode: 3, Stdout: "a STOPPED Dec 16\n"})
 	m := &Manager{R: f}
 	st, err := m.Status(context.Background())
 	if err != nil || st["a"][0].State != "STOPPED" {
 		t.Fatalf("%v %v", st, err)
 	}
 	f2 := &sys.FakeRunner{}
-	f2.On("supervisorctl status", sys.Result{ExitCode: 4, Stdout: "unix:///var/run/supervisor.sock no such file"})
+	f2.On("supervisorctl -c /etc/supervisor/supervisord.conf status", sys.Result{ExitCode: 4, Stdout: "unix:///var/run/supervisor.sock no such file"})
 	var ee *sys.ExitError
 	if _, err := (&Manager{R: f2}).Status(context.Background()); !errors.As(err, &ee) {
 		t.Fatalf("want exit error, got %v", err)
@@ -169,7 +169,7 @@ func TestDeployDataAndRollback(t *testing.T) {
 	if err := m.Rollback(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
-	if calls := strings.Join(f.Calls(), "\n"); !strings.Contains(calls, `mv -f -- "$2" "$1"`) || !strings.Contains(calls, "supervisorctl restart") {
+	if calls := strings.Join(f.Calls(), "\n"); !strings.Contains(calls, `mv -f -- "$2" "$1"`) || !strings.Contains(calls, "supervisorctl -c /etc/supervisor/supervisord.conf restart") {
 		t.Errorf("calls:\n%s", calls)
 	}
 }
