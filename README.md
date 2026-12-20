@@ -377,6 +377,8 @@ test/itest.sh 12 && test/itest-sites.sh 12 && test/itest-certs.sh 12 && test/ite
 
 The RunCloud import: `test/itest-runcloud.sh 26.04` (copy, after `itest.sh 26.04`) and `test/itest-runcloud-cutover.sh 26.04` (stage to clean-up, in its own container `tuimgmt-itest-rc-<V>` with fake RunCloud packages).
 
+GitHub runs `itest-all.sh` on all four versions (plus the MySQL tests on Ubuntu) every night, for every release tag and by hand: `.github/workflows/itest.yml` (`gh workflow run itest`).
+
 The container is `tuimgmt-itest-<V>`; with `ITEST_NAME=<name>` every script uses that one instead, so several test runs can go on at the same time.
 
 ## Flags
@@ -402,3 +404,7 @@ The status bar shows the screen's most used keys that fit, only those that apply
 Mouse: click a menu entry to open its screen, click a row of a list to select it and click it again to open it (like `enter`); the wheel scrolls the menu or the screen under the pointer. While tuimgmt has the mouse, hold `shift` (on macOS: `fn` or `option`, depending on the terminal) to select text, or start it with `--no-mouse`.
 
 In the lists of Sites, Apps, Users, MariaDB and Logs, `/` filters: the list narrows with each key you type, `enter` keeps the filter, and `esc` clears it (a second `esc` goes back to the menu).
+
+## License
+
+MIT or Apache-2.0, at your option: see `LICENSE-MIT` and `LICENSE-APACHE`.

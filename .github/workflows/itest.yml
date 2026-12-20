@@ -1,0 +1,42 @@
+# The integration tests (test/itest-all.sh) in Debian and Ubuntu containers with
+# systemd: every night (packages of the distributions, sury and certbot change
+# without a commit here), for every release tag, and by hand.
+name: itest
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+jobs:
+  itest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["12", "13", "24.04", "26.04"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # itest-upgrade builds an older version from the history
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          check-latest: true
+      - name: All tests on ${{ matrix.os }}
+        run: test/itest-all.sh ${{ matrix.os }}
+      - name: MySQL instead of MariaDB
+        if: ${{ !cancelled() && contains(matrix.os, '.') }}
+        run: |
+          make -s build-all
+          test/itest.sh ${{ matrix.os }} --mysql
+          for t in db backup restic; do test/itest-$t.sh ${{ matrix.os }}; done
+      - name: Logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: itest-logs-${{ matrix.os }}
+          path: /tmp/tuimgmt-itest-*.log
+          retention-days: 7
