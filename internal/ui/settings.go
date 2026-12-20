@@ -369,10 +369,12 @@ func (s *settingsScreen) key(msg tea.KeyMsg) tea.Cmd {
 	case "M":
 		f := newForm("Install MariaDB", "Install")
 		f.intro = "Installs MariaDB from the distribution's packages, listening on localhost only, and secures it (no anonymous users, no test database, root only over the unix socket). Sites then get a database with a user of their own (Sites: n or a); backups include it."
-		if s.deps.OS.ID == "ubuntu" {
-			f.intro += " For Ubuntu's MySQL instead: tuimgmt settings mysql on."
-		}
-		if fl := mariadb.Detect(s.deps.Files); fl != nil {
+		if fl := mariadb.Detect(s.deps.Files); fl == nil && s.deps.OS.ID == "ubuntu" {
+			// Debian has no MySQL packages: there the choice isn't shown
+			f.title = "Install MariaDB or MySQL"
+			f.intro = "Installs MariaDB or Ubuntu's MySQL from the distribution's packages, listening on localhost only, and secures it (no anonymous users, no test database, root only over the unix socket). Sites then get a database with a user of their own (Sites: n or a); backups include it. A server has one of the two: the other can't be installed next to it later."
+			f.choice("flavor", "Server", []string{mariadb.MariaDB.Name, mariadb.MySQL.Name}, 0, "MySQL: Ubuntu's mysql-server")
+		} else if fl != nil {
 			f.title, f.submit = fl.Name+" set-up", "Repair"
 			f.intro = "Writes tuimgmt's " + fl.Name + " settings again (localhost only), restarts " + fl.Name + " if they changed and removes anonymous users and the test database. Databases and users stay."
 		}
@@ -604,6 +606,9 @@ func (s *settingsScreen) submit() tea.Cmd {
 		fl := mariadb.Detect(s.deps.Files)
 		if fl == nil {
 			fl = mariadb.MariaDB
+			if f.has("flavor") && f.val("flavor") == mariadb.MySQL.Name {
+				fl = mariadb.MySQL
+			}
 		}
 		return s.start("install "+fl.Name, true, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
 			return bootstrap.InstallDB(ctx, e, fl)

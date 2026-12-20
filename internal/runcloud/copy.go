@@ -7,12 +7,13 @@ import (
 	"slices"
 	"strings"
 
+	"tuimgmt/internal/mariadb"
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/sys"
 )
 
 // Copier does what can be done while RunCloud still serves the apps: it
-// only adds (a site folder, a key file, a MariaDB user for localhost) and
+// only adds (a site folder, a key file, a database user for localhost) and
 // leaves RunCloud's files and users as they are.
 type Copier struct {
 	R   sys.Runner
@@ -99,9 +100,30 @@ func (c *Copier) CopyDeployKey(ctx context.Context, a App) error {
 
 var sqlName = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
 
+// dbFlavor is the server RunCloud installed: MariaDB as a rule, MySQL on
+// some. MariaDB when neither is found (the commands then say so).
+func dbFlavor(f sys.Files) *mariadb.Flavor {
+	if fl := mariadb.Detect(f); fl != nil {
+		return fl
+	}
+	return mariadb.MariaDB
+}
+
+// showUser are the statements whose output makes user@'%' again. MySQL's
+// caching_sha2_password hashes hold bytes that don't survive a terminal or
+// a text file: print_identified_with_as_hex (8.0.17 and later) prints them
+// as 0x…, which CREATE USER … AS takes back.
+func showUser(fl *mariadb.Flavor, user string) []string {
+	at := " '" + user + "'@'%'"
+	if fl == mariadb.MySQL {
+		return []string{"SET SESSION print_identified_with_as_hex = ON; SHOW CREATE USER" + at, "SHOW GRANTS FOR" + at}
+	}
+	return []string{"SHOW CREATE USER" + at, "SHOW GRANTS FOR" + at}
+}
+
 // LocalDBUser gives the app's database user an account for localhost with
 // the same password and grants as its account for '%' (RunCloud's), so the
-// account for other hosts can go once MariaDB only listens on 127.0.0.1.
+// account for other hosts can go once the server only listens on 127.0.0.1.
 func (c *Copier) LocalDBUser(ctx context.Context, a App) error {
 	db, user, host := a.Database()
 	if user == "" || (host != "localhost" && host != "127.0.0.1" && host != "") {
@@ -110,9 +132,10 @@ func (c *Copier) LocalDBUser(ctx context.Context, a App) error {
 	if !sqlName.MatchString(user) || (db != "" && !sqlName.MatchString(db)) {
 		return fmt.Errorf("database user %q: unusual name, set it up by hand", user)
 	}
-	hosts, err := c.R.Query(ctx, "mariadb", "--batch", "-N", "-e", "SELECT Host FROM mysql.user WHERE User = '"+user+"'")
+	fl := dbFlavor(c.F)
+	hosts, err := c.R.Query(ctx, fl.Client, "--batch", "-N", "-e", "SELECT Host FROM mysql.user WHERE User = '"+user+"'")
 	if err != nil {
-		return fmt.Errorf("MariaDB: %w", err)
+		return fmt.Errorf("%s: %w", fl.Name, err)
 	}
 	hs := strings.Fields(hosts.Stdout)
 	for _, h := range hs {
@@ -130,10 +153,10 @@ func (c *Copier) LocalDBUser(ctx context.Context, a App) error {
 	// SHOW CREATE USER / SHOW GRANTS carry the password hash: it only goes
 	// through stdin, never into argv or the log.
 	var sql []string
-	for _, q := range []string{"SHOW CREATE USER", "SHOW GRANTS FOR"} {
-		res, err := c.R.Query(ctx, "mariadb", "--batch", "-N", "--raw", "-e", q+" '"+user+"'@'%'")
+	for _, q := range showUser(fl, user) {
+		res, err := c.R.Query(ctx, fl.Client, "--batch", "-N", "--raw", "-e", q)
 		if err != nil {
-			return fmt.Errorf("MariaDB: %w", err)
+			return fmt.Errorf("%s: %w", fl.Name, err)
 		}
 		for _, l := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
 			if l = strings.TrimSpace(l); l != "" {
@@ -141,9 +164,12 @@ func (c *Copier) LocalDBUser(ctx context.Context, a App) error {
 			}
 		}
 	}
-	c.log("$ mariadb: %s@localhost with the password and grants of %s@'%%'", user, user)
-	if _, err := c.R.ExecStdin(ctx, strings.Join(sql, "\n")+"\n", "mariadb", "--batch"); err != nil {
-		return fmt.Errorf("MariaDB: %s@localhost: %w", user, err)
+	if len(sql) == 0 || !strings.HasPrefix(sql[0], "CREATE USER ") {
+		return fmt.Errorf("%s: SHOW CREATE USER for %s@'%%' gave no CREATE USER; set up %s@localhost by hand", fl.Name, user, user)
+	}
+	c.log("$ %s: %s@localhost with the password and grants of %s@'%%'", fl.Client, user, user)
+	if _, err := c.R.ExecStdin(ctx, strings.Join(sql, "\n")+"\n", fl.Client, "--batch"); err != nil {
+		return fmt.Errorf("%s: %s@localhost: %w", fl.Name, user, err)
 	}
 	c.LocalUserMade = true
 	return nil

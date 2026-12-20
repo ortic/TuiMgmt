@@ -11,6 +11,7 @@ import (
 
 	"tuimgmt/internal/bootstrap"
 	"tuimgmt/internal/fail2ban"
+	"tuimgmt/internal/mariadb"
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/sys"
 	"tuimgmt/internal/validate"
@@ -73,6 +74,11 @@ func (im *Importer) ready() []Planned {
 func (im *Importer) options(staged bool) bootstrap.Options {
 	o := im.Options
 	o.Staged, o.Firewall = staged, true
+	// the server keeps the database server RunCloud installed: never
+	// MariaDB next to a MySQL (or the reverse), whatever the caller chose
+	if fl := mariadb.Detect(im.F); fl != nil {
+		o.MariaDB, o.MySQL = true, fl == mariadb.MySQL
+	}
 	for _, p := range im.ready() {
 		if v := p.Site.PHPVersion; v != "" && !slices.Contains(o.PHPVersions, v) {
 			o.PHP, o.PHPVersions = true, append(o.PHPVersions, v)
@@ -389,9 +395,14 @@ func (im *Importer) unitIs(ctx context.Context, verb, unit string) bool {
 	return s == "active" || s == "enabled"
 }
 
-// asideFiles are RunCloud's settings that clash with tuimgmt's: MariaDB on
-// every address, fail2ban jails for RunCloud's agent with iptables.
-var asideFiles = []string{"/etc/mysql/mariadb.conf.d/99-server.cnf", "/etc/fail2ban/jail.local"}
+// asideFiles are RunCloud's settings that clash with tuimgmt's: MariaDB (or
+// MySQL) on every address, fail2ban jails for RunCloud's agent with
+// iptables. Only those that exist are moved.
+var asideFiles = []string{
+	path.Join(path.Dir(mariadb.MariaDB.ConfPath), "99-server.cnf"),
+	path.Join(path.Dir(mariadb.MySQL.ConfPath), "99-server.cnf"),
+	"/etc/fail2ban/jail.local",
+}
 
 const asideSuffix = ".runcloud-import"
 
@@ -564,7 +575,7 @@ func (im *Importer) Rollback(ctx context.Context) error {
 		}
 	}
 	im.log("== RunCloud's settings")
-	for _, f := range []string{"/etc/mysql/mariadb.conf.d/99-tuimgmt.cnf", fail2ban.ConfPath} {
+	for _, f := range []string{mariadb.MariaDB.ConfPath, mariadb.MySQL.ConfPath, fail2ban.ConfPath} {
 		if im.F.Exists(f) {
 			if _, err := im.exec(ctx, "mv", "-f", "--", f, f+".tuimgmt-off"); err != nil {
 				return err
@@ -591,7 +602,7 @@ func (im *Importer) Rollback(ctx context.Context) error {
 		return err
 	}
 	var errs []error
-	for _, u := range []string{"mariadb", "fail2ban"} {
+	for _, u := range []string{dbFlavor(im.F).Service, "fail2ban"} {
 		if im.unitIs(ctx, "is-enabled", u) {
 			if _, err := im.exec(ctx, "systemctl", "restart", u); err != nil {
 				errs = append(errs, err)
@@ -712,12 +723,13 @@ func (im *Importer) Cleanup(ctx context.Context) error {
 		}
 		_, _ = im.R.Exec(ctx, "gpasswd", "-d", u, "users-rc")
 	}
+	cl := dbFlavor(im.F).Client
 	for _, u := range st.DBUsers {
 		if !sqlName.MatchString(u) {
 			continue
 		}
-		im.log("$ mariadb: DROP USER %s@'%%'", u)
-		if _, err := im.R.ExecStdin(ctx, "DROP USER IF EXISTS '"+u+"'@'%';\n", "mariadb", "--batch"); err != nil {
+		im.log("$ %s: DROP USER %s@'%%'", cl, u)
+		if _, err := im.R.ExecStdin(ctx, "DROP USER IF EXISTS '"+u+"'@'%';\n", cl, "--batch"); err != nil {
 			errs = append(errs, err)
 		}
 	}

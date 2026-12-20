@@ -101,3 +101,50 @@ func TestSettingsBackupRemote(t *testing.T) {
 		t.Fatalf("bad target:\n%s", s.View(100, 30))
 	}
 }
+
+// On Ubuntu a server without a database server gets the choice between
+// MariaDB and MySQL; Debian only has MariaDB; an installed one is repaired.
+func TestSettingsInstallMySQL(t *testing.T) {
+	root := t.TempDir()
+	files := sys.NewRealFiles(root, "")
+	f := &sys.FakeRunner{}
+	f.Default(sys.Result{})
+	deps := Deps{Runner: f, Files: files, Paths: sys.PathsUnder(root), OS: sys.OSRelease{ID: "debian"}}
+	ss := newSettingsScreen(deps)
+	var s Screen = ss
+	s = runCmds(t, s, s.Init())
+	s, _ = s.Update(press("M"))
+	if ss.form == nil || ss.form.has("flavor") {
+		t.Fatalf("Debian offers MySQL:\n%s", s.View(100, 30))
+	}
+	s, _ = s.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	ss.deps.OS = sys.OSRelease{ID: "ubuntu"}
+	s, _ = s.Update(press("M"))
+	v := s.View(100, 30)
+	checkSize(t, fit(v, 100, 30), 100, 30)
+	if !ss.form.has("flavor") || !strings.Contains(v, "MySQL") || ss.form.val("flavor") != "MariaDB" {
+		t.Fatalf("no choice with MariaDB first:\n%s", v)
+	}
+	s, _ = s.Update(tea.KeyMsg{Type: tea.KeyRight})
+	if ss.form.val("flavor") != "MySQL" {
+		t.Fatalf("→ doesn't pick MySQL:\n%s", s.View(100, 30))
+	}
+	ss.form.cursor = len(ss.form.fields)
+	s, cmd := s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	s = runCmds(t, s, cmd)
+	calls := strings.Join(f.Calls(), "\n")
+	if !strings.Contains(calls, "mysql-server") || strings.Contains(calls, "mariadb-server") {
+		t.Fatalf("MySQL's packages weren't installed (or MariaDB's were):\n%s\n%s", calls, s.View(100, 30))
+	}
+
+	// with MySQL installed, M repairs it and offers no choice
+	if _, err := files.WriteFile("/usr/sbin/mysqld", nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ss.mode = modeList
+	s, _ = s.Update(press("M"))
+	if v := s.View(100, 30); ss.form.has("flavor") || !strings.Contains(v, "MySQL set-up") {
+		t.Fatalf("installed MySQL:\n%s", v)
+	}
+}

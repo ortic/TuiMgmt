@@ -482,7 +482,7 @@ func (s *mariadbScreen) View(width, height int) string {
 		return b.String() + styleDim.Render("Loading…")
 	}
 	if s.missing {
-		return b.String() + "\n" + wrap("MariaDB isn't installed on this server. Install it in Settings (M) or with tuimgmt settings mariadb on; sites can use PostgreSQL instead (Settings P).", width)
+		return b.String() + "\n" + wrap("MariaDB isn't installed on this server. Install it (or MySQL, on Ubuntu) in Settings (M) or with tuimgmt settings mariadb on; sites can use PostgreSQL instead (Settings P).", width)
 	}
 	if s.loadErr != nil {
 		b.WriteString(styleErr.Render(wrap("mariadb: "+firstLine(s.loadErr.Error()), width)) + "\n")

@@ -207,6 +207,8 @@ Repositories filled by versions before 2026-12-17 hold snapshots of the tar.gz f
 
 On a new server, `restic set` with the old repository and the old password (`/etc/tuimgmt/restic.pass` put back first) opens the existing snapshots.
 
+**When the server is lost**: [docs/recovery.md](docs/recovery.md) lists what to keep elsewhere now (the restic password, the repository address and keys) and how to restore on a new server or on any machine without TuiMgmt.
+
 ## Alerts
 
 tuimgmt can tell you when something goes wrong instead of waiting for you to open the Dashboard. Every 5 minutes a systemd timer (`tuimgmt-alerts.timer`) checks:
@@ -257,7 +259,7 @@ tuimgmt ban list | ban <jail> <ip> | unban [--jail j] <ip> | settings [--bantime
 
 tuimgmt talks to MariaDB as root over the unix socket; no root password is stored.
 
-**MySQL instead (Ubuntu only):** `tuimgmt setup --mysql`, the wizard (space on the MariaDB row) or `tuimgmt settings mysql on` installs Ubuntu's `mysql-server` instead of MariaDB. Debian has no MySQL packages, so there it is refused. A server has one of the two (they conflict and share port 3306); tuimgmt tells which by the installed server program and won't install the other one next to it. Everything below works the same on MySQL: the screen is called MySQL, `--db`/`site attach … mariadb` (or `mysql`) make the site's database, dumps and backups use `mysqldump`, imports and the console run the client with `--commands=OFF` (MariaDB: `--sandbox`), so SQL can't run a shell or write files through it. MySQL accounts use `caching_sha2_password`; PHP and current Rust drivers (sqlx, mysql_async) handle it. The **MariaDB** screen (6) has two views (`v` switches): databases (`n` new, `d` drop, `p` dump, `i` import) and users (`n` new, `g` grant, `x` revoke, `w` new password, `d` drop). Generated passwords are shown once. Dumps go to `/var/backups/tuimgmt/db/<db>-<date>.sql.gz`.
+**MySQL instead (Ubuntu only):** `tuimgmt setup --mysql`, the wizard (space on the MariaDB row), Settings (`M` on a server without a database server asks which of the two) or `tuimgmt settings mysql on` installs Ubuntu's `mysql-server` instead of MariaDB. Debian has no MySQL packages, so there it is refused. A server has one of the two (they conflict and share port 3306); tuimgmt tells which by the installed server program and won't install the other one next to it. Everything below works the same on MySQL: the screen is called MySQL, `--db`/`site attach … mariadb` (or `mysql`) make the site's database, dumps and backups use `mysqldump`, imports and the console run the client with `--commands=OFF` (MariaDB: `--sandbox`), so SQL can't run a shell or write files through it. MySQL accounts use `caching_sha2_password`; PHP and current Rust drivers (sqlx, mysql_async) handle it. The **MariaDB** screen (6) has two views (`v` switches): databases (`n` new, `d` drop, `p` dump, `i` import) and users (`n` new, `g` grant, `x` revoke, `w` new password, `d` drop). Generated passwords are shown once. Dumps go to `/var/backups/tuimgmt/db/<db>-<date>.sql.gz`.
 
 ```sh
 tuimgmt db create shop --user            # database + user "shop", prints the password
@@ -293,6 +295,18 @@ The **Logs** screen (4) lists the logs this server has: nginx (global and per si
 In the viewer: `space` follow/pause (scrolling pauses, `G` follows again), `/` search and `n`/`N`, `f` filter, `e` errors and warnings only, `w` wrap, `[`/`]` older/newer rotated file (also `.gz`), `s` statistics of an access log (top IPs, paths and status codes of the last hour), `r` reload.
 
 `t` picks a time range: `1h`, `30m`, `2d`, `today`, `yesterday`, `10:00..11:30`, `2026-12-15..2026-12-16`, `2026-12-16 08:00..` (local time; empty clears it). Journal logs are asked again with `--since`/`--until`. Files are filtered by the times in their lines; a line without one belongs to the line before. Only the loaded lines are searched, and older ones are in the rotated files (`[`).
+
+## Audit log
+
+Every change made with the TUI or a command leaves a line in `/var/log/tuimgmt.log` (root only): the time, who (the sudo user and the address of the SSH client), what, and whether it worked. Reads aren't logged; a dry run writes nothing. Passwords, tokens, `.env` values and webhook URLs never go into it. The setup has logrotate keep twelve months.
+
+```sh
+sudo tuimgmt audit show                      # the last 50 changes
+sudo tuimgmt audit show -n 0 --user anna     # everything anna did, rotated files included
+sudo tuimgmt audit show --grep example.com --json
+```
+
+In the TUI it is "tuimgmt audit" on the Logs screen, with the viewer's search, filter and time range.
 
 ## Users
 
@@ -344,6 +358,7 @@ What to know:
 - The database stays where it is. Its user gets a twin for `localhost` with the same password, and MariaDB listens on 127.0.0.1 after the cutover. `cleanup` drops the `'%'` accounts.
 - RunCloud's deploy key (`~/.ssh/id_rsa` → `/opt/RunCloud/.ssh/…`) becomes a file in `~/.ssh`. Crontabs, Supervisor programs and files in `/etc/nginx-rc/extra.d` are listed in the plan, not moved.
 - `cleanup` keeps the old logs and `/opt/RunCloud` in `/var/backups/tuimgmt/runcloud`.
+- A RunCloud server with MySQL instead of MariaDB stays on MySQL: the setup is run for the server that is installed, and the app's database user gets its `localhost` account with the same password hash (asked for as hex, since `caching_sha2_password` hashes hold unprintable bytes) and grants. This path has unit tests only; it hasn't run on a real RunCloud server with MySQL yet.
 
 ## Integration tests
 
