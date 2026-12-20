@@ -286,6 +286,10 @@ tuimgmt alerts set https://ntfy.sh/my-topic --format text</code></pre>
       <p>It's built for apps that are one binary listening on a port: Rust, but Go and others work the same way. Node.js apps, PHP sites (with the latest PHP from packages.sury.org), static sites and redirects are supported too.</p>
     </details>
     <details>
+      <summary>Can I get my sites back if the server is lost?</summary>
+      <p>Yes, if the backups go to another host: an rsync copy, or a restic repository on SFTP, S3 or a REST server. restic encrypts them with a password TuiMgmt keeps on the server, so keep a copy elsewhere (<code>sudo tuimgmt backup restic password</code>); without it nobody can read them. They're a plain tar and SQL dump inside, so plain restic on any machine gets them back, with or without TuiMgmt: <a href="https://github.com/ortic/TuiMgmt/blob/master/docs/recovery.md">what to keep and how to restore</a>.</p>
+    </details>
+    <details>
       <summary>How is it tested?</summary>
       <p>Unit tests for the logic and the screens, and integration tests that set up real Debian 12/13 and Ubuntu 24.04/26.04 containers with systemd: sites, certificates against a test CA, firewall, databases, users, backups, restic, alerts, and attacks by a site user on root.</p>
     </details>

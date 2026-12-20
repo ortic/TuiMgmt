@@ -364,7 +364,19 @@ Move a RunCloud server (Ubuntu, nginx-rc, apache2-rc, php*rc, distro MariaDB/Sup
 - [x] Imports and console with `--commands=OFF` (the client's shell, tee, source are off), `max_execution_time`; MySQL's `IDENTIFIED WITH … BY` and `SET PASSWORD = '…'` masked in logs
 - [x] Backups (local and restic) with `mysqldump`; dashboard, logs, screen titles name MySQL
 - [x] Tests: unit tests for both; `test/itest.sh 24.04|26.04 --mysql` + `itest-db.sh`, `itest-backup.sh`, `itest-restic.sh`
-- [ ] TUI Settings can install MySQL only via the CLI (`tuimgmt settings mysql on`); the RunCloud import stays MariaDB-only
+- [x] Settings `M` offers MariaDB or MySQL on Ubuntu when no server is installed
+- [x] RunCloud import on a MySQL server: the installed server's client, hashes as hex (`print_identified_with_as_hex`), setup keeps the installed server. Unit tests only
+- [ ] RunCloud import against a real MySQL 8.0/8.4 (`test/itest-runcloud.sh 24.04` after `itest.sh 24.04 --mysql`: switch its `db()` helper and login check to `mysql`); where RunCloud puts its bind-address file on MySQL (`/etc/mysql/mysql.conf.d/99-server.cnf` is a guess)
+
+## 27. Release 1.1 (2026-12-21)
+
+- [x] Licence: MIT or Apache-2.0
+- [x] `.github/workflows/itest.yml`: `itest-all.sh` on 12, 13, 24.04, 26.04 and the MySQL tests on Ubuntu, nightly, for tags, by hand
+- [x] Found by its first run: a new PHP site answered 502 until the pool's socket was there (`reloadPool` waits for it); the restic size check depended on where restic cut the first chunk
+- [x] `internal/sites/sites.go` split by topic
+- [x] Tests: validate and postgres 100 %, runcloud's cutover/rollback/cleanup; `cmd/tuimgmt/classify_test.go` fails for a subcommand that is neither in `reads` nor takes the change lock
+- [x] Audit log: `tuimgmt audit show [-n N] [--user U] [--grep TEXT] [--json]`, a record for every CLI change that writes none itself (arguments masked: `sys.MaskArgs`), logrotate (monthly, 12)
+- [ ] Audit records without duration and origin (TUI/CLI): the line format would change
 
 ## Milestones
 
