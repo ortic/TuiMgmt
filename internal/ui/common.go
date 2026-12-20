@@ -110,7 +110,9 @@ func runFree(d Deps, owner, title string, fn func(ctx context.Context, log func(
 			if err != nil {
 				res = "failed: " + err.Error()
 			}
-			_ = sys.Audit(d.Paths.AuditLog, title, res)
+			if aerr := sys.Audit(d.Paths.AuditLog, title, res); aerr != nil { // the change stands
+				log("can't write the audit log: " + aerr.Error())
+			}
 		}
 		return opMsg{owner: owner, title: title, err: err, logs: logs}
 	}

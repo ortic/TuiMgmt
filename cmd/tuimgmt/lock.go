@@ -24,6 +24,7 @@ var reads = map[string][]string{
 	"settings": {"list"},
 	"task":     {"list", "log", "run"},
 	"alerts":   {"status", "check", "test"},
+	"audit":    {"show"},
 }
 
 // changes tells whether a command needs the change lock. Not here: setup

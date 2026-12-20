@@ -272,3 +272,19 @@ func TestMySQLOptions(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 }
+
+func TestAuditRotateConf(t *testing.T) {
+	c := string(auditRotateConf("/var/log/tuimgmt.log"))
+	for _, want := range []string{Header, "/var/log/tuimgmt.log {", "monthly", "rotate 12", "compress", "create 0600 root root"} {
+		if !strings.Contains(c, want) {
+			t.Errorf("%q missing in:\n%s", want, c)
+		}
+	}
+	names := []string{}
+	for _, s := range Steps(Options{}) {
+		names = append(names, s.Name)
+	}
+	if !slices.Contains(names, "Rotate the audit log") {
+		t.Errorf("no step for it: %v", names)
+	}
+}

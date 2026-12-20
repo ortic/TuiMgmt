@@ -208,6 +208,7 @@ func Steps(o Options) []Step {
 		s = append(s, Step{"Enable automatic security updates", stepAutoUpdates})
 	}
 	s = append(s,
+		Step{"Rotate the audit log", stepAuditRotate},
 		Step{"Start services", stepServices},
 		Step{"Save state", stepState},
 	)
@@ -803,6 +804,28 @@ func stepRedis(ctx context.Context, e *Env, _ Options) (bool, error) {
 
 func stepAutoUpdates(ctx context.Context, e *Env, _ Options) (bool, error) {
 	return e.Files.WriteFile("/etc/apt/apt.conf.d/20auto-upgrades", []byte(autoUpgradesConf), 0o644)
+}
+
+// AuditRotatePath is the logrotate configuration of the audit log.
+const AuditRotatePath = "/etc/logrotate.d/tuimgmt"
+
+// auditRotateConf keeps a year of the audit log. tuimgmt opens the file for
+// each record, so nothing has to be told about a rotation.
+func auditRotateConf(log string) []byte {
+	return []byte(Header + log + ` {
+	monthly
+	rotate 12
+	compress
+	delaycompress
+	missingok
+	notifempty
+	create 0600 root root
+}
+`)
+}
+
+func stepAuditRotate(ctx context.Context, e *Env, _ Options) (bool, error) {
+	return e.Files.WriteFile(AuditRotatePath, auditRotateConf(e.Paths.AuditLog), 0o644)
 }
 
 // Services are started and enabled at the end of the bootstrap.

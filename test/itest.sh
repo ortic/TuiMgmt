@@ -49,4 +49,8 @@ x ufw status verbose
 x fail2ban-client status
 x cat /etc/tuimgmt/state.json
 x tail -3 /var/log/tuimgmt.log
+# the audit log: readable with the command, root only, rotated
+x tuimgmt audit show --json | grep -q '"entry":"bootstrap: completed"' || { echo "FAIL: audit show"; exit 1; }
+[ "$(x stat -c %a /var/log/tuimgmt.log)" = 600 ] || { echo "FAIL: mode of the audit log"; exit 1; }
+x logrotate -d /etc/logrotate.d/tuimgmt 2>&1 | grep -q "error" && { echo "FAIL: logrotate refuses the audit log's config"; exit 1; }
 echo "PASS $IMG"

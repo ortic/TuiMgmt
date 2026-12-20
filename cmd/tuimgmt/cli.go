@@ -68,8 +68,16 @@ func audit(dryRun bool, action string, err error) {
 	if err != nil {
 		res = "failed: " + err.Error()
 	}
-	_ = sys.Audit(sys.DefaultPaths().AuditLog, action, res)
+	if err := sys.Audit(auditLogPath, action, res); err != nil && !auditWarned {
+		auditWarned = true // the change itself goes on
+		fmt.Fprintln(os.Stderr, "tuimgmt: can't write the audit log:", err)
+	}
 }
+
+var (
+	auditLogPath = sys.DefaultPaths().AuditLog
+	auditWarned  bool
+)
 
 func printPlanned(d *sys.DryRunner) {
 	if d == nil {

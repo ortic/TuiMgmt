@@ -55,6 +55,7 @@ const overview = `tuimgmt manages this Debian server: start it without arguments
   update     update tuimgmt itself
   repair     bring what an older tuimgmt wrote up to date
   import     move a RunCloud server's web apps into tuimgmt's layout (import runcloud)
+  audit      who changed what and when (audit show [-n N] [--user U] [--grep TEXT] [--json])
 
 "tuimgmt <command>" without arguments shows its usage. Flags of the TUI:
 `
@@ -71,7 +72,7 @@ func run() error {
 		return tasks.Exec(os.Args[2:])
 	}
 	if len(os.Args) > 1 {
-		sub := map[string]func([]string) error{"setup": runSetup, "site": runSite, "app": runApp, "cert": runCert, "fw": runFW, "ban": runBan, "db": runDB, "user": runUser, "sftp": runSFTP, "php": runPHP, "settings": runSettings, "update": runUpdate, "backup": runBackup, "alerts": runAlerts, "task": runTask, "repair": runRepair, "import": runImport}[os.Args[1]]
+		sub := map[string]func([]string) error{"setup": runSetup, "site": runSite, "app": runApp, "cert": runCert, "fw": runFW, "ban": runBan, "db": runDB, "user": runUser, "sftp": runSFTP, "php": runPHP, "settings": runSettings, "update": runUpdate, "backup": runBackup, "alerts": runAlerts, "task": runTask, "repair": runRepair, "import": runImport, "audit": runAudit}[os.Args[1]]
 		if sub != nil {
 			if len(os.Args) == 2 && !slices.Contains([]string{"setup", "update", "repair"}, os.Args[1]) {
 				return sub(nil) // its usage
@@ -85,6 +86,7 @@ func run() error {
 					return err
 				}
 				defer unlock()
+				return audited(os.Args[1:], sub)
 			}
 			return sub(os.Args[2:])
 		}
@@ -172,4 +174,16 @@ func defineFlags() (showVersion, dryRun, dev, force, bootstrap, noBootstrap, noM
 		flag.Bool("bootstrap", false, "run the setup wizard even if the server is set up"),
 		flag.Bool("no-bootstrap", false, "don't start the setup wizard on a server that isn't set up"),
 		flag.Bool("no-mouse", false, "leave the mouse to the terminal (plain text selection); otherwise hold shift to select text")
+}
+
+// audited runs a changing command (args: its name and arguments). Every
+// change leaves a record in the audit log: commands write their own, with
+// what they know is safe to name; one that didn't gets its masked arguments.
+func audited(args []string, sub func([]string) error) error {
+	before := sys.Audited()
+	err := sub(args[1:])
+	if sys.Audited() == before {
+		audit(false, sys.MaskArgs(args), err)
+	}
+	return err
 }
