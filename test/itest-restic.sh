@@ -34,13 +34,14 @@ x sh -c '[ $(stat -c %a /etc/tuimgmt/restic.env) = 600 ] && [ $(stat -c %a /etc/
 x test -f /srv/restic/config || fail "repository not made"
 [ "$(t backup restic password | wc -c)" -gt 40 ] || fail "password"
 x cat /etc/tuimgmt/state.json | grep -q '"backup_restic": "/srv/restic"' || fail "state"
-x runuser -u rst -- sh -c "head -c 20000000 /dev/urandom > $S/public/big.bin"
+x runuser -u rst -- sh -c "head -c 40000000 /dev/urandom > $S/public/big.bin"
 t backup run --all | grep -q 'restic snapshots made' || fail "run --all made no snapshot"
 t backup restic list rst.test
 RSTAMP=$(t backup restic list rst.test | awk '$1=="rst.test"{print $2; exit}')
 [ -n "$RSTAMP" ] || fail "no backup of rst.test in the repository"
 t backup restic list rst.test | grep -q "^rst.test  *$RSTAMP  *files+database" || fail "files+database expected"
 
+# the tar stream changes at its start; restic stores the chunk around that again (up to 8 MB)
 echo "=== incremental: a small change adds little"
 size() { x du -sb /srv/restic | awk '{print $1}'; }
 S1=$(size)
@@ -48,8 +49,8 @@ x runuser -u rst -- sh -c "echo v1b > $S/public/other.txt"
 sleep 1
 t backup restic sync | grep -q 'restic snapshots made' || fail "sync"
 S2=$(size)
-echo "repository grew by $((S2 - S1)) bytes (site holds 20 MB)"
-[ $((S2 - S1)) -lt 3000000 ] || fail "second snapshot not incremental: grew by $((S2 - S1))"
+echo "repository grew by $((S2 - S1)) bytes (site holds 40 MB)"
+[ $((S2 - S1)) -lt 10000000 ] || fail "second snapshot not incremental: grew by $((S2 - S1))"
 [ "$(t backup restic list rst.test | grep -c '^rst.test ')" = 2 ] || fail "two backups expected"
 
 echo "=== a source that fails leaves no snapshot"

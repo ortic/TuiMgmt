@@ -60,6 +60,17 @@ func (m *Manager) writePool(ctx context.Context, s Site) error {
 	if _, err := m.exec(ctx, "php-fpm"+s.PHPVersion, "-t"); err != nil {
 		return errors.Join(err, tx.Rollback())
 	}
-	_, err = m.exec(ctx, "systemctl", "reload", "php"+s.PHPVersion+"-fpm")
-	return err
+	return m.reloadPool(ctx, s)
+}
+
+// reloadPool reloads the site's PHP-FPM and waits for the pool's socket: the
+// reload returns before the new pool listens, and nginx answers 502 until then.
+// A socket that doesn't come within a few seconds isn't an error here (the
+// service's state shows on the dashboard).
+func (m *Manager) reloadPool(ctx context.Context, s Site) error {
+	if _, err := m.exec(ctx, "systemctl", "reload", "php"+s.PHPVersion+"-fpm"); err != nil {
+		return err
+	}
+	_, _ = m.exec(ctx, "timeout", "5", "sh", "-c", `until [ -S "$0" ]; do sleep 0.1; done`, socket(s))
+	return nil
 }

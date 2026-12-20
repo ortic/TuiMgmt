@@ -51,7 +51,7 @@ func (m *Manager) SetPHPVersion(ctx context.Context, s Site, v string) error {
 	if _, err := m.exec(ctx, "php-fpm"+v, "-t"); err != nil {
 		return undo(err)
 	}
-	if _, err := m.exec(ctx, "systemctl", "reload", "php"+v+"-fpm"); err != nil {
+	if err := m.reloadPool(ctx, s); err != nil {
 		return undo(err)
 	}
 	if err := m.rewrite(ctx, s); err != nil {

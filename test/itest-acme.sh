@@ -8,7 +8,8 @@ V=${1:-13}
 OLD=${2:-b3b145f}
 NAME=${ITEST_NAME:-tuimgmt-itest-$V}
 docker network create tuimgmt-net >/dev/null 2>&1 || true
-if ! docker inspect tuimgmt-pebble >/dev/null 2>&1; then
+# a stopped one (left by an interrupted run) is started again
+if ! docker start tuimgmt-pebble >/dev/null 2>&1; then
   docker run -d --name tuimgmt-pebble --network tuimgmt-net --network-alias pebble \
     -e PEBBLE_VA_ALWAYS_VALID=1 -e PEBBLE_WFE_NONCEREJECT=0 ghcr.io/letsencrypt/pebble:latest >/dev/null
   sleep 2
