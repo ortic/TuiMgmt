@@ -21,6 +21,7 @@ func runSetup(args []string) error {
 		phpVers   = fs.String("php-versions", "", "with --php: the versions to install, e.g. 8.3,8.5, or \"all\" (every one from "+bootstrap.MinPHP+" on); default: the latest")
 		noMaria   = fs.Bool("no-mariadb", false, "don't install MariaDB (an installed one stays); a later run without --mariadb leaves it out too")
 		maria     = fs.Bool("mariadb", false, "install MariaDB on a server set up with --no-mariadb")
+		mysql     = fs.Bool("mysql", false, "Ubuntu's MySQL instead of MariaDB (Ubuntu only; not next to an installed MariaDB)")
 		pg        = fs.Bool("postgres", false, "install PostgreSQL")
 		rds       = fs.Bool("redis", false, "install Redis (ACL users per site)")
 		noFW      = fs.Bool("no-firewall", false, "don't enable ufw")
@@ -31,20 +32,21 @@ func runSetup(args []string) error {
 		force     = fs.Bool("force", false, "run on an OS that isn't "+sys.SupportedNames)
 	)
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: tuimgmt setup [flags]\n\nInstalls and configures nginx, Supervisor, certbot, ufw, fail2ban, MariaDB unless --no-mariadb,\nand PHP, PostgreSQL, Redis if asked for. It can run again; what is already set up stays as it is.")
+		fmt.Fprintln(os.Stderr, "usage: tuimgmt setup [flags]\n\nInstalls and configures nginx, Supervisor, certbot, ufw, fail2ban, MariaDB (or MySQL with --mysql)\nunless --no-mariadb,\nand PHP, PostgreSQL, Redis if asked for. It can run again; what is already set up stays as it is.")
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(args)
 	if !*yes && !*dryRun {
 		return fmt.Errorf("this changes the server; run again with --yes (or --dry-run)")
 	}
-	if *maria && *noMaria {
-		return fmt.Errorf("--mariadb and --no-mariadb exclude each other")
+	if *maria && *noMaria || *mysql && (*noMaria || *maria) {
+		return fmt.Errorf("--mariadb, --mysql and --no-mariadb exclude each other")
 	}
 	paths := sys.DefaultPaths()
 	// MariaDB as before: left out when an earlier setup left it out.
-	mariaOn := *maria || !*noMaria && bootstrap.Detected(sys.ExecRunner{}, sys.NewRealFiles("", ""), paths.StateFile).MariaDB
-	o := bootstrap.Options{PHP: *php, MariaDB: mariaOn, Postgres: *pg, Redis: *rds, Firewall: !*noFW, AutoUpdates: !*noUpdates, Email: *email}
+	det := bootstrap.Detected(sys.ExecRunner{}, sys.NewRealFiles("", ""), paths.StateFile)
+	mariaOn := *maria || *mysql || !*noMaria && det.MariaDB
+	o := bootstrap.Options{PHP: *php, MariaDB: mariaOn, MySQL: *mysql || det.MySQL && !*maria, Postgres: *pg, Redis: *rds, Firewall: !*noFW, AutoUpdates: !*noUpdates, Email: *email}
 	switch v := strings.TrimSpace(*phpVers); {
 	case v == "":
 	case !*php:

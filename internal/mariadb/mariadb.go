@@ -1,6 +1,6 @@
-// Package mariadb manages databases, users and grants. It runs the mariadb
-// client as root over the unix socket (no stored root password); SQL that
-// carries a password goes in through stdin.
+// Package mariadb manages databases, users and grants on MariaDB or MySQL
+// (see Flavor). It runs the client as root over the unix socket (no stored
+// root password); SQL that carries a password goes in through stdin.
 package mariadb
 
 import (
@@ -54,7 +54,8 @@ var (
 	nameRe   = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
 	hostRe   = regexp.MustCompile(`^[A-Za-z0-9.%_:-]{1,60}$`)
 	secretRe = regexp.MustCompile(`IDENTIFIED BY '(?:[^'\\]|\\.)*'`)
-	system   = []string{"mysql", "information_schema", "performance_schema", "sys", "root", "mariadb.sys", "debian-sys-maint"}
+	system   = []string{"mysql", "information_schema", "performance_schema", "sys", "root", "mariadb.sys", "debian-sys-maint",
+		"mysql.sys", "mysql.session", "mysql.infoschema"}
 )
 
 // ValidName checks a database or user name.
@@ -138,18 +139,29 @@ type Manager struct {
 	F       sys.Files
 	Log     func(string)
 	DumpDir string
+	Flavor  *Flavor // nil: MariaDB
 }
 
 // NewManager keeps dumps in /var/backups/tuimgmt/db.
 func NewManager(r sys.Runner, f sys.Files) *Manager {
-	return &Manager{R: r, F: f, DumpDir: "/var/backups/tuimgmt/db"}
+	m := &Manager{R: r, F: f, DumpDir: "/var/backups/tuimgmt/db"}
+	m.Flavor = Detect(f)
+	return m
+}
+
+// Fl is the server's flavor (MariaDB when none is installed).
+func (m *Manager) Fl() *Flavor {
+	if m.Flavor == nil {
+		return MariaDB
+	}
+	return m.Flavor
 }
 
 // Binary is MariaDB's server program; it is there when MariaDB is installed.
 const Binary = "/usr/sbin/mariadbd"
 
-// Installed tells whether MariaDB is installed.
-func (m *Manager) Installed() bool { return m.F.Exists(Binary) }
+// Installed tells whether MariaDB or MySQL is installed.
+func (m *Manager) Installed() bool { return Detect(m.F) != nil }
 
 // NewIfInstalled is NewManager when MariaDB is installed, nil otherwise
 // (MariaDB is optional; a nil manager means "no MariaDB" everywhere).
@@ -167,7 +179,7 @@ func (m *Manager) log(s string) {
 }
 
 func (m *Manager) query(ctx context.Context, sql string) ([][]string, error) {
-	res, err := m.R.Query(ctx, "mariadb", "--batch", "--skip-column-names", "-e", sql)
+	res, err := m.R.Query(ctx, m.Fl().Client, "--batch", "--skip-column-names", "-e", sql)
 	if err != nil {
 		return nil, err
 	}
@@ -183,8 +195,8 @@ func (m *Manager) query(ctx context.Context, sql string) ([][]string, error) {
 // exec runs statements; passwords are masked in the log.
 func (m *Manager) exec(ctx context.Context, stmts ...string) error {
 	sql := strings.Join(stmts, ";\n") + ";\n"
-	m.log("$ mariadb <<< " + secretRe.ReplaceAllString(strings.ReplaceAll(strings.TrimSpace(sql), "\n", " "), "IDENTIFIED BY '***'"))
-	_, err := m.R.ExecStdin(ctx, sql, "mariadb", "--batch")
+	m.log("$ " + m.Fl().Client + " <<< " + secretRe.ReplaceAllString(strings.ReplaceAll(strings.TrimSpace(sql), "\n", " "), "IDENTIFIED BY '***'"))
+	_, err := m.R.ExecStdin(ctx, sql, m.Fl().Client, "--batch")
 	return err
 }
 
@@ -211,7 +223,7 @@ func (m *Manager) Databases(ctx context.Context) ([]DB, error) {
 
 // Users lists the accounts that aren't MariaDB's own.
 func (m *Manager) Users(ctx context.Context) ([]User, error) {
-	rows, err := m.query(ctx, QueryUsers)
+	rows, err := m.query(ctx, m.Fl().QueryUsers)
 	var out []User
 	for _, r := range rows {
 		if len(r) >= 2 {
@@ -394,7 +406,7 @@ func (m *Manager) Dump(ctx context.Context, db string) (string, error) {
 		return "", err
 	}
 	file := path.Join(m.DumpDir, db+"-"+time.Now().Format("20060102-150405")+".sql")
-	if err := m.run(ctx, "mariadb-dump", "--single-transaction", "--routines", "--triggers", "--events",
+	if err := m.run(ctx, m.Fl().Dump, "--single-transaction", "--routines", "--triggers", "--events",
 		"--result-file="+file, "--", db); err != nil {
 		return "", err
 	}
@@ -428,11 +440,13 @@ func (m *Manager) Import(ctx context.Context, db, file string) error {
 	if !m.F.Exists(file) {
 		return fmt.Errorf("%s doesn't exist", file)
 	}
+	// the client without its own commands: a dump can't run a shell or write files
+	client := strings.Join(append([]string{m.Fl().Client}, m.Fl().Safe...), " ")
 	switch {
 	case strings.HasSuffix(file, ".sql.gz"):
-		return m.run(ctx, "bash", "-c", `set -o pipefail; gunzip -c -- "$1" | mariadb --sandbox "$2"`, "import", file, db)
+		return m.run(ctx, "bash", "-c", `set -o pipefail; gunzip -c -- "$1" | `+client+` "$2"`, "import", file, db)
 	case strings.HasSuffix(file, ".sql"):
-		return m.run(ctx, "bash", "-c", `mariadb --sandbox "$2" < "$1"`, "import", file, db)
+		return m.run(ctx, "bash", "-c", client+` "$2" < "$1"`, "import", file, db)
 	}
 	return errors.New("file: .sql or .sql.gz")
 }

@@ -185,9 +185,10 @@ func (m *Manager) Run(ctx context.Context, s sites.Site, keep int) (Backup, erro
 	}
 	if s.DB != "" && m.DB != nil {
 		b.DB = path.Join(b.Dir, DBName)
-		m.log("$ mariadb-dump %s | gzip > %s", s.DB, b.DB)
-		if _, err := m.R.Exec(ctx, "bash", "-c", `set -o pipefail; umask 077; mariadb-dump --single-transaction --routines --triggers --events -- "$1" | gzip > "$2"`,
-			"backup", s.DB, path.Join(tmp, DBName)); err != nil {
+		dump := m.DB.Fl().Dump
+		m.log("$ %s %s | gzip > %s", dump, s.DB, b.DB)
+		if _, err := m.R.Exec(ctx, "bash", "-c", `set -o pipefail; umask 077; "$3" --single-transaction --routines --triggers --events -- "$1" | gzip > "$2"`,
+			"backup", s.DB, path.Join(tmp, DBName), dump); err != nil {
 			return fail(fmt.Errorf("database %s: %w", s.DB, err))
 		}
 	}
@@ -275,9 +276,9 @@ func (m *Manager) RestoreDB(ctx context.Context, s sites.Site, b Backup) error {
 		pg.Log = m.Log
 		return pg.Restore(ctx, s.PG, b.DB)
 	case s.DB == "":
-		return errors.New("the backup has a MariaDB database, the site has none")
+		return errors.New("the backup has a MariaDB/MySQL database, the site has none")
 	case m.DB == nil:
-		return errors.New("MariaDB isn't installed (Settings M, tuimgmt settings mariadb on)")
+		return errors.New("neither MariaDB nor MySQL is installed (Settings M, tuimgmt settings mariadb|mysql on)")
 	}
 	return m.DB.Import(ctx, s.DB, b.DB)
 }
@@ -286,7 +287,7 @@ func unit(exe string, keep int) string {
 	return `# Managed by tuimgmt
 [Unit]
 Description=tuimgmt: back up all sites
-After=mariadb.service
+After=mariadb.service mysql.service
 
 [Service]
 Type=oneshot

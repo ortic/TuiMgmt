@@ -1028,7 +1028,7 @@ func (m *Manager) makeService(ctx context.Context, s *Site, kind string) (string
 	switch kind {
 	case "mariadb":
 		if m.DB == nil {
-			return "", errors.New("no MariaDB here: install it in Settings (M) or with tuimgmt settings mariadb on")
+			return "", errors.New("no MariaDB or MySQL here: install one in Settings (M) or with tuimgmt settings mariadb|mysql on")
 		}
 		pw, err := m.DB.SetupForSite(ctx, name)
 		if err != nil {
@@ -1122,6 +1122,9 @@ func (m *Manager) Attach(ctx context.Context, s Site, kind string) (Site, error)
 		return s, err
 	}
 	old := s
+	if kind == "mysql" { // the same database, whichever server it is
+		kind = "mariadb"
+	}
 	env, err := m.makeService(ctx, &s, kind)
 	if err != nil {
 		return s, err

@@ -88,7 +88,7 @@ func signalCtx() (context.Context, context.CancelFunc) {
 // runSite is `tuimgmt site list|add|rm|enable|disable`.
 func runSite(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: tuimgmt site list|add|rm|enable|disable|https|nohttps [flags]\n       tuimgmt site php <domain> <version> | limits <domain> [--upload MB] [--memory MB]\n       tuimgmt site edit <domain> [--aliases a,b] [--redirect-to name|none] [--port N] [--static-path P] [--target URL] [--allow ips|none]\n       tuimgmt site nginx <domain> [--set file|-]   the site's own nginx directives\n       tuimgmt site attach <domain> mariadb|postgres|redis   a database or Redis user for an existing site\n       tuimgmt site auth <domain> [list | add <user> [--password p|-] | rm <user> | off]   password protection")
+		return fmt.Errorf("usage: tuimgmt site list|add|rm|enable|disable|https|nohttps [flags]\n       tuimgmt site php <domain> <version> | limits <domain> [--upload MB] [--memory MB]\n       tuimgmt site edit <domain> [--aliases a,b] [--redirect-to name|none] [--port N] [--static-path P] [--target URL] [--allow ips|none]\n       tuimgmt site nginx <domain> [--set file|-]   the site's own nginx directives\n       tuimgmt site attach <domain> mariadb|mysql|postgres|redis   a database or Redis user for an existing site\n       tuimgmt site auth <domain> [list | add <user> [--password p|-] | rm <user> | off]   password protection")
 	}
 	ctx, cancel := signalCtx()
 	defer cancel()
@@ -138,7 +138,7 @@ func runSite(args []string) error {
 			static  = fs.String("static-path", "", "proxy: URL path served from public/, e.g. /static/")
 			php     = fs.String("php", "", "php: PHP version (default: the newest installed)")
 			noApp   = fs.Bool("no-app", false, "proxy: don't create the Supervisor program")
-			db      = fs.Bool("db", false, "create a MariaDB database + user and put DATABASE_URL into .env")
+			db      = fs.Bool("db", false, "create a MariaDB/MySQL database + user and put DATABASE_URL into .env")
 			pg      = fs.Bool("pg", false, "create a PostgreSQL database + role instead (DATABASE_URL)")
 			rds     = fs.Bool("redis", false, "create a Redis user (REDIS_URL, REDIS_PREFIX; keys <prefix>*)")
 			https   = fs.Bool("https", false, "get a Let's Encrypt certificate right away")

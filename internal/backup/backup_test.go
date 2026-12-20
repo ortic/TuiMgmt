@@ -47,7 +47,8 @@ func TestRunListPrune(t *testing.T) {
 	for _, want := range []string{
 		"mv -T -- /var/backups/tuimgmt/sites/shop.ch/20261216-033000.partial /var/backups/tuimgmt/sites/shop.ch/20261216-033000",
 		"backup shop /home/shop/htdocs shop.ch /var/backups/tuimgmt/sites/shop.ch/20261216-033000.partial/files.tar.gz",
-		"mariadb-dump --single-transaction",
+		`"$3" --single-transaction --routines --triggers --events -- "$1" | gzip > "$2"' backup shop_ch`,
+		"files.tar.gz",
 		"rm -rf -- /var/backups/tuimgmt/sites/shop.ch/20261210-033000",
 	} {
 		if !strings.Contains(calls, want) {

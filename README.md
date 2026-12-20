@@ -1,6 +1,6 @@
 # TuiMgmt
 
-A terminal UI for managing a Debian 12/13 or Ubuntu 24.04/26.04 web server over SSH: nginx as a reverse proxy for your (Rust) apps, Supervisor, certbot, ufw, fail2ban, MariaDB and/or PostgreSQL, and optionally Redis and PHP.
+A terminal UI for managing a Debian 12/13 or Ubuntu 24.04/26.04 web server over SSH: nginx as a reverse proxy for your (Rust) apps, Supervisor, certbot, ufw, fail2ban, MariaDB (or MySQL on Ubuntu) and/or PostgreSQL, and optionally Redis and PHP.
 
 ```
 ssh -t server sudo tuimgmt
@@ -92,7 +92,7 @@ Keep the private key offline too, not in the repository. Without the secret, the
 
 ## First start
 
-On a server that isn't set up yet, tuimgmt opens a setup wizard. It checks the server first (root, Debian 12/13 or Ubuntu 24.04/26.04, disk space, internet, ports 80/443 free, SSH port). Then it installs nginx, Supervisor, certbot, ufw and fail2ban, the databases you tick (MariaDB is on by default; PostgreSQL and Redis are off; with none ticked sites get no database until you install one in Settings — `tuimgmt setup --no-mariadb --postgres` does the same without the TUI), plus PHP if you choose it (the latest version, or every version from 8.3 on side by side — press space twice on the PHP row; from packages.sury.org, which builds for Debian and Ubuntu). Running it again only fixes what is missing.
+On a server that isn't set up yet, tuimgmt opens a setup wizard. It checks the server first (root, Debian 12/13 or Ubuntu 24.04/26.04, disk space, internet, ports 80/443 free, SSH port). Then it installs nginx, Supervisor, certbot, ufw and fail2ban, the databases you tick (MariaDB is on by default; PostgreSQL and Redis are off; with none ticked sites get no database until you install one in Settings — `tuimgmt setup --no-mariadb --postgres` does the same without the TUI; on Ubuntu, space on the MariaDB row again or `--mysql` picks Ubuntu's MySQL instead), plus PHP if you choose it (the latest version, or every version from 8.3 on side by side — press space twice on the PHP row; from packages.sury.org, which builds for Debian and Ubuntu). Running it again only fixes what is missing.
 
 Without the TUI, e.g. from a script:
 
@@ -255,7 +255,9 @@ tuimgmt ban list | ban <jail> <ip> | unban [--jail j] <ip> | settings [--bantime
 
 ## MariaDB
 
-tuimgmt talks to MariaDB as root over the unix socket; no root password is stored. The **MariaDB** screen (6) has two views (`v` switches): databases (`n` new, `d` drop, `p` dump, `i` import) and users (`n` new, `g` grant, `x` revoke, `w` new password, `d` drop). Generated passwords are shown once. Dumps go to `/var/backups/tuimgmt/db/<db>-<date>.sql.gz`.
+tuimgmt talks to MariaDB as root over the unix socket; no root password is stored.
+
+**MySQL instead (Ubuntu only):** `tuimgmt setup --mysql`, the wizard (space on the MariaDB row) or `tuimgmt settings mysql on` installs Ubuntu's `mysql-server` instead of MariaDB. Debian has no MySQL packages, so there it is refused. A server has one of the two (they conflict and share port 3306); tuimgmt tells which by the installed server program and won't install the other one next to it. Everything below works the same on MySQL: the screen is called MySQL, `--db`/`site attach … mariadb` (or `mysql`) make the site's database, dumps and backups use `mysqldump`, imports and the console run the client with `--commands=OFF` (MariaDB: `--sandbox`), so SQL can't run a shell or write files through it. MySQL accounts use `caching_sha2_password`; PHP and current Rust drivers (sqlx, mysql_async) handle it. The **MariaDB** screen (6) has two views (`v` switches): databases (`n` new, `d` drop, `p` dump, `i` import) and users (`n` new, `g` grant, `x` revoke, `w` new password, `d` drop). Generated passwords are shown once. Dumps go to `/var/backups/tuimgmt/db/<db>-<date>.sql.gz`.
 
 ```sh
 tuimgmt db create shop --user            # database + user "shop", prints the password

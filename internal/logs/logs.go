@@ -89,8 +89,14 @@ func (l *Logs) Discover(auditLog string) []Source {
 		file("Apps", prog+" stderr", "/var/log/supervisor/"+prog+".err.log", false)
 	}
 	file("Services", "Supervisor", "/var/log/supervisor/supervisord.log", false)
+	sqlName := "MariaDB"
+	if !l.exists("/usr/sbin/mariadbd") && l.exists("/usr/sbin/mysqld") {
+		sqlName = "MySQL"
+	}
 	if l.exists("/var/log/mysql/error.log") {
-		file("Services", "MariaDB", "/var/log/mysql/error.log", false)
+		file("Services", sqlName, "/var/log/mysql/error.log", false)
+	} else if l.exists("/usr/sbin/mysqld") && sqlName == "MySQL" {
+		out = append(out, Source{Group: "Services", Name: "MySQL", Journal: []string{"-u", "mysql"}})
 	} else if l.exists("/usr/sbin/mariadbd") {
 		out = append(out, Source{Group: "Services", Name: "MariaDB", Journal: []string{"-u", "mariadb"}})
 	}

@@ -4,10 +4,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"tuimgmt/internal/fail2ban"
+	"tuimgmt/internal/mariadb"
 	"tuimgmt/internal/sys"
 )
 
@@ -242,5 +244,31 @@ func TestRunWithoutMariaDB(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(f.Calls(), "\n"), "DROP DATABASE IF EXISTS test") {
 		t.Error("InstallMariaDB didn't secure MariaDB")
+	}
+}
+
+func TestMySQLOptions(t *testing.T) {
+	o := Options{MariaDB: true, MySQL: true}
+	if p := strings.Join(BasePackages(o), " "); !strings.Contains(p, "mysql-server") || strings.Contains(p, "mariadb") {
+		t.Fatal(p)
+	}
+	if s := strings.Join(Services(o), " "); !strings.Contains(s, "mysql") || strings.Contains(s, "mariadb") {
+		t.Fatal(s)
+	}
+	if !slices.ContainsFunc(Steps(o), func(s Step) bool { return s.Name == "Secure MySQL" }) {
+		t.Fatal("no Secure MySQL step")
+	}
+	root := t.TempDir()
+	f := sys.NewRealFiles(root, "")
+	ubuntu, debian := sys.OSRelease{ID: "ubuntu"}, sys.OSRelease{ID: "debian", PrettyName: "Debian 13"}
+	if CheckDB(debian, f, mariadb.MySQL) == nil || CheckDB(ubuntu, f, mariadb.MySQL) != nil || CheckDB(debian, f, mariadb.MariaDB) != nil {
+		t.Fatal("MySQL only on Ubuntu")
+	}
+	f.WriteFile(mariadb.MariaDB.Server, nil, 0o755)
+	if err := CheckDB(ubuntu, f, mariadb.MySQL); err == nil || !strings.Contains(err.Error(), "MariaDB is installed") {
+		t.Fatal("MySQL next to MariaDB:", err)
+	}
+	if d := Detected(&sys.FakeRunner{}, f, "/none"); !d.MariaDB || d.MySQL {
+		t.Fatalf("%+v", d)
 	}
 }

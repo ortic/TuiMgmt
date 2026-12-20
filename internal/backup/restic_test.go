@@ -124,7 +124,7 @@ func TestResticSync(t *testing.T) {
 	calls := r.Calls()
 	for _, want := range []string{
 		streamLine("files", "shop", "/home/shop/htdocs", "shop.ch", "shop.ch.files.tar", "2026-12-17 03:30:05"),
-		streamLine("mariadb", "shop_ch", "", "", "shop.ch.mariadb.sql", "2026-12-17 03:30:05"),
+		streamLine("mariadb", "shop_ch", "mariadb-dump", "", "shop.ch.mariadb.sql", "2026-12-17 03:30:05"),
 		resticLine("forget", "--tag", "tuimgmt-site", "--tag", "tuimgmt", "--host", "tuimgmt", "--group-by", "host,paths", "--prune", "--quiet", "--keep-last", "3", "--keep-daily", "7", "--keep-weekly", "8", "--keep-monthly", "12"),
 	} {
 		if !slices.Contains(calls, want) {

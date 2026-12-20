@@ -123,6 +123,7 @@ func runSettings(args []string) error {
   auto-updates on|off         unattended security updates
   upgrade                     install all pending updates now
   mariadb on                  install MariaDB (sites get a database with --db); again: repair its set-up
+  mysql on                    the same with Ubuntu's MySQL instead (Ubuntu only; not next to MariaDB)
   postgres on                 install PostgreSQL (sites get a database with --pg)
   redis on                    install Redis (sites get a user with --redis); again: repair its ACL setup`)
 	if len(args) == 0 {
@@ -151,8 +152,8 @@ func runSettings(args []string) error {
 			fmt.Println("reboot        required")
 		}
 		r, f := sys.ExecRunner{}, sys.NewRealFiles("", "")
-		if mariadb.NewManager(r, f).Installed() {
-			fmt.Println("mariadb       installed")
+		if fl := mariadb.Detect(f); fl != nil {
+			fmt.Printf("%-13s installed\n", fl.Key)
 		}
 		if pg := postgres.NewManager(r, f); pg.Installed() {
 			fmt.Printf("postgres      %s\n", pg.Version(ctx))
@@ -181,13 +182,13 @@ func runSettings(args []string) error {
 			return usage
 		}
 		err = bootstrap.SetAutoUpdates(ctx, e, arg(0) == "on")
-	case "mariadb", "postgres", "redis":
+	case "mariadb", "mysql", "postgres", "redis":
 		if arg(0) != "on" {
 			return usage
 		}
 		switch args[0] {
-		case "mariadb":
-			err = bootstrap.InstallMariaDB(ctx, e)
+		case "mariadb", "mysql":
+			err = bootstrap.InstallDB(ctx, e, mariadb.FlavorByKey(args[0]))
 		case "postgres":
 			err = bootstrap.InstallPostgres(ctx, e)
 		default:

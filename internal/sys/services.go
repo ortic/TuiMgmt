@@ -26,6 +26,7 @@ var CoreServices = []ServiceState{
 // OptionalServices are shown when they are installed.
 var OptionalServices = []ServiceState{
 	{Unit: "mariadb.service", Label: "MariaDB"},
+	{Unit: "mysql.service", Label: "MySQL"}, // MariaDB's packages make it an alias: shown only without MariaDB
 	{Unit: "postgresql.service", Label: "PostgreSQL"},
 	{Unit: "redis-server.service", Label: "Redis"},
 }
@@ -37,6 +38,9 @@ func ServiceStates(ctx context.Context, r Runner) ([]ServiceState, error) {
 	n := len(CoreServices)
 	out := units[:n:n]
 	for _, u := range units[n:] {
+		if u.Unit == "mysql.service" && slices.ContainsFunc(units, func(o ServiceState) bool { return o.Unit == "mariadb.service" && o.Installed }) {
+			continue
+		}
 		if u.Installed || !slices.ContainsFunc(OptionalServices, func(o ServiceState) bool { return o.Unit == u.Unit }) {
 			out = append(out, u)
 		}

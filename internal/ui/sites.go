@@ -263,7 +263,7 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 			}
 			if strings.HasPrefix(s.form.title, "Add to ") {
 				site, what := s.target, s.form.val("what")
-				kind := map[string]string{"MariaDB": "mariadb", "PostgreSQL": "postgres", "Redis": "redis"}[what]
+				kind := map[string]string{"MariaDB": "mariadb", "MySQL": "mariadb", "PostgreSQL": "postgres", "Redis": "redis"}[what]
 				return s.start(what+" for "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
 					_, err := sm.Attach(ctx, site, kind)
 					return err
@@ -340,8 +340,8 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 		}
 		var opts []string
 		if site.DB == "" && site.PG == "" {
-			if s.deps.Files.Exists(mariadb.Binary) {
-				opts = append(opts, "MariaDB")
+			if n := sqlName(s.deps.Files, ""); n != "" {
+				opts = append(opts, n)
 			}
 			if s.deps.Files.Exists(postgres.Marker) {
 				opts = append(opts, "PostgreSQL")
@@ -499,8 +499,8 @@ func (s *sitesScreen) openNew() {
 	f.text("health", "Health check", "/", "path that must answer below 500 after a deploy").show = withApp
 	notStatic := func() bool { return typ.options[typ.sel] != string(sites.Static) && !isRedirect() }
 	dbs := []string{"none"}
-	if s.deps.Files.Exists(mariadb.Binary) {
-		dbs = append(dbs, "MariaDB")
+	if n := sqlName(s.deps.Files, ""); n != "" {
+		dbs = append(dbs, n)
 	}
 	if s.deps.Files.Exists(postgres.Marker) {
 		dbs = append(dbs, "PostgreSQL")
@@ -547,7 +547,7 @@ func (s *sitesScreen) submitNew() tea.Cmd {
 	if f.has("db") {
 		db = f.val("db")
 	}
-	opts := sites.CreateOptions{DB: dyn && db == "MariaDB", PG: dyn && db == "PostgreSQL",
+	opts := sites.CreateOptions{DB: dyn && (db == "MariaDB" || db == "MySQL"), PG: dyn && db == "PostgreSQL",
 		Redis: dyn && f.has("redis") && f.on("redis"), HTTPS: f.on("https"), TLS: sites.HTTPSOptions{SkipDNS: f.on("skipdns")}}
 	switch site.Type {
 	case sites.Proxy:
@@ -621,7 +621,7 @@ func (s *sitesScreen) openDelete(site sites.Site) {
 	}
 	var drop []string
 	if site.DB != "" {
-		drop = append(drop, "the MariaDB database "+site.DB+" with its user")
+		drop = append(drop, "the "+sqlName(s.deps.Files, "MariaDB")+" database "+site.DB+" with its user")
 	}
 	if site.PG != "" {
 		drop = append(drop, "the PostgreSQL database "+site.PG+" with its role")

@@ -52,13 +52,14 @@ func TestServiceStates(t *testing.T) {
 	f := &FakeRunner{}
 	f.On("systemctl list-units --all --type=service --no-legend --plain 'php*-fpm.service'",
 		Result{Stdout: "php8.5-fpm.service loaded active running The PHP 8.5 FastCGI Process Manager\n"})
-	f.On("systemctl show --property=Id,LoadState,ActiveState,SubState nginx.service supervisor.service fail2ban.service certbot.timer mariadb.service postgresql.service redis-server.service php8.5-fpm.service",
+	f.On("systemctl show --property=Id,LoadState,ActiveState,SubState nginx.service supervisor.service fail2ban.service certbot.timer mariadb.service mysql.service postgresql.service redis-server.service php8.5-fpm.service",
 		Result{Stdout: strings.Join([]string{
 			"Id=nginx.service\nLoadState=loaded\nActiveState=active\nSubState=running",
 			"Id=supervisor.service\nLoadState=loaded\nActiveState=failed\nSubState=failed",
 			"Id=fail2ban.service\nLoadState=loaded\nActiveState=active\nSubState=running",
 			"Id=certbot.timer\nLoadState=loaded\nActiveState=active\nSubState=waiting",
 			"Id=mariadb.service\nLoadState=not-found\nActiveState=inactive\nSubState=dead",
+			"Id=mysql.service\nLoadState=not-found\nActiveState=inactive\nSubState=dead",
 			"Id=postgresql.service\nLoadState=not-found\nActiveState=inactive\nSubState=dead",
 			"Id=redis-server.service\nLoadState=loaded\nActiveState=active\nSubState=running",
 			"Id=php8.5-fpm.service\nLoadState=loaded\nActiveState=active\nSubState=running",

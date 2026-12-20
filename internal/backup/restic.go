@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"tuimgmt/internal/mariadb"
 	"tuimgmt/internal/sites"
 )
 
@@ -216,7 +217,7 @@ const resticBash = `set -a; . ` + ResticEnv + `; set +a; o=(); if [ -n "$TUIMGMT
 const resticStreamScript = resticBash + `src() {
   case "$1" in
   files) runuser -u "$2" -- sh -c 'rc=0; tar -C "$1" -cf - --one-file-system -- "$2" || rc=$?; [ "$rc" -le 1 ]' sh "$3" "$4" ;;
-  mariadb) mariadb-dump --single-transaction --routines --triggers --events -- "$2" ;;
+  mariadb) "$3" --single-transaction --routines --triggers --events -- "$2" ;;
   pg) runuser -u postgres -- env -C / pg_dump --no-owner --no-privileges --clean --if-exists -- "$2" ;;
   *) return 2 ;;
   esac
@@ -273,7 +274,11 @@ func (m *Manager) resticSite(ctx context.Context, s sites.Site) error {
 	at := m.Now().Format("2006-01-02 15:04:05")
 	streams := [][]string{{"files", s.User, path.Dir(s.Dir()), s.Domain}}
 	if s.DB != "" {
-		streams = append(streams, []string{"mariadb", s.DB, "", ""})
+		dump := mariadb.MariaDB.Dump
+		if m.DB != nil {
+			dump = m.DB.Fl().Dump // mysqldump on MySQL
+		}
+		streams = append(streams, []string{"mariadb", s.DB, dump, ""})
 	}
 	if s.PG != "" {
 		streams = append(streams, []string{"pg", s.PG, "", ""})

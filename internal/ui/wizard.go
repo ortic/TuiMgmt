@@ -267,7 +267,15 @@ func (w *wizard) optionsKey(msg tea.KeyMsg) tea.Cmd {
 	case " ", "enter", "x":
 		switch w.cursor {
 		case fieldMariaDB:
-			w.opts.MariaDB = !w.opts.MariaDB
+			// MariaDB → MySQL (Ubuntu) → none → MariaDB
+			switch {
+			case !w.opts.MariaDB:
+				w.opts.MariaDB, w.opts.MySQL = true, false
+			case !w.opts.MySQL && w.env.OS.ID == "ubuntu":
+				w.opts.MySQL = true
+			default:
+				w.opts.MariaDB, w.opts.MySQL = false, false
+			}
 		case fieldPostgres:
 			w.opts.Postgres = !w.opts.Postgres
 		case fieldRedis:
@@ -354,8 +362,15 @@ func (w *wizard) optionsView(width int) string {
 			phpHint = "every version from " + bootstrap.MinPHP + " on, side by side; the newest is the default"
 		}
 	}
+	sqlHint := "MySQL-compatible database, localhost only"
+	switch {
+	case w.opts.MySQL:
+		sqlHint = "Ubuntu's MySQL instead of MariaDB, localhost only"
+	case w.env.OS.ID == "ubuntu" && w.opts.MariaDB:
+		sqlHint += " (space: MySQL instead)"
+	}
 	rows := []struct{ label, hint string }{
-		{box(w.opts.MariaDB) + " MariaDB", "MySQL-compatible database, localhost only"},
+		{box(w.opts.MariaDB) + " " + w.opts.DBFlavor().Name, sqlHint},
 		{box(w.opts.Postgres) + " PostgreSQL", "database, localhost only"},
 		{box(w.opts.Redis) + " Redis", "cache, sessions, queues; a user per site"},
 		{box(w.opts.PHP) + " PHP", phpHint},

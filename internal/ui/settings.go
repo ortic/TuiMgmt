@@ -17,6 +17,7 @@ import (
 	"tuimgmt/internal/alerts"
 	"tuimgmt/internal/backup"
 	"tuimgmt/internal/bootstrap"
+	"tuimgmt/internal/mariadb"
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/sys"
 )
@@ -367,10 +368,13 @@ func (s *settingsScreen) key(msg tea.KeyMsg) tea.Cmd {
 		s.form, s.formKind, s.mode = f, "restic", modeForm
 	case "M":
 		f := newForm("Install MariaDB", "Install")
-		f.intro = "Installs MariaDB from Debian's packages, listening on localhost only, and secures it (no anonymous users, no test database, root only over the unix socket). Sites then get a database with a user of their own (Sites: n or a); backups include it."
-		if s.data.maria != "" {
-			f.title, f.submit = "MariaDB set-up", "Repair"
-			f.intro = "Writes tuimgmt's MariaDB settings again (localhost only), restarts MariaDB if they changed and removes anonymous users and the test database. Databases and users stay."
+		f.intro = "Installs MariaDB from the distribution's packages, listening on localhost only, and secures it (no anonymous users, no test database, root only over the unix socket). Sites then get a database with a user of their own (Sites: n or a); backups include it."
+		if s.deps.OS.ID == "ubuntu" {
+			f.intro += " For Ubuntu's MySQL instead: tuimgmt settings mysql on."
+		}
+		if fl := mariadb.Detect(s.deps.Files); fl != nil {
+			f.title, f.submit = fl.Name+" set-up", "Repair"
+			f.intro = "Writes tuimgmt's " + fl.Name + " settings again (localhost only), restarts " + fl.Name + " if they changed and removes anonymous users and the test database. Databases and users stay."
 		}
 		s.form, s.formKind, s.mode = f, "mariadb", modeForm
 	case "P":
@@ -597,8 +601,12 @@ func (s *settingsScreen) submit() tea.Cmd {
 			return am.Set(ctx, c, sys.Executable())
 		})
 	case "mariadb":
-		return s.start("install MariaDB", true, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
-			return bootstrap.InstallMariaDB(ctx, e)
+		fl := mariadb.Detect(s.deps.Files)
+		if fl == nil {
+			fl = mariadb.MariaDB
+		}
+		return s.start("install "+fl.Name, true, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
+			return bootstrap.InstallDB(ctx, e, fl)
 		})
 	case "postgres":
 		return s.start("install PostgreSQL", true, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
@@ -732,7 +740,7 @@ func (s *settingsScreen) View(width, height int) string {
 	if d.maria != "" {
 		md = styleOK.Render(d.maria)
 	}
-	row("MariaDB", md+styleDim.Render("  M"))
+	row(sqlName(s.deps.Files, "MariaDB"), md+styleDim.Render("  M"))
 	pg := styleDim.Render("not installed")
 	if d.pg != "" {
 		pg = styleOK.Render(d.pg)

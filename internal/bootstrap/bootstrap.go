@@ -33,6 +33,7 @@ type Options struct {
 	PHPVersions []string // with PHP: these versions; empty: the latest
 	PHPAll      bool     // with PHP: every version from MinPHP on
 	MariaDB     bool     // install MariaDB (Debian's); off: a server without it (it is never removed)
+	MySQL       bool     // with MariaDB: Ubuntu's MySQL instead (Ubuntu only; a server keeps the one it has)
 	Postgres    bool     // install PostgreSQL (Debian's)
 	Redis       bool     // install Redis (Debian's), with ACL users per site
 	Firewall    bool
@@ -43,6 +44,26 @@ type Options struct {
 	// (nginx-common only), nothing started on 80/443, no firewall, MariaDB
 	// or fail2ban changes. A setup without it finishes the job.
 	Staged bool
+}
+
+// DBFlavor is the database server the options install.
+func (o Options) DBFlavor() *mariadb.Flavor {
+	if o.MySQL {
+		return mariadb.MySQL
+	}
+	return mariadb.MariaDB
+}
+
+// CheckDB refuses a database server the OS has no packages of, or the one
+// that isn't installed while the other one is: they conflict.
+func CheckDB(osr sys.OSRelease, f sys.Files, want *mariadb.Flavor) error {
+	if want.UbuntuOnly && osr.ID != "ubuntu" {
+		return fmt.Errorf("%s is only offered on Ubuntu; %s has MariaDB", want.Name, osr.PrettyName)
+	}
+	if have := mariadb.Detect(f); have != nil && have != want {
+		return fmt.Errorf("%s is installed; %s can't be installed next to it (they share port 3306 and /etc/mysql)", have.Name, want.Name)
+	}
+	return nil
 }
 
 // DefaultOptions are what the wizard starts with.
@@ -58,8 +79,8 @@ func Detected(r sys.Runner, f sys.Files, statePath string) Options {
 		o.MariaDB = !st.NoMariaDB
 		o.Firewall, o.AutoUpdates, o.Email = st.Firewall, st.AutoUpdates, st.Email
 	}
-	if mariadb.NewManager(r, f).Installed() {
-		o.MariaDB = true
+	if fl := mariadb.Detect(f); fl != nil {
+		o.MariaDB, o.MySQL = true, fl == mariadb.MySQL
 	}
 	o.Postgres = postgres.NewManager(r, f).Installed()
 	o.Redis = redis.NewManager(r, f).Installed()
@@ -171,7 +192,7 @@ func Steps(o Options) []Step {
 		Step{"Configure nginx", stepNginx},
 	)
 	if o.MariaDB && !o.Staged {
-		s = append(s, Step{"Secure MariaDB", stepMariaDB})
+		s = append(s, Step{"Secure " + o.DBFlavor().Name, stepMariaDB})
 	}
 	if !o.Staged {
 		s = append(s,
@@ -229,6 +250,11 @@ func Run(ctx context.Context, e *Env, o Options, events chan<- Event) error {
 }
 
 func run(ctx context.Context, e *Env, o Options, report func(i int, started, changed bool, err error)) error {
+	if o.MariaDB && !o.Staged {
+		if err := CheckDB(e.OS, e.Files, o.DBFlavor()); err != nil {
+			return err
+		}
+	}
 	if !e.DryRun {
 		lock, err := sys.LockChanges(ctx, e.Paths.ChangeLock, func(l string) { e.log("%s", l) })
 		if err != nil {
@@ -319,7 +345,7 @@ func BasePackages(o Options) []string {
 		"curl", "ca-certificates", "rsync", "openssh-client", "nano", "logrotate", "sudo",
 	}
 	if o.MariaDB {
-		p = append(p, MariaDBPackages...)
+		p = append(p, o.DBFlavor().Packages...)
 	}
 	if o.AutoUpdates {
 		p = append(p, "unattended-upgrades")
@@ -580,12 +606,16 @@ func stepNginx(ctx context.Context, e *Env, o Options) (bool, error) {
 	return true, err
 }
 
-const mariadbConfPath = "/etc/mysql/mariadb.conf.d/99-tuimgmt.cnf"
+var mariadbConfPath = mariadb.MariaDB.ConfPath
 
 var safeHost = regexp.MustCompile(`^[A-Za-z0-9.-]+$`)
 
-func stepMariaDB(ctx context.Context, e *Env, _ Options) (bool, error) {
-	changed, err := e.Files.WriteFile(mariadbConfPath, []byte(mariadbConf), 0o644)
+func stepMariaDB(ctx context.Context, e *Env, o Options) (bool, error) {
+	fl := mariadb.Detect(e.Files) // what got installed; a dry run: what would be
+	if fl == nil {
+		fl = o.DBFlavor()
+	}
+	changed, err := e.Files.WriteFile(fl.ConfPath, []byte(fl.Conf(Header)), 0o644)
 	if err != nil {
 		return false, err
 	}
@@ -593,11 +623,11 @@ func stepMariaDB(ctx context.Context, e *Env, _ Options) (bool, error) {
 	if changed {
 		verb = "restart"
 	}
-	if _, err := e.exec(ctx, "systemctl", verb, "mariadb"); err != nil {
+	if _, err := e.exec(ctx, "systemctl", verb, fl.Service); err != nil {
 		return changed, err
 	}
-	// What mysql_secure_installation does. root keeps unix_socket login,
-	// which is Debian's default.
+	// What mysql_secure_installation does. root keeps unix_socket login
+	// (auth_socket on MySQL), which is Debian's and Ubuntu's default.
 	stmts := []string{
 		"DROP USER IF EXISTS ''@'localhost'",
 		"DROP USER IF EXISTS ''@'%'",
@@ -610,7 +640,7 @@ func stepMariaDB(ctx context.Context, e *Env, _ Options) (bool, error) {
 		`DELETE FROM mysql.db WHERE Db='test' OR Db='test\\_%'`,
 		"FLUSH PRIVILEGES",
 	)
-	_, err = e.exec(ctx, "mariadb", "--batch", "-e", strings.Join(stmts, ";\n")+";")
+	_, err = e.exec(ctx, fl.Client, "--batch", "-e", strings.Join(stmts, ";\n")+";")
 	return changed, err
 }
 
@@ -710,18 +740,24 @@ func stepCertbot(ctx context.Context, e *Env, _ Options) (bool, error) {
 }
 
 // MariaDBPackages are installed with MariaDB.
-var MariaDBPackages = []string{"mariadb-server", "mariadb-client"}
+var MariaDBPackages = mariadb.MariaDB.Packages
 
 // InstallMariaDB installs and secures MariaDB on a server set up without it
 // (Settings); run again, it puts tuimgmt's settings back.
-func InstallMariaDB(ctx context.Context, e *Env) error {
-	if _, err := installMissing(ctx, e, MariaDBPackages); err != nil {
+func InstallMariaDB(ctx context.Context, e *Env) error { return InstallDB(ctx, e, mariadb.MariaDB) }
+
+// InstallDB is InstallMariaDB for MariaDB or MySQL.
+func InstallDB(ctx context.Context, e *Env, fl *mariadb.Flavor) error {
+	if err := CheckDB(e.OS, e.Files, fl); err != nil {
 		return err
 	}
-	if _, err := stepMariaDB(ctx, e, Options{}); err != nil {
+	if _, err := installMissing(ctx, e, fl.Packages); err != nil {
 		return err
 	}
-	if _, err := e.exec(ctx, "systemctl", "enable", "mariadb"); err != nil {
+	if _, err := stepMariaDB(ctx, e, Options{MySQL: fl == mariadb.MySQL}); err != nil {
+		return err
+	}
+	if _, err := e.exec(ctx, "systemctl", "enable", fl.Service); err != nil {
 		return err
 	}
 	if e.DryRun || !e.Files.Exists(e.Paths.StateFile) {
@@ -773,7 +809,7 @@ func stepAutoUpdates(ctx context.Context, e *Env, _ Options) (bool, error) {
 func Services(o Options, phpVersions ...string) []string {
 	s := []string{"nginx", "supervisor"}
 	if o.MariaDB {
-		s = append(s, "mariadb")
+		s = append(s, o.DBFlavor().Service)
 	}
 	s = append(s, "fail2ban")
 	for _, v := range phpVersions {

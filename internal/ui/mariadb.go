@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"tuimgmt/internal/mariadb"
+	"tuimgmt/internal/sys"
 )
 
 type dbLoadedMsg struct {
@@ -66,7 +67,15 @@ type mariadbScreen struct {
 
 func newMariaDBScreen(deps Deps) *mariadbScreen { return &mariadbScreen{deps: deps} }
 
-func (s *mariadbScreen) Title() string { return "MariaDB" }
+func (s *mariadbScreen) Title() string { return sqlName(s.deps.Files, "MariaDB") }
+
+// sqlName is the name of the installed MariaDB or MySQL, def when neither is.
+func sqlName(f sys.Files, def string) string {
+	if fl := mariadb.Detect(f); fl != nil {
+		return fl.Name
+	}
+	return def
+}
 func (s *mariadbScreen) Init() tea.Cmd { return s.load() }
 func (s *mariadbScreen) CapturesInput() bool {
 	return s.mode == modeForm || s.console != nil || s.filter.typing
@@ -457,7 +466,7 @@ func (s *mariadbScreen) View(width, height int) string {
 	case modeForm:
 		return s.form.View(width)
 	case modeBusy:
-		return styleSection.Render("MariaDB") + "\n\n" + styleWarn.Render(s.busy+" …")
+		return styleSection.Render(s.Title()) + "\n\n" + styleWarn.Render(s.busy+" …")
 	}
 	var b strings.Builder
 	tabs := []string{"Databases", "Users"}
@@ -468,7 +477,7 @@ func (s *mariadbScreen) View(width, height int) string {
 			tabs[i] = styleDim.Render(t)
 		}
 	}
-	b.WriteString(styleSection.Render("MariaDB") + "  " + strings.Join(tabs, styleDim.Render(" | ")) + styleDim.Render("  (v switches)") + "\n")
+	b.WriteString(styleSection.Render(s.Title()) + "  " + strings.Join(tabs, styleDim.Render(" | ")) + styleDim.Render("  (v switches)") + "\n")
 	if !s.loaded {
 		return b.String() + styleDim.Render("Loading…")
 	}

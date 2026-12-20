@@ -70,13 +70,6 @@ func nginxDefault(ipv6 bool) []byte {
 	return b.Bytes()
 }
 
-const mariadbConf = Header + `
-[mysqld]
-bind-address         = 127.0.0.1
-character-set-server = utf8mb4
-collation-server     = utf8mb4_unicode_ci
-`
-
 const autoUpgradesConf = `// Managed by tuimgmt.
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";

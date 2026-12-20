@@ -356,6 +356,16 @@ Move a RunCloud server (Ubuntu, nginx-rc, apache2-rc, php*rc, distro MariaDB/Sup
 - [ ] Clean-up on the real server, once the site has run on tuimgmt for a while (rollback stays possible until then)
 ---
 
+## 26. MySQL as an alternative to MariaDB (2026-12-20)
+
+- [x] `mariadb.Flavor` (MariaDB, MySQL): programs, service, conf folder, client safety options, console time limit, user query; detected from the installed server program (`mariadbd` first)
+- [x] Ubuntu only (`mysql-server` from Ubuntu); `bootstrap.CheckDB` refuses it on Debian and next to an installed MariaDB (and the reverse)
+- [x] Setup `--mysql`, wizard (space on the MariaDB row cycles MariaDB → MySQL → none on Ubuntu), `tuimgmt settings mysql on`, Settings `M` repairs whichever is installed
+- [x] Imports and console with `--commands=OFF` (the client's shell, tee, source are off), `max_execution_time`; MySQL's `IDENTIFIED WITH … BY` and `SET PASSWORD = '…'` masked in logs
+- [x] Backups (local and restic) with `mysqldump`; dashboard, logs, screen titles name MySQL
+- [x] Tests: unit tests for both; `test/itest.sh 24.04|26.04 --mysql` + `itest-db.sh`, `itest-backup.sh`, `itest-restic.sh`
+- [ ] TUI Settings can install MySQL only via the CLI (`tuimgmt settings mysql on`); the RunCloud import stays MariaDB-only
+
 ## Milestones
 
 - [x] **M1 – Skeleton**: project setup, Runner, root/OS check, TUI shell with menu and dashboard (read-only)

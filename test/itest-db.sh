@@ -1,6 +1,7 @@
 #!/bin/sh
-# Integration test of MariaDB, in the container test/itest.sh left running:
+# Integration test of MariaDB or MySQL, in the container test/itest.sh left running:
 #   make build-all && test/itest.sh 13 && test/itest-db.sh 13
+#   make build-all && test/itest.sh 26.04 --mysql && test/itest-db.sh 26.04
 set -eu
 V=${1:-13}
 NAME=${ITEST_NAME:-tuimgmt-itest-$V}
@@ -8,7 +9,8 @@ docker cp bin/tuimgmt-linux-amd64 "$NAME":/usr/local/bin/tuimgmt
 x() { docker exec "$NAME" "$@"; }
 t() { docker exec "$NAME" sh -c 'echo "exec docker-default" > /proc/self/attr/apparmor/exec 2>/dev/null || true; exec tuimgmt "$@"' sh "$@"; }
 fail() { echo "FAIL: $*"; exit 1; }
-as() { x mariadb -u "$1" -p"$2" -h localhost --batch --skip-column-names "$3" -e "$4"; }
+M=$(x sh -c 'command -v mariadb || command -v mysql'); echo "client: $M"
+as() { x $M -u "$1" -p"$2" -h localhost --batch --skip-column-names "$3" -e "$4"; }
 
 echo "=== database + users"
 out=$(t db create shop --user)
@@ -30,11 +32,18 @@ t db passwd report --password 'new-password-1'
 as report new-password-1 "" "SELECT 1" >/dev/null || fail "new password"
 
 echo "=== dump and import"
+x $M shop -e "CREATE PROCEDURE p() SELECT 1"
 file=$(t db dump shop | tail -1)
 x test -f "$file" || fail "no dump $file"
 as shop "$pw" shop "DROP TABLE t"
 t db import shop "$file"
 [ "$(as shop "$pw" shop 'SELECT COUNT(*) FROM t')" = 2 ] || fail "import"
+x $M -N -e "SHOW PROCEDURE STATUS WHERE Db = 'shop'" | grep -q shop || fail "procedure not imported (DELIMITER)"
+# a dump can't run client commands: shell, tee (writes files as root), source
+x sh -c 'printf "%s\n" "\\! touch /tmp/pwned-sh" "tee /tmp/pwned-tee" "SELECT 1;" "notee" > /root/evil.sql'
+t db import shop /root/evil.sql >/dev/null 2>&1 || true
+x test -e /tmp/pwned-sh && fail "import ran a shell command"
+x test -e /tmp/pwned-tee && fail "import wrote a file with tee"
 
 echo "=== site with database"
 t site add --domain dbapp.test --db

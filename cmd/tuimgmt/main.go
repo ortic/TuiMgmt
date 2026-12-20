@@ -37,7 +37,7 @@ func main() {
 const overview = `tuimgmt manages this Debian server: start it without arguments for the TUI
 (over SSH: ssh -t <server> sudo tuimgmt), or run one of these as root:
 
-  setup      install and configure nginx, Supervisor, certbot, ufw, fail2ban, MariaDB (optional)
+  setup      install and configure nginx, Supervisor, certbot, ufw, fail2ban, MariaDB or MySQL (optional)
              (--php, --postgres, --redis)
   site       sites: add, list, edit, rm, https, php, limits, nginx, attach a database/Redis
   app        apps (Supervisor): list, start/stop/restart, deploy (from a file or stdin), rollback, queue, edit
@@ -45,7 +45,7 @@ const overview = `tuimgmt manages this Debian server: start it without arguments
   cert       certificates: list, renew
   fw         firewall (ufw) rules
   ban        fail2ban: banned addresses, unban
-  db         MariaDB: databases, users, grants, dump, import, query
+  db         MariaDB/MySQL: databases, users, grants, dump, import, query
   user       Linux users and their SSH keys
   sftp       SFTP-only access for a site user
   php        PHP versions (sury.org)

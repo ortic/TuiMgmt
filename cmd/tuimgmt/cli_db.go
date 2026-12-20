@@ -38,7 +38,7 @@ Without --password a password is generated and printed once`)
 	pos := parseInterspersed(fs, args[1:])
 	m := mariadb.NewManager(sys.ExecRunner{}, sys.NewRealFiles("", sys.DefaultPaths().BackupDir))
 	if !m.Installed() {
-		return fmt.Errorf("MariaDB isn't installed; install it with: tuimgmt settings mariadb on")
+		return fmt.Errorf("neither MariaDB nor MySQL is installed; install one with: tuimgmt settings mariadb on (or mysql on)")
 	}
 	m.Log = func(l string) { fmt.Println("  " + l) }
 	arg := func(i int) string {
