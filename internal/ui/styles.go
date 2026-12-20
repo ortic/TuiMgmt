@@ -17,13 +17,13 @@ var (
 	colErr    = lipgloss.Color("9")
 	colDim    = lipgloss.Color("8")
 
-	styleHeader      = lipgloss.NewStyle().Bold(true).Foreground(colAccent)
-	styleDim         = lipgloss.NewStyle().Foreground(colDim)
-	styleOK          = lipgloss.NewStyle().Foreground(colOK)
-	styleWarn        = lipgloss.NewStyle().Foreground(colWarn)
-	styleErr         = lipgloss.NewStyle().Foreground(colErr)
-	styleBold        = lipgloss.NewStyle().Bold(true)
-	styleSection     = lipgloss.NewStyle().Bold(true).Foreground(colAccent)
+	styleHeader  = lipgloss.NewStyle().Bold(true).Foreground(colAccent)
+	styleDim     = lipgloss.NewStyle().Foreground(colDim)
+	styleOK      = lipgloss.NewStyle().Foreground(colOK)
+	styleWarn    = lipgloss.NewStyle().Foreground(colWarn)
+	styleErr     = lipgloss.NewStyle().Foreground(colErr)
+	styleBold    = lipgloss.NewStyle().Bold(true)
+	styleSection = lipgloss.NewStyle().Bold(true).Foreground(colAccent)
 	// No Bold on black text: many terminals (Windows Terminal by default)
 	// show bold color 0 as bright black, i.e. gray, which is unreadable on
 	// a colored background. Selections use white on normal blue instead.

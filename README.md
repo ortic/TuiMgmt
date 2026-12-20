@@ -393,7 +393,9 @@ The container is `tuimgmt-itest-<V>`; with `ITEST_NAME=<name>` every script uses
 
 ## Keys
 
-`↑↓`/`jk` move · `enter` open · `esc` back to the menu · `tab` switch panel · `1`…`9`, `0` jump to a screen · `r` refresh · `?` help · `q` quit
+`↑↓`/`jk` move · `enter` open · `esc` back to the menu · `tab` switch panel · `1`…`9`, `0` jump to a screen · `r` refresh · `?` all keys of the screen · `q` quit
+
+The status bar shows the screen's most used keys that fit, only those that apply to the selected row. `?` lists all of them. `enter` on a row (or `space`, where `enter` already does something, as on Users) opens a menu of the row's actions: pick one with `↑↓` and `enter`, or press its letter.
 
 Mouse: click a menu entry to open its screen, click a row of a list to select it and click it again to open it (like `enter`); the wheel scrolls the menu or the screen under the pointer. While tuimgmt has the mouse, hold `shift` (on macOS: `fn` or `option`, depending on the terminal) to select text, or start it with `--no-mouse`.
 

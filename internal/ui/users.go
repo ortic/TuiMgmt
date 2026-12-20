@@ -98,7 +98,38 @@ func (s *usersScreen) Keys() []key.Binding {
 	case s.keysOf != nil:
 		return []key.Binding{kMove, kAddKey, kRmKey, kBack}
 	}
-	return []key.Binding{kMove, kKeys, kNew, kShell, kSudo, kGroups, kPasswd, kLock, kSFTP, kListFilter, kDelete}
+	u, ok := s.selected()
+	ks := []key.Binding{kMove}
+	if !ok {
+		return append(ks, kNew, kListFilter, kRefresh)
+	}
+	sudo, lock, sftp := "give sudo", "lock", "SFTP-only"
+	if u.Sudo() {
+		sudo = "take sudo"
+	}
+	if u.Locked {
+		lock = "unlock"
+	}
+	if u.SFTPOnly() {
+		sftp = "end SFTP-only"
+	}
+	ks = append(ks, kKeys, kNew, kPasswd, withDesc(kSudo, sudo), kShell, kGroups, withDesc(kLock, lock))
+	owns := len(s.sites[u.Name]) > 0
+	if owns || u.SFTPOnly() {
+		ks = append(ks, withDesc(kSFTP, sftp))
+	}
+	ks = append(ks, kListFilter)
+	if !owns {
+		ks = append(ks, kDelete)
+	}
+	return append(ks, kRefresh)
+}
+
+func (s *usersScreen) Selection() string {
+	if u, ok := s.selected(); ok {
+		return u.Name
+	}
+	return ""
 }
 
 func (s *usersScreen) manager(log func(string)) *users.Manager {

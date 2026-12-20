@@ -50,7 +50,8 @@ var (
 	kAttach  = key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "add database/Redis"))
 	kAuth    = key.NewBinding(key.WithKeys("u"), key.WithHelp("u", "password"))
 	kSitePHP = key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "PHP version"))
-	kSiteLog = key.NewBinding(key.WithKeys("l", "L"), key.WithHelp("l/L", "access/error log"))
+	kSiteLog = key.NewBinding(key.WithKeys("l"), key.WithHelp("l", "access log"))
+	kSiteErr = key.NewBinding(key.WithKeys("L"), key.WithHelp("L", "error log"))
 	kMove    = key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑↓", "select"))
 )
 
@@ -113,7 +114,55 @@ func (s *sitesScreen) Keys() []key.Binding {
 	if s.tk != nil {
 		return []key.Binding{kMove, kTaskNew, kTaskEdit, kTaskRun, kTaskLog, kTaskOnOff, kTaskDel, kBack}
 	}
-	return []key.Binding{kMove, kNew, kToggle, kHTTPS, kEdit, kSiteLog, kSitePHP, kAttach, kAuth, kLimits, kNginx, kBackups, kTasks, kListFilter, kDelete, kRefresh}
+	// Most used first (the status bar shows those that fit), and only what
+	// the selected site can do.
+	site, ok := s.selected()
+	ks := []key.Binding{kMove}
+	if !ok {
+		return append(ks, kNew, kListFilter, kRefresh)
+	}
+	if site.Managed {
+		ks = append(ks, kEdit, kHTTPS)
+	}
+	toggle := "disable"
+	if !site.Enabled {
+		toggle = "enable"
+	}
+	ks = append(ks, withDesc(kToggle, toggle), kNew, kSiteLog, kSiteErr)
+	if site.Managed {
+		if site.Type == sites.PHP && s.otherPHP(site) {
+			ks = append(ks, kSitePHP)
+		}
+		if site.Type != sites.Static && site.HasFiles() {
+			ks = append(ks, kAttach)
+		}
+		ks = append(ks, kAuth, kLimits, kNginx)
+		if site.HasFiles() {
+			ks = append(ks, kBackups, kTasks)
+		}
+	}
+	ks = append(ks, kListFilter)
+	if site.Managed {
+		ks = append(ks, kDelete)
+	}
+	return append(ks, kRefresh)
+}
+
+// otherPHP tells whether another PHP version than the site's is installed.
+func (s *sitesScreen) otherPHP(site sites.Site) bool {
+	for _, v := range s.php {
+		if v != site.PHPVersion {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *sitesScreen) Selection() string {
+	if site, ok := s.selected(); ok {
+		return site.Domain
+	}
+	return ""
 }
 
 func (s *sitesScreen) load() tea.Cmd {

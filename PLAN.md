@@ -88,7 +88,7 @@ Runs when `/etc/tuimgmt/state.json` is missing (or with `--bootstrap`). A wizard
 
 ## 4. TUI shell (navigation and shared components)
 
-- [x] Layout: sidebar menu, main panel, status bar with key hints
+- [x] Layout: sidebar menu, main panel, status bar with key hints (most used first, cut to fit, only what the selected row can do; `?` lists all keys of the screen; action menu on `enter`/`space`)
   - Menu: **Dashboard, Sites, Apps, Logs, Users, MariaDB, Firewall, Fail2ban, Certificates, Settings**
 - [x] Keys: `↑↓/jk` move, `enter` open, `esc` back, `/` filter (Sites, Apps, Users, MariaDB, Logs), `n` new, `e`/`c` edit, `d` delete, `r` refresh, `?` help, `q` quit
 - [x] Shared components: table, list filter (`listFilter`), form (text, select, checkbox, password) with validation, confirm dialog (for destructive actions you type the name), messages, spinner, scrollable viewport

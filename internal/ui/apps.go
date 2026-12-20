@@ -45,7 +45,8 @@ var (
 	kDeploy     = key.NewBinding(key.WithKeys("D"), key.WithHelp("D", "deploy"))
 	kRollback   = key.NewBinding(key.WithKeys("b"), key.WithHelp("b", "rollback"))
 	kEnv        = key.NewBinding(key.WithKeys("v"), key.WithHelp("v", ".env"))
-	kLog        = key.NewBinding(key.WithKeys("l", "o"), key.WithHelp("l/o", "stderr/stdout"))
+	kLog        = key.NewBinding(key.WithKeys("l"), key.WithHelp("l", "stderr log"))
+	kOutLog     = key.NewBinding(key.WithKeys("o"), key.WithHelp("o", "stdout log"))
 	kBack       = key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back"))
 	kAppEdit    = key.NewBinding(key.WithKeys("e"), key.WithHelp("e", "edit"))
 )
@@ -98,7 +99,42 @@ func (a *appsScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kStart, kStop, kRestart, kDeploy, kRollback, kEnv, kLog, kRestartAll, kNew, kAppEdit, kListFilter, kDelete}
+	// Most used first, and only what the selected app can do.
+	p, ok := a.selected()
+	ks := []key.Binding{kMove}
+	if !ok {
+		return append(ks, kNew, kRestartAll, kListFilter, kRefresh)
+	}
+	switch a.state(p).State {
+	case "RUNNING":
+		ks = append(ks, kRestart, kStop)
+	case "STARTING", "BACKOFF":
+		ks = append(ks, kRestart, kStop, kStart)
+	default:
+		ks = append(ks, kStart)
+	}
+	if p.Managed && p.Binary != "" {
+		ks = append(ks, kDeploy)
+	}
+	ks = append(ks, kLog, kOutLog, kEnv)
+	if p.Managed && p.Binary != "" {
+		ks = append(ks, kRollback)
+	}
+	if p.Managed && (p.Site == "" || p.Kind == "queue") {
+		ks = append(ks, kAppEdit)
+	}
+	ks = append(ks, kNew, kRestartAll, kListFilter)
+	if p.Managed {
+		ks = append(ks, kDelete)
+	}
+	return append(ks, kRefresh)
+}
+
+func (a *appsScreen) Selection() string {
+	if p, ok := a.selected(); ok {
+		return p.Name
+	}
+	return ""
 }
 
 func (a *appsScreen) load() tea.Cmd {

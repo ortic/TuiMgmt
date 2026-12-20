@@ -48,7 +48,8 @@ var (
 	kFilter   = key.NewBinding(key.WithKeys("f"), key.WithHelp("f", "filter"))
 	kProblems = key.NewBinding(key.WithKeys("e"), key.WithHelp("e", "errors only"))
 	kWrap     = key.NewBinding(key.WithKeys("w"), key.WithHelp("w", "wrap"))
-	kRotated  = key.NewBinding(key.WithKeys("[", "]"), key.WithHelp("[ ]", "older/newer file"))
+	kRotated  = key.NewBinding(key.WithKeys("["), key.WithHelp("[", "older file"))
+	kNewer    = key.NewBinding(key.WithKeys("]"), key.WithHelp("]", "newer file"))
 	kTime     = key.NewBinding(key.WithKeys("t"), key.WithHelp("t", "time range"))
 	kStats    = key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "stats"))
 	kEnds     = key.NewBinding(key.WithKeys("g", "G"), key.WithHelp("g/G", "top/end"))
@@ -143,7 +144,7 @@ func (s *logsScreen) Keys() []key.Binding {
 	}
 	ks := []key.Binding{kMove, kPage, kEnds, kFollow, kSearch, kFilter, kTime, kProblems, kWrap}
 	if len(s.v.files) > 1 {
-		ks = append(ks, kRotated)
+		ks = append(ks, kRotated, kNewer)
 	}
 	if s.v.src.Access {
 		ks = append(ks, kStats)

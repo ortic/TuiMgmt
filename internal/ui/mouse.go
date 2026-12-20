@@ -67,6 +67,16 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if m.width < 60 || m.height < 16 {
 		return m, nil
 	}
+	if m.menu != nil {
+		switch msg.Button {
+		case tea.MouseButtonWheelUp:
+			return m.menuKey(tea.KeyMsg{Type: tea.KeyUp})
+		case tea.MouseButtonWheelDown:
+			return m.menuKey(tea.KeyMsg{Type: tea.KeyDown})
+		}
+		m.menu = nil
+		return m, nil
+	}
 	top := lipgloss.Height(m.headerView())
 	inMenu := msg.X < sidebarWidth+2
 	if msg.Y < top || msg.Y >= m.height-lipgloss.Height(m.statusView()) {
@@ -107,7 +117,8 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	var keys []tea.KeyType
 	switch {
 	case row == cursor && wasFocused:
-		keys = []tea.KeyType{tea.KeyEnter}
+		// Like the enter key: opens the row, or its action menu.
+		return m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
 	case row < cursor:
 		for range cursor - row {
 			keys = append(keys, tea.KeyUp)

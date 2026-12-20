@@ -79,7 +79,8 @@ type Model struct {
 	height    int
 	help      help.Model
 	wizard    *wizard
-	quitArmed bool // quit was pressed once while a change runs
+	quitArmed bool        // quit was pressed once while a change runs
+	menu      *actionMenu // the action menu, when it is open
 }
 
 // New builds the interface with all screens.
@@ -190,6 +191,13 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if msg.String() == "ctrl+c" {
 		return quit()
 	}
+	if m.menu != nil {
+		return m.menuKey(msg)
+	}
+	if m.showHelp && !capturing && (msg.String() == "esc" || msg.String() == "left") {
+		m.showHelp = false
+		return m, nil
+	}
 	if !capturing {
 		switch {
 		case key.Matches(msg, keys.Quit):
@@ -232,9 +240,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.focusMain = false
 		return m, nil
 	}
-	var c tea.Cmd
-	m.screens[m.active], c = m.screens[m.active].Update(msg)
-	return m, c
+	if ak, ok := m.actionKey(); ok && !capturing && key.Matches(msg, ak) {
+		m.showHelp = false
+		m.openMenu()
+		return m, nil
+	}
+	return m.toScreen(msg)
 }
 
 func (m Model) View() string { return stripMarks(m.frame()) }
@@ -261,9 +272,14 @@ func (m Model) frame() string {
 	var main string
 	mainW := m.width - sidebarWidth - 6 // borders of both panels + padding of the main one
 	if m.showHelp {
-		main = fit(m.helpView(), mainW, bodyH-2)
+		main = fit(m.helpView(mainW), mainW, bodyH-2)
 	} else {
 		main = fit(m.screens[m.active].View(mainW, bodyH-2), mainW, bodyH-2)
+	}
+	if m.menu != nil {
+		box := m.menu.box(mainW, bodyH-2)
+		bw, bh := lipgloss.Width(box), lipgloss.Height(box)
+		main = overlay(main, box, max(0, (mainW-bw)/2), max(0, (bodyH-2-bh)/3))
 	}
 	body := lipgloss.JoinHorizontal(lipgloss.Top,
 		panelStyle(!m.focusMain).Render(fit(m.menuView(), sidebarWidth, bodyH-2)),
@@ -313,9 +329,8 @@ func (m Model) menuView() string {
 }
 
 func (m Model) statusView() string {
-	var bs []key.Binding
 	if m.wizard != nil {
-		bs = m.wizard.Keys()
+		bs := m.wizard.Keys()
 		if m.wizard.Running() {
 			bs = append(bs, key.NewBinding(key.WithKeys("ctrl+c"), key.WithHelp("ctrl+c ×2", "abort")))
 		} else {
@@ -326,38 +341,34 @@ func (m Model) statusView() string {
 	if m.quitArmed && m.deps.running.Load() > 0 {
 		return fit(" "+styleWarn.Render("A change is still running. Press q or ctrl+c again to quit anyway."), m.width, 1)
 	}
-	if m.focusMain {
-		bs = append(bs, m.screens[m.active].Keys()...)
-		if c, ok := m.screens[m.active].(InputCapturer); ok && c.CapturesInput() {
-			// esc, tab and q belong to the form now
-			return fit(" "+m.help.ShortHelpView(bs), m.width, 1)
-		}
-		bs = append(bs, keys.Back)
-	} else {
-		bs = append(bs, keys.Up, keys.Down, keys.Focus)
+	if m.menu != nil {
+		return m.barView(nil, []key.Binding{kMove, kMenuRun, kMenuClose}, key.Binding{})
 	}
-	bs = append(bs, keys.Next, keys.Help, keys.Quit)
-	return fit(" "+m.help.ShortHelpView(bs), m.width, 1)
+	if m.showHelp {
+		return m.barView(nil, []key.Binding{kHelpClose, keys.Quit}, key.Binding{})
+	}
+	if !m.focusMain {
+		return m.barView(nil, []key.Binding{keys.Up, keys.Down, keys.Focus, kJump, keys.Help, keys.Quit}, key.Binding{})
+	}
+	s := m.screens[m.active]
+	if c, ok := s.(InputCapturer); ok && c.CapturesInput() {
+		// esc, tab and q belong to the form now
+		return fit(" "+m.help.ShortHelpView(s.Keys()), m.width, 1)
+	}
+	var tail []key.Binding
+	if ak, ok := m.actionKey(); ok {
+		tail = append(tail, ak)
+	}
+	back := keys.Back
+	if v, ok := s.(SubViewer); ok && v.InSubView() {
+		back = kBack
+	}
+	tail = append(tail, back)
+	return m.barView(s.Keys(), tail, kMoreKeys)
 }
 
-func (m Model) helpView() string {
-	var b strings.Builder
-	b.WriteString(styleSection.Render("Keys") + "\n\n")
-	rows := [][2]string{
-		{"↑↓ / j k", "move in the menu"},
-		{"enter / →", "open the screen"},
-		{"esc / ←", "back to the menu"},
-		{"tab", "switch between menu and screen"},
-		{"1 … 9, 0", "jump to a screen"},
-		{"r", "refresh"},
-		{"?", "show / hide this help"},
-		{"q / ctrl+c", "quit"},
-		{"mouse", "click the menu or a row (again: open), wheel scrolls"},
-		{"shift+drag", "select text (or start with --no-mouse)"},
-	}
-	for _, r := range rows {
-		fmt.Fprintf(&b, "  %s  %s\n", styleBold.Render(fmt.Sprintf("%-12s", r[0])), r[1])
-	}
-	b.WriteString("\n" + styleDim.Render("Start it with: ssh -t <server> sudo tuimgmt"))
-	return b.String()
-}
+var (
+	kMenuRun   = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter/letter", "run"))
+	kMenuClose = key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "close"))
+	kHelpClose = key.NewBinding(key.WithKeys("esc", "?"), key.WithHelp("esc/?", "close help"))
+)
