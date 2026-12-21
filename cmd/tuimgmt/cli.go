@@ -166,6 +166,7 @@ func runSite(args []string) error {
 			skipDNS = fs.Bool("skip-dns-check", false, "with --https: don't check the DNS records first")
 			binary  = fs.String("binary", "", "proxy: file name of the app in app/ (default: the user name; with --node: server.js)")
 			node    = fs.Bool("node", false, "proxy: the app is a Node.js script in app/ (installs nodejs if needed)")
+			dockerI = fs.String("docker", "", "proxy: the app is this Docker image, e.g. ki:latest (needs: tuimgmt settings docker on)")
 			health  = fs.String("health", "", "proxy: health check path for deploys, e.g. /health")
 			webRoot = fs.String("web-root", "", "php, static: folder in the site's folder nginx serves (default: public), e.g. dist")
 		)
@@ -205,7 +206,7 @@ func runSite(args []string) error {
 		if err != nil {
 			return err
 		}
-		err = sm.Create(ctx, s, sites.CreateOptions{App: !*noApp, Binary: *binary, Node: *node, Health: *health, DB: *db, PG: *pg, Redis: *rds,
+		err = sm.Create(ctx, s, sites.CreateOptions{App: !*noApp, Binary: *binary, Node: *node, Docker: *dockerI, Health: *health, DB: *db, PG: *pg, Redis: *rds,
 			HTTPS: *https, TLS: sites.HTTPSOptions{HSTS: *hsts, SkipDNS: *skipDNS}})
 		audit(*dryRun, "site add "+s.Domain, err)
 		if err != nil {
@@ -217,7 +218,10 @@ func runSite(args []string) error {
 			return nil
 		}
 		fmt.Printf("Site %s (%s) is set up in %s\n", s.Domain, s.Type, s.Dir())
-		if s.Type == sites.Proxy && *node {
+		if s.Type == sites.Proxy && *dockerI != "" && !*noApp {
+			fmt.Printf("The container gets PORT=%d and %s, and uses the host's network (databases on 127.0.0.1).\n", s.Port, s.EnvFile())
+			fmt.Printf("Deploy the image: docker save %s | ssh <server> sudo tuimgmt app deploy %s -   (or a file, or an image to pull)\n", *dockerI, s.ProgramName())
+		} else if s.Type == sites.Proxy && *node {
 			fmt.Printf("The app gets PORT=%d. Put it into %s, then: tuimgmt app start %s\n", s.Port, s.AppDir(), s.ProgramName())
 		} else if s.Type == sites.Proxy {
 			fmt.Printf("The app gets PORT=%d. Deploy it with: tuimgmt app deploy %s <binary>\n", s.Port, s.ProgramName())
@@ -503,7 +507,8 @@ func runApp(args []string) error {
 		return err
 	case "deploy":
 		if fs.NArg() < 1 || fs.NArg() > 2 {
-			return fmt.Errorf("usage: tuimgmt app deploy <name> [new binary, default <binary>.new; - reads it from stdin]")
+			return fmt.Errorf("usage: tuimgmt app deploy <name> [new binary, default <binary>.new; - reads it from stdin]\n" +
+				"  container apps: [- (docker save output on stdin) | /path/image.tar | image to pull, default: the app's image]")
 		}
 		p, ok := sup.Get(fs.Arg(0))
 		if !ok {
@@ -537,13 +542,17 @@ func runApp(args []string) error {
 	case "rollback":
 		p, ok := sup.Get(fs.Arg(0))
 		if fs.NArg() != 1 || !ok {
-			return fmt.Errorf("usage: tuimgmt app rollback <name>  (swaps the binary with <binary>.prev)")
+			return fmt.Errorf("usage: tuimgmt app rollback <name>  (swaps the binary with <binary>.prev, an image with the previous one)")
 		}
 		err := sup.Rollback(ctx, p)
 		audit(*dryRun, "app rollback "+p.Name, err)
 		printPlanned(d)
 		if err == nil {
-			fmt.Println(p.Name, "runs the previous binary; rollback again to go forward")
+			what := "binary"
+			if p.Image != "" {
+				what = "image"
+			}
+			fmt.Println(p.Name, "runs the previous "+what+"; rollback again to go forward")
 		}
 		return err
 	case "queue":

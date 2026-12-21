@@ -129,7 +129,7 @@ var locks = map[string]bool{
 	"sftp list": false, "sftp mount": false, "sftp on": true, "sftp off": true,
 	"php list": false, "php install": true, "php remove": true,
 	"settings list": false, "settings email": true, "settings ports": true, "settings auto-updates": true, "settings upgrade": true,
-	"settings mariadb": true, "settings mysql": true, "settings postgres": true, "settings redis": true,
+	"settings mariadb": true, "settings mysql": true, "settings postgres": true, "settings redis": true, "settings docker": true,
 	"storage list": false, "storage move": true, "storage clean": true,
 	"task list": false, "task log": false, "task run": false, "task add": true, "task rm": true, "task enable": true, "task disable": true,
 	"alerts status": false, "alerts check": false, "alerts test": false, "alerts set": true, "alerts off": true, "audit show": false,

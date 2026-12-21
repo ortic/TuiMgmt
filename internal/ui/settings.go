@@ -18,6 +18,7 @@ import (
 	"tuimgmt/internal/alerts"
 	"tuimgmt/internal/backup"
 	"tuimgmt/internal/bootstrap"
+	"tuimgmt/internal/docker"
 	"tuimgmt/internal/mariadb"
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/storage"
@@ -35,6 +36,7 @@ type (
 		maria    string // "": not installed; else databases
 		pg       string // "": not installed; else version and databases
 		redis    string // "": not installed; else version, users, memory
+		docker   string // "": not installed; else the engine's version
 		alerts   *alerts.Config
 		storage  []storage.Status
 	}
@@ -67,6 +69,7 @@ var (
 	kMariaDB    = key.NewBinding(key.WithKeys("M"), key.WithHelp("M", "MariaDB"))
 	kPostgres   = key.NewBinding(key.WithKeys("P"), key.WithHelp("P", "PostgreSQL"))
 	kRedis      = key.NewBinding(key.WithKeys("K"), key.WithHelp("K", "Redis"))
+	kDocker     = key.NewBinding(key.WithKeys("D"), key.WithHelp("D", "Docker"))
 	kAlerts     = key.NewBinding(key.WithKeys("w"), key.WithHelp("w", "alerts"))
 	kUpgrade    = key.NewBinding(key.WithKeys("u"), key.WithHelp("u", "upgrade now"))
 	kReboot     = key.NewBinding(key.WithKeys("R"), key.WithHelp("R", "reboot"))
@@ -136,7 +139,7 @@ func (s *settingsScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kInstallPHP, kRemovePHP, kEmail, kPorts, kAuto, kBackupSch, kBackupRem, kRestic, kMariaDB, kPostgres, kRedis, kAlerts, kStorage, kUpgrade, kReboot, kRefresh}
+	return []key.Binding{kMove, kInstallPHP, kRemovePHP, kEmail, kPorts, kAuto, kBackupSch, kBackupRem, kRestic, kMariaDB, kPostgres, kRedis, kDocker, kAlerts, kStorage, kUpgrade, kReboot, kRefresh}
 }
 
 func (s *settingsScreen) env(log func(string)) *bootstrap.Env {
@@ -183,6 +186,12 @@ func (s *settingsScreen) load() tea.Cmd {
 			m.redis = sm.Redis.Version(ctx) + " · " + plural(len(users), "user") + " · " + sm.Redis.Memory(ctx) + " used"
 			if err != nil {
 				m.redis = "installed, not set up by tuimgmt (K sets it up)"
+			}
+		}
+		if dk := docker.NewManager(d.Runner, d.Files); dk.Installed() {
+			m.docker = "installed"
+			if v := dk.Version(ctx); v != "" {
+				m.docker = v + " · " + docker.DaemonConf
 			}
 		}
 		if c, ok := alerts.NewManager(d.Runner, d.Files).Config(); ok {
@@ -392,6 +401,14 @@ func (s *settingsScreen) key(msg tea.KeyMsg) tea.Cmd {
 		f := newForm("Install PostgreSQL", "Install")
 		f.intro = "Installs PostgreSQL from Debian's packages. It listens on localhost only. Sites then get a database with a role of their own (Sites: n or a), closed to the other sites; backups include it."
 		s.form, s.formKind, s.mode = f, "postgres", modeForm
+	case "D":
+		f := newForm("Install Docker", "Install")
+		f.intro = "Installs Docker (the docker.io package) for apps that come as an image: choose \"Docker image\" as the app of a new proxy site. Each container runs as a Supervisor program with the host's network, PORT and the site's .env. Published ports bind to 127.0.0.1 by default (" + docker.DaemonConf + "), since Docker's rules bypass ufw."
+		if s.data.docker != "" {
+			f.title, f.submit = "Docker set-up", "Repair"
+			f.intro = "Checks " + docker.DaemonConf + " again (published ports on 127.0.0.1) and makes sure Docker runs."
+		}
+		s.form, s.formKind, s.mode = f, "docker", modeForm
 	case "K":
 		f := newForm("Install Redis", "Install")
 		f.intro = "Installs Redis from Debian's packages (localhost only) and turns off its passwordless default user. Each site gets a user of its own that may only use keys starting with its prefix (REDIS_PREFIX); FLUSHDB, KEYS and other commands that reach all keys are refused. Redis isn't in the backups: use it for caches, sessions and queues."
@@ -661,6 +678,10 @@ func (s *settingsScreen) submit() tea.Cmd {
 		return s.start("install PostgreSQL", true, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
 			return bootstrap.InstallPostgres(ctx, e)
 		})
+	case "docker":
+		return s.start("set up Docker", true, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
+			return bootstrap.InstallDocker(ctx, e)
+		})
 	case "redis":
 		return s.start("set up Redis", true, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
 			return bootstrap.InstallRedis(ctx, e)
@@ -842,6 +863,11 @@ func (s *settingsScreen) View(width, height int) string {
 		rd = styleOK.Render(d.redis)
 	}
 	row("Redis", rd+styleDim.Render("  K"))
+	dk := styleDim.Render("not installed")
+	if d.docker != "" {
+		dk = styleOK.Render(d.docker)
+	}
+	row("Docker", dk+styleDim.Render("  D"))
 	al := styleWarn.Render("off")
 	if c := d.alerts; c != nil {
 		al = styleOK.Render(c.Host()) + styleDim.Render(" ("+c.Format+", checks every 5 min)")

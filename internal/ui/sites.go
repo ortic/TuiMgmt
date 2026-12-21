@@ -13,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"tuimgmt/internal/certs"
+	"tuimgmt/internal/docker"
 	lg "tuimgmt/internal/logs"
 	"tuimgmt/internal/mariadb"
 	"tuimgmt/internal/postgres"
@@ -493,9 +494,15 @@ func (s *sitesScreen) openNew() {
 	app := f.check("app", "Create the app", true, "a Supervisor program for the binary in app/")
 	app.show = isProxy
 	withApp := func() bool { return isProxy() && app.on }
-	kind := f.choice("kind", "App", []string{"Rust binary", "Node.js"}, 0, "Node.js: node runs a script in app/ (nodejs is installed if needed)")
+	kinds := []string{"Rust binary", "Node.js"}
+	if s.deps.Files.Exists(docker.Binary) {
+		kinds = append(kinds, kindDocker)
+	}
+	kind := f.choice("kind", "App", kinds, 0, "Node.js: node runs a script in app/ (nodejs is installed if needed); Docker: a container with the host's network")
 	kind.show = withApp
-	f.text("binary", "File name", "", "in app/; empty: the user name (Rust) or server.js (Node)").show = withApp
+	isDocker := func() bool { return withApp() && kind.options[kind.sel] == kindDocker }
+	f.text("binary", "File name", "", "in app/; empty: the user name (Rust) or server.js (Node)").show = func() bool { return withApp() && !isDocker() }
+	f.text("image", "Image", "", "e.g. ki:latest; deploy it later with docker save … | tuimgmt app deploy <app> -").show = isDocker
 	f.text("health", "Health check", "/", "path that must answer below 500 after a deploy").show = withApp
 	notStatic := func() bool { return typ.options[typ.sel] != string(sites.Static) && !isRedirect() }
 	dbs := []string{"none"}
@@ -523,6 +530,8 @@ func (s *sitesScreen) openNew() {
 func splitNames(v string) []string {
 	return strings.FieldsFunc(strings.ToLower(v), func(r rune) bool { return r == ',' || r == ' ' })
 }
+
+const kindDocker = "Docker image"
 
 func (s *sitesScreen) submitNew() tea.Cmd {
 	f := s.form
@@ -559,6 +568,13 @@ func (s *sitesScreen) submitNew() tea.Cmd {
 		site.Port, site.StaticPath = p, f.val("static")
 		opts.App, opts.Binary, opts.Health = f.on("app"), f.val("binary"), f.val("health")
 		opts.Node = opts.App && f.val("kind") == "Node.js"
+		if opts.App && f.val("kind") == kindDocker {
+			opts.Binary, opts.Docker = "", f.val("image")
+			if opts.Docker == "" {
+				f.err = "image: e.g. ki:latest"
+				return nil
+			}
+		}
 	case sites.PHP:
 		site.PHPVersion = f.val("php")
 	}

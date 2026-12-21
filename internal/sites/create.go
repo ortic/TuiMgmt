@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"tuimgmt/internal/docker"
 	"tuimgmt/internal/mariadb"
 	"tuimgmt/internal/postgres"
 	"tuimgmt/internal/redis"
@@ -25,7 +26,10 @@ type CreateOptions struct {
 	Binary string
 	// Node runs Binary (default server.js) in app/ with Node.js instead of
 	// a binary; nodejs is installed when it isn't yet.
-	Node   bool
+	Node bool
+	// Docker runs this image (e.g. ki:latest) as the app instead; Docker
+	// must be installed (tuimgmt settings docker on).
+	Docker string
 	Health string // health check path for deploys, e.g. /health
 	// DB makes a MariaDB database and user named after the domain and
 	// writes DATABASE_URL into .env.
@@ -124,6 +128,17 @@ func (m *Manager) Create(ctx context.Context, s Site, o CreateOptions) error {
 			return err
 		}
 	}
+	if o.Docker != "" {
+		if o.Node || o.Binary != "" {
+			return errors.New("the app is a Docker image, a Node.js script or a binary, not several")
+		}
+		if err := docker.ValidImage(o.Docker); err != nil {
+			return err
+		}
+		if s.Type == Proxy && o.App && !m.F.Exists(docker.Binary) {
+			return errors.New("install Docker first: tuimgmt settings docker on (or Settings)")
+		}
+	}
 	existing, _ := m.List()
 	for _, e := range existing {
 		for _, n := range s.Names() {
@@ -180,6 +195,9 @@ func (m *Manager) Create(ctx context.Context, s Site, o CreateOptions) error {
 	m.watchLogs(ctx)
 	if s.Type == Proxy && o.App {
 		p := s.Program(o.Binary, o.Health)
+		if o.Docker != "" {
+			p = s.DockerProgram(o.Docker, o.Health)
+		}
 		if o.Node {
 			p = s.NodeProgram(o.Binary, o.Health)
 			if !m.F.Exists(NodeBin) {

@@ -84,6 +84,9 @@ func run() error {
 	if len(os.Args) > 1 && os.Args[1] == "env-run" { // as a site user, by the units of tasks
 		return tasks.Exec(os.Args[2:])
 	}
+	if ok, err := dockerRunMain(); ok { // as root, by the Supervisor programs of container apps
+		return err
+	}
 	if len(os.Args) > 1 {
 		sub := map[string]func([]string) error{"setup": runSetup, "site": runSite, "app": runApp, "cert": runCert, "fw": runFW, "ban": runBan, "db": runDB, "user": runUser, "sftp": runSFTP, "php": runPHP, "settings": runSettings, "update": runUpdate, "backup": runBackup, "alerts": runAlerts, "task": runTask, "repair": runRepair, "import": runImport, "audit": runAudit, "storage": runStorage}[os.Args[1]]
 		if sub != nil {

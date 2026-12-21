@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"tuimgmt/internal/certs"
+	"tuimgmt/internal/docker"
 	"tuimgmt/internal/fail2ban"
 	"tuimgmt/internal/mariadb"
 	"tuimgmt/internal/postgres"
@@ -784,6 +785,14 @@ func InstallRedis(ctx context.Context, e *Env) error {
 	rd := redis.NewManager(e.Runner, e.Files)
 	rd.Log = e.Log
 	return rd.Install(ctx)
+}
+
+// InstallDocker installs Docker for container apps (Settings, `tuimgmt
+// settings docker on`); it isn't a setup step.
+func InstallDocker(ctx context.Context, e *Env) error {
+	dk := docker.NewManager(e.Runner, e.Files)
+	dk.Log = e.Log
+	return dk.Install(ctx)
 }
 
 func stepPostgres(ctx context.Context, e *Env, _ Options) (bool, error) {

@@ -153,6 +153,17 @@ With HTTPS, new names are added to the certificate. The domain, user and type of
 
 **Node.js apps**: choose "Node.js" as the app of a proxy site, or run `tuimgmt site add --domain api.example.com --node [--binary main.js]`. Debian's `nodejs` gets installed if it's missing. Supervisor runs `/usr/bin/node app/server.js`; copy the files into `app/`, then start the app (`s` in Apps, or `tuimgmt app start <program>`). It turns on autostart once the script is there.
 
+**Docker apps**: an app that comes as an image runs as a container. Install Docker once (`D` in Settings, or `tuimgmt settings docker on`: Debian's/Ubuntu's `docker.io`; published ports then bind to 127.0.0.1 by default, since Docker's rules bypass ufw). Then choose "Docker image" as the app of a proxy site, or:
+
+```sh
+sudo tuimgmt site add --domain ki.example.com --docker ki:latest --pg --health /health --https
+docker save ki:latest | ssh server sudo tuimgmt app deploy ki-example-com -     # the image on stdin
+ssh server sudo tuimgmt app deploy ki-example-com /tmp/ki.tar                     # or a file made with docker save
+ssh server sudo tuimgmt app deploy ki-example-com registry.example.com/ki:1.4    # or pulled (empty: pull ki:latest again)
+```
+
+Supervisor runs `tuimgmt docker-run <program>` as root, which becomes `docker run --rm --network host --init` in the foreground: the Apps screen, logs, alerts, start/stop and restart work as for other apps. The container uses the host's network, so it reaches PostgreSQL, MariaDB and Redis on 127.0.0.1 as the site's `DATABASE_URL` says, and it must listen on `PORT` (nginx passes the requests there; ufw keeps the port closed from outside). It gets `PORT` and the site's `.env`; the values go to docker through its environment, never the command line. A deploy gives the new image the app's name (`ki:latest`), keeps the one before as `tuimgmt/<program>:prev`, restarts the container and runs the health check; if it fails, the previous image goes back. `b` / `tuimgmt app rollback` swaps the two. There are no volumes: keep data in the site's database (which the backups include). Docker Compose isn't supported. Images on stdin are read into memory first (up to 2 GB); use a file or a registry for larger ones.
+
 **Laravel queue workers**: in Apps, `n` → kind "Laravel queue worker", or `tuimgmt app queue blog.example.com [--procs 2] [--queue high,default]`. This runs `php artisan queue:work` in the PHP site's folder, as the site's user, and gives running jobs up to an hour to finish on stop. Deleting the site removes its worker.
 
 **Editing a program**: `e` in Apps, or `tuimgmt app edit <name> [--command …] [--dir …] [--user …] [--procs n] [--stop-wait s]`. This changes the command, folder, user, number of processes and stop wait. The app of a site keeps its command; its port changes with `site edit`.

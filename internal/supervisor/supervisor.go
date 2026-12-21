@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"tuimgmt/internal/docker"
 	"tuimgmt/internal/sys"
 	"tuimgmt/internal/validate"
 )
@@ -42,7 +43,11 @@ type Program struct {
 	EnvFile   string `json:"env_file,omitempty"`  // KEY=value file put into the environment
 	Requires  string `json:"requires,omitempty"`  // starts only once this file is there (e.g. server.js)
 	StopWait  int    `json:"stop_wait,omitempty"` // seconds a stop waits before KILL; 0: 15
-	Kind      string `json:"kind,omitempty"`      // preset it was made with: rust, node, queue, ""
+	Kind      string `json:"kind,omitempty"`      // preset it was made with: rust, node, queue, docker, ""
+	// Image is the Docker image of a container app (Kind docker): Command
+	// is then `tuimgmt docker-run <name>`, which supervisord runs as root
+	// (the docker socket is root's); User is the site's, whose .env it gets.
+	Image string `json:"image,omitempty"`
 
 	Managed bool   `json:"-"` // written by tuimgmt
 	Conf    string `json:"-"` // path of the .conf file
@@ -82,6 +87,14 @@ func (p Program) Validate() error {
 	if p.Port != 0 {
 		if err := validate.Port(p.Port); err != nil {
 			return err
+		}
+	}
+	if p.Image != "" {
+		if err := docker.ValidImage(p.Image); err != nil {
+			return err
+		}
+		if p.Numprocs > 1 {
+			return errors.New("a container app runs as one process")
 		}
 	}
 	if p.Numprocs < 0 || p.Numprocs > 32 {
@@ -139,7 +152,11 @@ func Render(p Program, env [][2]string, autostart bool) ([]byte, error) {
 	if p.Directory != "" {
 		fmt.Fprintf(&b, "directory=%s\n", escape(p.Directory))
 	}
-	fmt.Fprintf(&b, "user=%s\n", p.User)
+	runAs := p.User
+	if p.Image != "" {
+		runAs = "root" // docker-run reads .env as p.User and talks to dockerd
+	}
+	fmt.Fprintf(&b, "user=%s\n", runAs)
 	if p.Numprocs > 1 {
 		fmt.Fprintf(&b, "numprocs=%d\nprocess_name=%%(program_name)s_%%(process_num)02d\n", p.Numprocs)
 	}
@@ -382,13 +399,16 @@ func (m *Manager) Status(ctx context.Context) (map[string][]Status, error) {
 	return out, nil
 }
 
-// environment is PORT/HOME/USER plus the env file.
-func (m *Manager) environment(p Program) ([][2]string, error) {
+// Environment is what the app gets: PORT, HOME and USER (not for a
+// container, which has its own), plus the env file read as the user.
+func (m *Manager) Environment(p Program) ([][2]string, error) {
 	var env [][2]string
 	if p.Port > 0 {
 		env = append(env, [2]string{"PORT", strconv.Itoa(p.Port)})
 	}
-	env = append(env, [2]string{"HOME", "/home/" + p.User}, [2]string{"USER", p.User})
+	if p.Image == "" {
+		env = append(env, [2]string{"HOME", "/home/" + p.User}, [2]string{"USER", p.User})
+	}
 	if p.EnvFile != "" {
 		read := m.F.ReadFile
 		if uf, ok := m.F.(sys.UserFileReader); ok && p.User != "" {
@@ -416,12 +436,18 @@ func (m *Manager) environment(p Program) ([][2]string, error) {
 // config changed is restarted; a new one is started (if its binary is there).
 // It returns whether the config changed.
 func (m *Manager) Apply(ctx context.Context, p Program) (bool, error) {
-	env, err := m.environment(p)
+	env, err := m.Environment(p)
 	if err != nil {
 		return false, err
 	}
 	need := p.Needs()
 	autostart := need == "" || m.F.Exists(need)
+	if p.Image != "" {
+		// docker-run reads the environment itself when the container starts:
+		// it isn't kept in the config.
+		env = nil
+		autostart = m.docker().ImageID(ctx, p.Image) != ""
+	}
 	conf, err := Render(p, env, autostart)
 	if err != nil {
 		return false, err
@@ -439,7 +465,9 @@ func (m *Manager) Apply(ctx context.Context, p Program) (bool, error) {
 		return true, err
 	}
 	if !autostart {
-		if p.Binary != "" {
+		if p.Image != "" {
+			m.log("image %s isn't on this server yet; the app starts after the first deploy", p.Image)
+		} else if p.Binary != "" {
 			m.log("%s isn't there yet; the app starts after the first deploy", need)
 		} else {
 			m.log("%s isn't there yet; start the app once it is", need)
@@ -456,7 +484,7 @@ func (m *Manager) Control(ctx context.Context, action, name string) error {
 	if err := validate.Program(name); err != nil {
 		return err
 	}
-	if p, ok := m.Get(name); ok && p.Managed && action != "stop" && p.Needs() != "" {
+	if p, ok := m.Get(name); ok && p.Managed && action != "stop" && (p.Needs() != "" || p.Image != "") {
 		// the file it waited for may be there now: turn autostart on
 		if _, err := m.Apply(ctx, p); err != nil {
 			return err
@@ -469,6 +497,9 @@ func (m *Manager) Control(ctx context.Context, action, name string) error {
 // Remove stops a program and deletes its config.
 func (m *Manager) Remove(ctx context.Context, p Program) error {
 	_, _ = m.ctl(ctx, "stop", p.Name+":*") // may not run
+	if p.Image != "" {
+		m.docker().RemoveContainer(ctx, p.Name)
+	}
 	conf := p.Conf
 	if conf == "" {
 		conf = m.ConfPath(p.Name)
@@ -500,6 +531,9 @@ func (m *Manager) DeployData(ctx context.Context, p Program, data []byte) error 
 }
 
 func (m *Manager) deploy(ctx context.Context, p Program, src string, data []byte) error {
+	if p.Managed && p.Image != "" {
+		return m.deployImage(ctx, p, src, data)
+	}
 	if !p.Managed || p.Binary == "" {
 		return errors.New("only apps made by tuimgmt with a binary can be deployed")
 	}
@@ -562,6 +596,9 @@ func (m *Manager) deploy(ctx context.Context, p Program, src string, data []byte
 // Rollback swaps the binary with the previous one (<binary>.prev) and
 // restarts the app; run again, it goes forward again.
 func (m *Manager) Rollback(ctx context.Context, p Program) error {
+	if p.Managed && p.Image != "" {
+		return m.rollbackImage(ctx, p)
+	}
 	if !p.Managed || p.Binary == "" {
 		return errors.New("only apps made by tuimgmt with a binary can be rolled back")
 	}
@@ -674,4 +711,119 @@ func httpGet(ctx context.Context, url string) (int, error) {
 	}
 	res.Body.Close()
 	return res.StatusCode, nil
+}
+
+func (m *Manager) docker() *docker.Manager {
+	d := docker.NewManager(m.R, m.F)
+	d.Log = m.Log
+	return d
+}
+
+// deployImage gives a container app a new image: data is `docker save`
+// output (stdin), src a file of it (absolute path) or an image to pull
+// (empty: pull the program's image again). The new image gets the
+// program's image name, the one it ran before is kept as PrevTag; if the
+// app doesn't come up, the old one is put back.
+func (m *Manager) deployImage(ctx context.Context, p Program, src string, data []byte) error {
+	d := m.docker()
+	cur := d.ImageID(ctx, p.Image)
+	prevBefore := d.ImageID(ctx, docker.PrevTag(p.Name)) // back in place if the deploy fails
+	var got string
+	var err error
+	switch {
+	case data != nil:
+		got, err = d.Load(ctx, "", data)
+	case strings.HasPrefix(src, "/"):
+		if e := validate.OneLine(src); e != nil {
+			return e
+		}
+		if !m.F.Exists(src) {
+			return fmt.Errorf("%s doesn't exist; make it with docker save <image> -o <file>", src)
+		}
+		got, err = d.Load(ctx, src, nil)
+	case src == "" || src == "-":
+		got, err = p.Image, d.Pull(ctx, p.Image)
+	default:
+		got, err = src, d.Pull(ctx, src)
+	}
+	if m.DryRun {
+		got, err = p.Image, nil // nothing was loaded
+	}
+	if err != nil {
+		return err
+	}
+	if got != p.Image {
+		if err := d.Tag(ctx, got, p.Image); err != nil {
+			return err
+		}
+	}
+	if now := d.ImageID(ctx, p.Image); cur != "" && now == cur {
+		m.log("%s is the image that runs already; restarting it", p.Image)
+	} else if cur != "" {
+		if err := d.Tag(ctx, cur, docker.PrevTag(p.Name)); err != nil {
+			return err
+		}
+	}
+	fail := func(cause error) error {
+		if cur == "" {
+			_ = m.Control(ctx, "stop", p.Name)
+			return fmt.Errorf("%w; there is no previous image, the app is stopped", cause)
+		}
+		m.log("deploy failed (%v), putting the previous image back", cause)
+		if err := d.Tag(ctx, cur, p.Image); err != nil {
+			return errors.Join(cause, err)
+		}
+		if prevBefore != "" {
+			_ = d.Tag(ctx, prevBefore, docker.PrevTag(p.Name))
+		}
+		if err := m.Control(ctx, "restart", p.Name); err != nil {
+			return errors.Join(cause, err)
+		}
+		return fmt.Errorf("%w; rolled back to the previous image", cause)
+	}
+	if err := m.restartAfterDeploy(ctx, p); err != nil {
+		return fail(err)
+	}
+	if m.DryRun {
+		return nil
+	}
+	if err := m.waitHealthy(ctx, p); err != nil {
+		return fail(err)
+	}
+	m.log("%s is running the new image", p.Name)
+	return nil
+}
+
+// rollbackImage swaps the image with the one kept by the last deploy;
+// run again, it goes forward again.
+func (m *Manager) rollbackImage(ctx context.Context, p Program) error {
+	d := m.docker()
+	prev := d.ImageID(ctx, docker.PrevTag(p.Name))
+	if prev == "" {
+		return fmt.Errorf("there is no previous image (%s); it is kept from the next deploy on", docker.PrevTag(p.Name))
+	}
+	cur := d.ImageID(ctx, p.Image)
+	if err := d.Tag(ctx, prev, p.Image); err != nil {
+		return err
+	}
+	if cur != "" {
+		if err := d.Tag(ctx, cur, docker.PrevTag(p.Name)); err != nil {
+			return err
+		}
+	}
+	if err := m.Control(ctx, "restart", p.Name); err != nil {
+		return err
+	}
+	if m.DryRun {
+		return nil
+	}
+	return m.waitHealthy(ctx, p)
+}
+
+// HasPrevious tells whether Rollback has something to go back to.
+func (m *Manager) HasPrevious(ctx context.Context, p Program) bool {
+	if p.Image != "" {
+		return m.docker().ImageID(ctx, docker.PrevTag(p.Name)) != ""
+	}
+	return p.Binary != "" && m.F.Exists(p.Binary+".prev")
 }

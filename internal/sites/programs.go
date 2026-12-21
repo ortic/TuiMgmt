@@ -5,6 +5,7 @@ import (
 	"regexp"
 
 	"tuimgmt/internal/supervisor"
+	"tuimgmt/internal/sys"
 )
 
 // Program is the Supervisor program of a proxy site.
@@ -55,5 +56,16 @@ func (s Site) NodeProgram(entry, health string) supervisor.Program {
 	return supervisor.Program{
 		Name: s.ProgramName(), Command: NodeBin + " " + script, Directory: s.AppDir(), User: s.User,
 		Site: s.Domain, Port: s.Port, Health: health, Requires: script, EnvFile: s.EnvFile(), Managed: true, Kind: "node",
+	}
+}
+
+// DockerProgram is the Supervisor program of a proxy site whose app is a
+// Docker image: `tuimgmt docker-run` runs it in the foreground with the
+// host's network, PORT and the site's .env. It starts once the image is on
+// the server; deploys load or pull a new image.
+func (s Site) DockerProgram(image, health string) supervisor.Program {
+	return supervisor.Program{
+		Name: s.ProgramName(), Command: sys.Executable() + " docker-run " + s.ProgramName(), Directory: s.AppDir(), User: s.User,
+		Site: s.Domain, Port: s.Port, Health: health, EnvFile: s.EnvFile(), Managed: true, Kind: "docker", Image: image,
 	}
 }

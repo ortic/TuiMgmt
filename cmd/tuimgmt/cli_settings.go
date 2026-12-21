@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"tuimgmt/internal/bootstrap"
+	"tuimgmt/internal/docker"
 	"tuimgmt/internal/mariadb"
 	"tuimgmt/internal/postgres"
 	"tuimgmt/internal/redis"
@@ -125,7 +126,8 @@ func runSettings(args []string) error {
   mariadb on                  install MariaDB (sites get a database with --db); again: repair its set-up
   mysql on                    the same with Ubuntu's MySQL instead (Ubuntu only; not next to MariaDB)
   postgres on                 install PostgreSQL (sites get a database with --pg)
-  redis on                    install Redis (sites get a user with --redis); again: repair its ACL setup`)
+  redis on                    install Redis (sites get a user with --redis); again: repair its ACL setup
+  docker on                   install Docker (apps as images: site add --docker <image>); again: repair its set-up`)
 	if len(args) == 0 {
 		return usage
 	}
@@ -161,6 +163,9 @@ func runSettings(args []string) error {
 		if rd := redis.NewManager(r, f); rd.Installed() {
 			fmt.Printf("redis         %s\n", rd.Version(ctx))
 		}
+		if dk := docker.NewManager(r, f); dk.Installed() {
+			fmt.Printf("docker        %s\n", dk.Version(ctx))
+		}
 		return nil
 	}
 	e, d, err := settingsEnv(*dryRun)
@@ -182,7 +187,7 @@ func runSettings(args []string) error {
 			return usage
 		}
 		err = bootstrap.SetAutoUpdates(ctx, e, arg(0) == "on")
-	case "mariadb", "mysql", "postgres", "redis":
+	case "mariadb", "mysql", "postgres", "redis", "docker":
 		if arg(0) != "on" {
 			return usage
 		}
@@ -191,6 +196,8 @@ func runSettings(args []string) error {
 			err = bootstrap.InstallDB(ctx, e, mariadb.FlavorByKey(args[0]))
 		case "postgres":
 			err = bootstrap.InstallPostgres(ctx, e)
+		case "docker":
+			err = bootstrap.InstallDocker(ctx, e)
 		default:
 			err = bootstrap.InstallRedis(ctx, e)
 		}

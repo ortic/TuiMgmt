@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"tuimgmt/internal/docker"
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/supervisor"
 	"tuimgmt/internal/sys"
@@ -113,11 +114,11 @@ func (a *appsScreen) Keys() []key.Binding {
 	default:
 		ks = append(ks, kStart)
 	}
-	if p.Managed && p.Binary != "" {
+	if p.Managed && (p.Binary != "" || p.Image != "") {
 		ks = append(ks, kDeploy)
 	}
 	ks = append(ks, kLog, kOutLog, kEnv)
-	if p.Managed && p.Binary != "" {
+	if p.Managed && (p.Binary != "" || p.Image != "") {
 		ks = append(ks, kRollback)
 	}
 	if p.Managed && (p.Site == "" || p.Kind == "queue") {
@@ -289,12 +290,18 @@ func (a *appsScreen) key(msg tea.KeyMsg) tea.Cmd {
 			return sup.Control(ctx, action, p.Name)
 		})
 	case "D":
-		if !p.Managed || p.Binary == "" {
+		if !p.Managed || (p.Binary == "" && p.Image == "") {
 			a.msg, a.msgErr, a.logs = "only apps of sites made by tuimgmt can be deployed", true, nil
 			return nil
 		}
 		a.openDeploy(p)
 	case "b":
+		if p.Managed && p.Image != "" {
+			f := newForm("Roll back "+p.Name, "Roll back")
+			f.intro = "Swaps the image " + p.Image + " with the one the last deploy replaced (" + docker.PrevTag(p.Name) + ") and restarts the app. Rolling back again goes forward again."
+			a.form, a.target, a.formKind, a.mode = f, p, "rollback", modeForm
+			return nil
+		}
 		if !p.Managed || p.Binary == "" {
 			a.msg, a.msgErr, a.logs = "only apps of sites made by tuimgmt have a previous binary", true, nil
 			return nil
@@ -409,6 +416,14 @@ func findEditor() string {
 
 func (a *appsScreen) openDeploy(p supervisor.Program) {
 	f := newForm("Deploy "+p.Name, "Deploy")
+	if p.Image != "" {
+		f.intro = "A file made with docker save (upload it first, e.g. docker save " + p.Image + " | ssh server 'cat > /tmp/app.tar'), or an image to pull from a registry; empty pulls " + p.Image +
+			" again. Without this form: docker save " + p.Image + " | ssh server sudo tuimgmt app deploy " + p.Name + " -. The new image becomes " + p.Image +
+			"; if the app doesn't come up, the previous one is put back."
+		f.text("src", "Image", "", "/path/to/image.tar or registry.example.com/app:1.2")
+		a.form, a.target, a.formKind, a.mode = f, p, "deploy", modeForm
+		return
+	}
 	f.intro = "Upload the new binary first, e.g. scp target/release/app server:/tmp/app (or skip this form: ssh server sudo tuimgmt app deploy " + p.Name + " - < target/release/app). tuimgmt copies it to " +
 		p.Binary + ", restarts the app and checks it; if the app doesn't come up, the previous binary is put back."
 	f.text("src", "New binary", p.Binary+".new", "absolute path on this server")
@@ -640,6 +655,9 @@ func (a *appsScreen) detailView(width int) string {
 	row := func(k, v string) string { return styleDim.Render(fmt.Sprintf("%-9s", k)) + " " + v + "\n" }
 	var b strings.Builder
 	b.WriteString(row("Command", p.Command))
+	if p.Image != "" {
+		b.WriteString(row("Image", p.Image+styleDim.Render(" (container "+docker.ContainerName(p.Name)+", host network)")))
+	}
 	b.WriteString(row("User", p.User))
 	if p.EnvFile != "" {
 		b.WriteString(row("Env", p.EnvFile+styleDim.Render(" (v to edit)")))

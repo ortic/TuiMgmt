@@ -391,6 +391,17 @@ Move a RunCloud server (Ubuntu, nginx-rc, apache2-rc, php*rc, distro MariaDB/Sup
 - [x] `tuimgmt help guide` (cmd/tuimgmt/guide.md, embedded): layout, rules, common commands
 - [x] Pointer to it in the login banner (`/etc/update-motd.d/90-tuimgmt`, setup step and `repair`) and in the head of the vhosts and Supervisor programs
 
+## 30. Docker apps (2026-12-21)
+
+- [x] `tuimgmt settings docker on` / Settings `D`: `docker.io`, `/etc/docker/daemon.json` gets `"ip": "127.0.0.1"` (merged; Docker's rules bypass ufw)
+- [x] App kind "Docker image" for proxy sites (`site add --docker <image>`, Sites form): Supervisor runs `tuimgmt docker-run <program>` as root → `docker run --rm --network host --init --log-driver none --security-opt no-new-privileges`; `.env` read as the site user, values via docker's environment (`-e KEY`); a container left by a KILL is removed first
+- [x] Deploy from stdin (`docker save`), a file or a registry; previous image as `tuimgmt/<program>:prev`, health check, rollback on failure; `app rollback` swaps; `Remove` removes the container
+- [x] Tests: `internal/docker`, `internal/supervisor/docker_test.go`, `test/itest-docker.sh V` (Docker inside the itest container)
+- [ ] Volumes (only below the site folder, `--user` of the site) and their backups
+- [ ] Containers in the Dashboard / audit (published ports not on 127.0.0.1, containers tuimgmt doesn't know); `docker image prune` in Settings
+- [ ] Streaming a large image from stdin to `docker load` instead of reading it into memory
+- [ ] Rootless Docker per site user
+
 ## Milestones
 
 - [x] **M1 – Skeleton**: project setup, Runner, root/OS check, TUI shell with menu and dashboard (read-only)
