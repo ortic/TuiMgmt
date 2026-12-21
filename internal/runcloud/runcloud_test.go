@@ -143,17 +143,17 @@ func TestScanNativeAndProxy(t *testing.T) {
 func TestScanDistWebRoot(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, map[string]string{
-		"etc/nginx-rc/conf.d/lms.conf":                                      "include /etc/nginx-rc/conf.d/lms.domains.d/*.conf;",
-		"etc/nginx-rc/conf.d/lms.d/main.conf":                               "root /home/lms/webapps/lms/dist;\nlocation / { include /etc/nginx-rc/conf.d/lms.d/proxy.conf; }",
-		"etc/nginx-rc/conf.d/lms.d/proxy.conf":                              "proxy_pass http://backend;",
+		"etc/nginx-rc/conf.d/lms.conf":                                    "include /etc/nginx-rc/conf.d/lms.domains.d/*.conf;",
+		"etc/nginx-rc/conf.d/lms.d/main.conf":                             "root /home/lms/webapps/lms/dist;\nlocation / { include /etc/nginx-rc/conf.d/lms.d/proxy.conf; }",
+		"etc/nginx-rc/conf.d/lms.d/proxy.conf":                            "proxy_pass http://backend;",
 		"etc/nginx-rc/conf.d/lms.domains.d/lms.abc.p.temp-site.link.conf": "server {\n server_name lms.abc.p.temp-site.link;\n listen 80;\n}\n",
 		"etc/nginx-rc/conf.d/lms.domains.d/lms.example.conf":              "server {\n server_name www.lms.example;\n listen 80;\n}\n",
-		"etc/php82rc/fpm.d/lms.conf":                                        "[lms]\nuser = lms\n",
-		"etc/nginx-rc/conf.d/backup.conf":                                     "",
-		"etc/nginx-rc/conf.d/backup.d/main.conf":                              "root /home/runcloud/webapps/backup/dist;",
-		"etc/nginx-rc/conf.d/backup.domains.d/backup.example.conf":            "server {\n server_name backup.example;\n}\n",
-		"home/lms/.keep":                                                    "",
-		"home/runcloud/.keep":                                                 "",
+		"etc/php82rc/fpm.d/lms.conf":                                      "[lms]\nuser = lms\n",
+		"etc/nginx-rc/conf.d/backup.conf":                                 "",
+		"etc/nginx-rc/conf.d/backup.d/main.conf":                          "root /home/runcloud/webapps/backup/dist;",
+		"etc/nginx-rc/conf.d/backup.domains.d/backup.example.conf":        "server {\n server_name backup.example;\n}\n",
+		"home/lms/.keep":      "",
+		"home/runcloud/.keep": "",
 	})
 	apps, err := Scan(sys.NewRealFiles(root, t.TempDir()))
 	if err != nil || len(apps) != 2 {
