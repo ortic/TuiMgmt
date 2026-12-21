@@ -7,7 +7,7 @@
 set -eu
 V=${1:-13}
 NAME=${ITEST_NAME:-tuimgmt-itest-$V}
-OLD=${OLD:-4f2ba00}
+OLD=${OLD:-de5079b} # the parent of "Review fixes … tuimgmt repair" (93f2462)
 B=$(mktemp -d); trap 'rm -rf "$B"' EXIT
 mkdir "$B/src"; git archive "$OLD" | tar -x -C "$B/src"
 (cd "$B/src" && CGO_ENABLED=0 go build -o "$B/old" ./cmd/tuimgmt)

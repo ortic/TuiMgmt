@@ -5,7 +5,7 @@
 #   make build-all && test/itest.sh 13 && test/itest-acme.sh 13 [old-commit]
 set -eu
 V=${1:-13}
-OLD=${2:-b3b145f}
+OLD=${2:-4613800} # the parent of "ACME challenges from root-owned /var/www/acme" (b1b2210)
 NAME=${ITEST_NAME:-tuimgmt-itest-$V}
 docker network create tuimgmt-net >/dev/null 2>&1 || true
 # a stopped one (left by an interrupted run) is started again
