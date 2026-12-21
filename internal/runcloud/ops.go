@@ -691,6 +691,16 @@ func (im *Importer) Cleanup(ctx context.Context) error {
 	if err := moveAway("/opt/RunCloud", "opt-RunCloud"); err != nil {
 		return err
 	}
+	// RunCloud's login banner and its PATH addition (Apache's bin folder)
+	// belong to no package, so the purge leaves them.
+	if err := moveAway("/etc/profile.d/runcloudpath.sh", "runcloudpath.sh"); err != nil {
+		return err
+	}
+	if b, _ := im.F.ReadFile("/etc/motd"); strings.Contains(string(b), "RunCloud") {
+		if err := moveAway("/etc/motd", "motd"); err != nil {
+			return err
+		}
+	}
 	var errs []error
 	for _, root := range st.Copied {
 		m := homeRoot.FindStringSubmatch(root)

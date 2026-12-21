@@ -353,6 +353,8 @@ func TestCleanup(t *testing.T) {
 		"/etc/fail2ban/jail.local.runcloud-import": "x",
 		"/opt/RunCloud/x":                          "x",
 		"/home/shop/logs/x":                        "x",
+		"/etc/motd":                                "Made with love by RunCloud Team",
+		"/etc/profile.d/runcloudpath.sh":           "export PATH=/RunCloud/Packages/apache2-rc/bin:$PATH",
 	})
 	i.r.On(sys.CommandLine("dpkg-query", "-W", "-f=${Package} ${db:Status-Status}\n"), sys.Result{Stdout: `nginx installed
 nginx-rc config-files
@@ -372,6 +374,8 @@ restic-rc installed
 		{"apt-get", " purge nginx-rc runcloud-agent php82rc php82rc-fpm firewalld restic-rc"},
 		{"install -d -m 700 " + BackupDir},
 		{"mv -T -- /opt/RunCloud " + BackupDir + "/opt-RunCloud"},
+		{"mv -T -- /etc/profile.d/runcloudpath.sh " + BackupDir + "/runcloudpath.sh"},
+		{"mv -T -- /etc/motd " + BackupDir + "/motd"},
 		{"mv -T -- /home/shop/logs " + BackupDir + "/shop-logs"},
 		{"runuser -u shop -- sh -c", "find", "-delete", " /home/shop/webapps/shop"},
 		{"rmdir -- /home/shop/webapps/shop"},
