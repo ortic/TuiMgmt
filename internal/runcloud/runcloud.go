@@ -397,6 +397,17 @@ func last(v []string) string {
 	return v[len(v)-1]
 }
 
+// appURLHost is the host of a URL such as Laravel's APP_URL, lowercase.
+func appURLHost(u string) string {
+	_, rest, ok := strings.Cut(u, "://")
+	if !ok {
+		return ""
+	}
+	h, _, _ := strings.Cut(rest, "/")
+	h, _, _ = strings.Cut(h, ":")
+	return strings.ToLower(h)
+}
+
 func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
 
 // Site is the tuimgmt site an app becomes. installed are the PHP versions
@@ -416,9 +427,12 @@ func (a App) Site(installed []string) (sites.Site, []string, error) {
 	if err := validate.User(a.User); err != nil {
 		return sites.Site{}, nil, fmt.Errorf("%s: user %s: %w", a.Name, a.User, err)
 	}
-	// The primary name: the first one with a certificate, else the first.
+	// The primary name: the app's own (APP_URL), else the first one with
+	// a certificate, else the first.
 	domains := slices.Clone(a.Domains)
-	if len(a.HTTPS) > 0 {
+	if i := slices.Index(domains, appURLHost(a.Env["APP_URL"])); i >= 0 {
+		domains[0], domains[i] = domains[i], domains[0]
+	} else if len(a.HTTPS) > 0 {
 		i := slices.Index(domains, a.HTTPS[0])
 		domains[0], domains[i] = domains[i], domains[0]
 	}

@@ -163,8 +163,11 @@ func TestScanDistWebRoot(t *testing.T) {
 	if lms.PublicPath != "dist" || !slices.Equal(lms.Domains, []string{"www.lms.example"}) || lms.Preview[0] != "lms.abc.p.temp-site.link" {
 		t.Errorf("lms: %+v", lms)
 	}
+	lms.Domains = append(lms.Domains, "live.lms.example")
+	lms.HTTPS = []string{"live.lms.example", "www.lms.example"}
+	lms.Env = map[string]string{"APP_URL": "https://WWW.lms.example/"}
 	s, _, err := lms.Site([]string{"8.3"})
-	if err != nil || s.WebRoot != "dist" || s.Public() != "/home/lms/htdocs/www.lms.example/dist" {
+	if err != nil || s.WebRoot != "dist" || s.Domain != "www.lms.example" || s.Public() != "/home/lms/htdocs/www.lms.example/dist" {
 		t.Errorf("lms site: %+v %v", s, err)
 	}
 	if _, _, err := backup.Site([]string{"8.3"}); err == nil || !strings.Contains(err.Error(), "runcloud") {
