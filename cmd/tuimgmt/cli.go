@@ -19,6 +19,7 @@ import (
 	"tuimgmt/internal/mariadb"
 	"tuimgmt/internal/postgres"
 	"tuimgmt/internal/redis"
+	"tuimgmt/internal/runcloud"
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/supervisor"
 	"tuimgmt/internal/sys"
@@ -26,16 +27,27 @@ import (
 )
 
 // managers builds the site and app managers for the CLI.
+// baseRunner runs commands for real; while a RunCloud import is staged
+// (RunCloud serves, nginx isn't installed yet) it is the import's
+// StageRunner, so site changes test their nginx config with the unpacked
+// binary instead of failing on a missing nginx.
+func baseRunner(f sys.Files, logf func(string)) sys.Runner {
+	if runcloud.LoadState(f).Phase == runcloud.PhaseStaged {
+		return runcloud.StageRunner{Runner: sys.ExecRunner{}, Nginx: runcloud.NginxBin, Log: logf}
+	}
+	return sys.ExecRunner{}
+}
+
 func managers(dryRun bool) (*sites.Manager, *supervisor.Manager, *sys.DryRunner) {
 	paths := sys.DefaultPaths()
-	var r sys.Runner = sys.ExecRunner{}
+	logf := func(l string) { fmt.Println("  " + l) }
 	var f sys.Files = sys.NewRealFiles("", paths.BackupDir)
+	r := baseRunner(f, logf)
 	var d *sys.DryRunner
 	if dryRun {
 		d = &sys.DryRunner{Inner: r}
 		r, f = d, sys.DryFiles{Rec: d}
 	}
-	logf := func(l string) { fmt.Println("  " + l) }
 	sup := supervisor.NewManager(r, f, dryRun)
 	sup.Log = logf
 	sm := sites.NewManager(r, f, sup)

@@ -137,8 +137,8 @@ func run() error {
 		lipgloss.SetColorProfile(termenv.Ascii)
 	}
 
-	var runner sys.Runner = sys.ExecRunner{}
 	var files sys.Files = sys.NewRealFiles("", paths.BackupDir)
+	runner := baseRunner(files, nil)
 	if *dryRun {
 		d := &sys.DryRunner{Inner: runner}
 		runner, files = d, sys.DryFiles{Rec: d}
