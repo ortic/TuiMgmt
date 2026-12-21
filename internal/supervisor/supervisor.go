@@ -132,6 +132,7 @@ func Render(p Program, env [][2]string, autostart bool) ([]byte, error) {
 	meta, _ := json.Marshal(p)
 	var b strings.Builder
 	b.WriteString(header)
+	b.WriteString("# Change it with tuimgmt, not here: sudo tuimgmt app edit " + p.Name + " (how: sudo tuimgmt help guide).\n")
 	b.WriteString(metaLine + string(meta) + "\n")
 	fmt.Fprintf(&b, "[program:%s]\n", p.Name)
 	fmt.Fprintf(&b, "command=%s\n", escape(p.Command))

@@ -50,6 +50,8 @@ Installed with `install.sh` or by hand, it updates itself: `sudo tuimgmt update`
 
 After an update, run `sudo tuimgmt repair` (`--dry-run` shows what it would do). It brings what older versions wrote up to date: nginx configuration, sites that share a program name, database grants that match too much. Running it again changes nothing. `tuimgmt setup` does the same.
 
+**For people and AI assistants on the server**: `tuimgmt help guide` prints a short guide built into the binary: how sites are laid out, the rules (change things with tuimgmt, not by editing its files; own nginx directives go into `/etc/nginx/tuimgmt/custom/<domain>/`), and the common commands. The login banner (`/etc/update-motd.d/90-tuimgmt`) and the head of every generated nginx vhost and Supervisor program point to it, so an assistant that logs in or opens a config file finds it. `repair` adds the banner on servers set up by older versions and rewrites the vhosts; a Supervisor program gets its pointer the next time it changes.
+
 Or a build of your own:
 
 ```

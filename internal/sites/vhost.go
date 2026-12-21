@@ -13,7 +13,9 @@ import (
 	"tuimgmt/internal/sys"
 )
 
-var vhostTmpl = template.Must(template.New("vhost").Parse(`{{.Header}}{{.MetaLine}}{{.Meta}}
+var vhostTmpl = template.Must(template.New("vhost").Parse(`{{.Header}}# Change the site with tuimgmt, not here: sudo tuimgmt site edit {{.S.Domain}} (how: sudo tuimgmt help guide).
+# Own nginx directives: /etc/nginx/tuimgmt/custom/{{.S.Domain}}/*.conf (kept when this file is rewritten).
+{{.MetaLine}}{{.Meta}}
 server {
     listen 80;
 {{- if .IPv6}}

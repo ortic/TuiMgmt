@@ -386,6 +386,11 @@ Move a RunCloud server (Ubuntu, nginx-rc, apache2-rc, php*rc, distro MariaDB/Sup
 - [x] `RequiresMountsFor=` drop-ins for the database servers, Supervisor and the SFTP unit; the admins' `~/.ssh` stays in the empty /home mount point; SFTP chroots mounted again
 - [ ] Moving a folder back to the system disk (by hand for now: see `test/itest-storage.sh`)
 
+## 29. Guide for people and AI assistants (2026-12-21)
+
+- [x] `tuimgmt help guide` (cmd/tuimgmt/guide.md, embedded): layout, rules, common commands
+- [x] Pointer to it in the login banner (`/etc/update-motd.d/90-tuimgmt`, setup step and `repair`) and in the head of the vhosts and Supervisor programs
+
 ## Milestones
 
 - [x] **M1 – Skeleton**: project setup, Runner, root/OS check, TUI shell with menu and dashboard (read-only)

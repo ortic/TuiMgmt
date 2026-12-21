@@ -210,6 +210,7 @@ func Steps(o Options) []Step {
 	}
 	s = append(s,
 		Step{"Rotate the audit log", stepAuditRotate},
+		Step{"Login banner", stepMOTD},
 		Step{"Start services", stepServices},
 		Step{"Save state", stepState},
 	)
@@ -806,6 +807,22 @@ func stepRedis(ctx context.Context, e *Env, _ Options) (bool, error) {
 func stepAutoUpdates(ctx context.Context, e *Env, _ Options) (bool, error) {
 	return e.Files.WriteFile("/etc/apt/apt.conf.d/20auto-upgrades", []byte(autoUpgradesConf), 0o644)
 }
+
+// MOTDPath adds a line to the login banner (Debian and Ubuntu both run
+// /etc/update-motd.d at login): people and AI assistants on the server learn
+// that tuimgmt manages it and where its guide is.
+const MOTDPath = "/etc/update-motd.d/90-tuimgmt"
+
+const motdScript = `#!/bin/sh
+# Managed by tuimgmt. Changes made by hand are overwritten.
+echo
+echo "This server is managed by tuimgmt: sudo tuimgmt (TUI) · sudo tuimgmt help guide (how it works)"
+`
+
+// WriteMOTD writes the login banner line; it tells whether it changed.
+func WriteMOTD(f sys.Files) (bool, error) { return f.WriteFile(MOTDPath, []byte(motdScript), 0o755) }
+
+func stepMOTD(_ context.Context, e *Env, _ Options) (bool, error) { return WriteMOTD(e.Files) }
 
 // AuditRotatePath is the logrotate configuration of the audit log.
 const AuditRotatePath = "/etc/logrotate.d/tuimgmt"

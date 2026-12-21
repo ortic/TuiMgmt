@@ -6,6 +6,7 @@
 package main
 
 import (
+	_ "embed"
 	"flag"
 	"fmt"
 	"os"
@@ -22,6 +23,12 @@ import (
 	"tuimgmt/internal/ui"
 	"tuimgmt/internal/validate"
 )
+
+// guide is printed by `tuimgmt help guide`; the login banner and the
+// managed files point to it.
+//
+//go:embed guide.md
+var guide string
 
 // version is set at build time with -ldflags "-X main.version=…".
 var version = "dev"
@@ -56,12 +63,17 @@ const overview = `tuimgmt manages this Debian server: start it without arguments
   update     update tuimgmt itself
   repair     bring what an older tuimgmt wrote up to date
   import     move a RunCloud server's web apps into tuimgmt's layout (import runcloud)
+  help guide how this server is managed: layout, rules, common tasks (for people and AI assistants)
   audit      who changed what and when (audit show [-n N] [--user U] [--grep TEXT] [--json])
 
 "tuimgmt <command>" without arguments shows its usage. Flags of the TUI:
 `
 
 func run() error {
+	if len(os.Args) > 2 && os.Args[1] == "help" && os.Args[2] == "guide" {
+		fmt.Print(guide)
+		return nil
+	}
 	if len(os.Args) > 1 && (os.Args[1] == "help" || os.Args[1] == "-h" || os.Args[1] == "--help" || os.Args[1] == "-help") {
 		fmt.Print(overview)
 		flag.CommandLine.SetOutput(os.Stdout)

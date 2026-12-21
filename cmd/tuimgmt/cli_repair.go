@@ -3,6 +3,8 @@ package main
 import (
 	"flag"
 	"fmt"
+
+	"tuimgmt/internal/bootstrap"
 )
 
 // runRepair is `tuimgmt repair`: what older versions wrote is brought up to
@@ -18,6 +20,14 @@ func runRepair(args []string) error {
 	defer cancel()
 	sm, _, d := managers(*dryRun)
 	n, err := sm.Repair(ctx)
+	if err == nil {
+		// older versions wrote no login banner
+		var ch bool
+		if ch, err = bootstrap.WriteMOTD(sm.F); ch {
+			fmt.Println("wrote", bootstrap.MOTDPath)
+			n++
+		}
+	}
 	audit(*dryRun, "repair", err)
 	printPlanned(d)
 	if err == nil {
