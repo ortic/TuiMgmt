@@ -354,6 +354,8 @@ Move a RunCloud server (Ubuntu, nginx-rc, apache2-rc, php*rc, distro MariaDB/Sup
 - Tests: `test/itest-runcloud-cutover.sh V` (own container; fake RunCloud packages with the real relations from a local apt repo; covers a failing cutover). Not covered in a container: certificates through RunCloud's webroot (unit test of the rewrite only), firewalld.
 - [x] Real server (the first server), 2026-12-20: backup in /root/runcloud-backup-20261220 (app.tar, DB dump, DB user, configs; DB + configs also in ~/backups on the dev env), stage, check (identical answers), cutover. Bug found: stopping firewalld stopped fail2ban (PartOf=firewalld.service) and ufw's rules → cutover now restarts both and checks them; the test runs a real firewalld
 - [ ] Clean-up on the real server, once the site has run on tuimgmt for a while (rollback stays possible until then)
+- [x] Second real server (the second server, Ubuntu 24.04, MariaDB 10.11, app second-app-test), 2026-12-21: backup in /root/runcloud-backup-20261221, stage, check, cutover. Found: Laravel's cached config (`bootstrap/cache/config.php`) held the old folder's paths → 500 under open_basedir; `CopyFiles` now removes such cache files after every sync. Site commands/TUI while staged failed on the missing nginx → `baseRunner` uses the StageRunner in phase staged
+- [ ] Clean-up on the second server (rollback stays possible until then)
 ---
 
 ## 26. MySQL as an alternative to MariaDB (2026-12-20)
