@@ -446,11 +446,13 @@ func (m *Manager) ImportOwned(ctx context.Context, db, file string) error {
 	return m.importDump(ctx, db, file, OwnedFilter(db))
 }
 
-// OwnedFilter is the sed -E script of ImportOwned. Rows (INSERT lines)
-// are left alone.
+// OwnedFilter is the sed -E script of ImportOwned. It only touches lines
+// that start a statement with a definer; rows are left alone (they start
+// with INSERT INTO or, one per line in newer dumps, with a parenthesis;
+// line breaks in values are escaped).
 func OwnedFilter(db string) string {
 	id := "`([^`]|``)*`"
-	return "/^INSERT INTO /!{s/DEFINER=" + id + "@" + id + "/DEFINER=`" + db + "`@`localhost`/g;s/^ALTER DATABASE " + id + "/ALTER DATABASE `" + db + "`/}"
+	return "/^(\\/\\*!|CREATE |ALTER DATABASE )/{s/DEFINER=" + id + "@" + id + "/DEFINER=`" + db + "`@`localhost`/g;s/^ALTER DATABASE " + id + "/ALTER DATABASE `" + db + "`/}"
 }
 
 func (m *Manager) importDump(ctx context.Context, db, file, filter string) error {

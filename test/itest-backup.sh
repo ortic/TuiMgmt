@@ -78,7 +78,9 @@ echo "=== restore into another site (the backup's own site deleted)"
 ST=/home/bakst/htdocs/bakst.test
 t site rm --files --user --db bakst.test >/dev/null 2>&1 || true
 t site add --domain bakst.test --user bakst --db --no-app --static-path /files/ >/dev/null
+q "create table t2 (v text)" --write >/dev/null
 q "create definer=\`bak_test\`@\`localhost\` trigger t_bi before insert on t for each row set new.v = upper(new.v)" --write >/dev/null
+q "insert into t2 values ('DEFINER=\`bak_test\`@\`localhost\`')" --write >/dev/null
 sleep 1
 t backup run bak.test >/dev/null
 B=$(t backup list bak.test | awk '$1=="bak.test"{print $2; exit}')
@@ -93,6 +95,7 @@ x sh -c "[ \$(stat -c %U $ST/public/page.txt) = bakst ] && [ \$(stat -c %a $ST) 
 x grep -q bak_test $ST/.env.from-bak.test || fail "the backup's .env not kept aside"
 qs() { t db query bakst_test "$@" 2>&1; }
 qs "select v from t where id=1" | grep -q one || fail "row not restored into the other site"
+qs "select v from t2" | grep -qF 'DEFINER=`bak_test`@' || fail "a row's text was changed"
 qs "select definer from information_schema.triggers where trigger_schema='bakst_test'" | grep -q 'bakst_test@localhost' || fail "definer not rewritten"
 qs "insert into t values (2, 'two')" --write >/dev/null || fail "trigger doesn't run"
 qs "select v from t where id=2" | grep -q TWO || fail "trigger didn't fire"

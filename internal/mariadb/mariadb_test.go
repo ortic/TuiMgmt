@@ -132,7 +132,8 @@ func TestOwnedFilter(t *testing.T) {
 		"/*!50013 DEFINER=`we``ird`@`%` SQL SECURITY DEFINER */\n" +
 		"CREATE DEFINER=`shop_ch`@`localhost` PROCEDURE `p`()\n" +
 		"ALTER DATABASE `shop_ch` CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci ;\n" +
-		"INSERT INTO `t` VALUES (1,'DEFINER=`shop_ch`@`localhost`');\n"
+		"INSERT INTO `t` VALUES (1,'DEFINER=`shop_ch`@`localhost`');\n" +
+		"INSERT INTO `t` VALUES\n(1,'DEFINER=`shop_ch`@`localhost`'),\n(2,'x');\n"
 	cmd := exec.Command("sed", "-E", "--", OwnedFilter("stage_ch"))
 	cmd.Stdin = strings.NewReader(dump)
 	out, err := cmd.Output()
@@ -143,7 +144,8 @@ func TestOwnedFilter(t *testing.T) {
 		"/*!50013 DEFINER=`stage_ch`@`localhost` SQL SECURITY DEFINER */\n" +
 		"CREATE DEFINER=`stage_ch`@`localhost` PROCEDURE `p`()\n" +
 		"ALTER DATABASE `stage_ch` CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci ;\n" +
-		"INSERT INTO `t` VALUES (1,'DEFINER=`shop_ch`@`localhost`');\n"
+		"INSERT INTO `t` VALUES (1,'DEFINER=`shop_ch`@`localhost`');\n" +
+		"INSERT INTO `t` VALUES\n(1,'DEFINER=`shop_ch`@`localhost`'),\n(2,'x');\n"
 	if string(out) != want {
 		t.Errorf("got\n%s", out)
 	}
