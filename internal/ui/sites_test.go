@@ -341,6 +341,51 @@ func TestSiteBackupsView(t *testing.T) {
 	}
 }
 
+func TestSiteBackupRestoreTo(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"etc/nginx/sites-available", "etc/nginx/sites-enabled", "etc/supervisor/conf.d", "var/backups/tuimgmt/sites/shop.ch/20261215-033000", "usr/sbin"} {
+		os.MkdirAll(filepath.Join(root, d), 0o755)
+	}
+	os.WriteFile(filepath.Join(root, "var/backups/tuimgmt/sites/shop.ch/20261215-033000/files.tar.gz"), []byte("x"), 0o600)
+	os.WriteFile(filepath.Join(root, "var/backups/tuimgmt/sites/shop.ch/20261215-033000/db.sql.gz"), []byte("y"), 0o600)
+	os.WriteFile(filepath.Join(root, "usr/sbin/mariadbd"), nil, 0o755)
+	for _, st := range []sites.Site{{Domain: "shop.ch", User: "shop", Type: sites.Static, DB: "shop_ch"}, {Domain: "stage.ch", User: "stage", Type: sites.Static, DB: "stage_ch"}} {
+		conf, _ := sites.RenderVhost(st, sites.VhostEnv{})
+		os.WriteFile(filepath.Join(root, "etc/nginx/sites-available/"+st.Domain+".conf"), conf, 0o644)
+	}
+	f := &sys.FakeRunner{}
+	f.Default(sys.Result{})
+	ss := newSitesScreen(Deps{Runner: f, Files: sys.NewRealFiles(root, ""), Paths: sys.PathsUnder(root)})
+	var s Screen = ss
+	s = runCmds(t, s, s.Init())
+	for i, x := range ss.list {
+		if x.Domain == "shop.ch" {
+			ss.cursor = i
+		}
+	}
+	s, _ = s.Update(press("b"))
+	s, _ = s.Update(press("t"))
+	if ss.form == nil || !ss.form.has("to") || ss.form.val("to") != "stage.ch" {
+		t.Fatalf("no restore-to form:\n%s", s.View(90, 30))
+	}
+	checkSize(t, fit(s.View(90, 30), 90, 30), 90, 30)
+	ss.form.get("confirm").input.SetValue("shop.ch")
+	ss.form.cursor = len(ss.form.fields)
+	s, _ = s.Update(press("enter"))
+	if !strings.Contains(s.View(90, 30), "type stage.ch to confirm") {
+		t.Fatalf("confirmed with the source's domain:\n%s", s.View(90, 30))
+	}
+	ss.form.get("confirm").input.SetValue("stage.ch")
+	s, cmd := s.Update(press("enter"))
+	runCmds(t, s, cmd)
+	calls := strings.Join(f.Calls(), "\n")
+	for _, want := range []string{"restore stage /home/stage/htdocs/stage.ch.restored-20261215-033000 ", ".env.from-$2", "DEFINER=`stage_ch`@`localhost`", "db.sql.gz stage_ch"} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("missing %q in\n%s", want, calls)
+		}
+	}
+}
+
 func TestSitesScreenRedirect(t *testing.T) {
 	root := t.TempDir()
 	for _, d := range []string{"etc/nginx/sites-available", "etc/nginx/sites-enabled", "etc/supervisor/conf.d"} {

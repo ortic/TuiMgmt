@@ -61,7 +61,7 @@ configuration. This guide is for people and AI assistants working on the server.
     tuimgmt db dump <db>
 
     tuimgmt task add <domain> <name> --schedule daily --command "..."   # cron-like, as the site user
-    tuimgmt backup run <domain>|--all ; tuimgmt backup list ; tuimgmt backup restore <domain> <time> --files|--db
+    tuimgmt backup run <domain>|--all ; tuimgmt backup list ; tuimgmt backup restore <domain> <time> --files|--db [--to <other site>]
     tuimgmt cert list ; tuimgmt fw list ; tuimgmt ban list ; tuimgmt user list
     tuimgmt storage list ; tuimgmt audit show -n 20
 

@@ -48,9 +48,11 @@ func humanSize(n int64) string {
 func runBackup(args []string) error {
 	usage := fmt.Errorf(`usage: tuimgmt backup run <domain>|--all [--keep N] [--no-local]
   list [<domain>]
-  restore <domain> <time> [--files] [--db] [--replace]
+  restore <domain> <time> [--files] [--db] [--replace] [--to <other domain>]
       --files: unpack next to the site (<domain>.restored-<time>); --replace swaps it in
       --db: load the dump into the site's database (its tables are replaced)
+      --to: into another site instead (e.g. a copy for staging; the backup's site may
+      be gone): it keeps its own .env and database user
   schedule on|off [--keep N] [--no-local|--local]   daily at about 03:30, keeps N per site (default %d)
       --no-local: run --all only makes restic snapshots, no archives in /var/backups
       (for sites the disk can't hold twice); --local: archives again
@@ -76,6 +78,7 @@ func runBackup(args []string) error {
 	db := fs.Bool("db", false, "restore: the database")
 	port := fs.Int("port", 0, "remote set, restic set sftp: SSH port of the target (default 22)")
 	s3id := fs.String("s3-id", "", "restic set s3: access key ID (the secret key comes on stdin)")
+	to := fs.String("to", "", "restore: into this site instead of the backup's own")
 	replace := fs.Bool("replace", false, "restore --files: put the restored files in place of the current ones")
 	noLocal := fs.Bool("no-local", false, "run --all, schedule on: only restic snapshots, no archives in /var/backups")
 	local := fs.Bool("local", false, "schedule on: archives in /var/backups again (undoes --no-local)")
@@ -199,17 +202,25 @@ func runBackup(args []string) error {
 		if len(pos) != 2 || (!*files && !*db) {
 			return usage
 		}
-		s, err := site(pos[0])
+		target := pos[0]
+		if *to != "" {
+			target = *to
+		}
+		s, err := site(target)
 		if err != nil {
 			return err
 		}
-		b, err := bm.Get(s.Domain, pos[1])
+		b, err := bm.Get(pos[0], pos[1])
 		if err != nil {
 			return err
+		}
+		what := b.Site + " " + b.Stamp
+		if b.Site != s.Domain {
+			what += " to " + s.Domain
 		}
 		if *files {
 			dest, err := bm.RestoreFiles(ctx, s, b, *replace)
-			audit(false, "backup restore files "+s.Domain+" "+b.Stamp, err)
+			audit(false, "backup restore files "+what, err)
 			if err != nil {
 				return err
 			}
@@ -225,11 +236,11 @@ func runBackup(args []string) error {
 		}
 		if *db {
 			err := bm.RestoreDB(ctx, s, b)
-			audit(false, "backup restore db "+s.Domain+" "+b.Stamp, err)
+			audit(false, "backup restore db "+what, err)
 			if err != nil {
 				return err
 			}
-			fmt.Println("database", s.DB, "restored")
+			fmt.Println("database", s.DB+s.PG, "restored")
 		}
 		return nil
 	case "schedule":

@@ -273,6 +273,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Daily schedule: `tuimgmt-backup.timer` (03:30 ± 30 min, Persistent), Settings `b` / `tuimgmt backup schedule on|off`; a failed run shows on the Dashboard
 - [x] Restore files as the site user next to the site or in its place (old folder kept, app restarted); restore the database (import)
 - [x] Sites `b`: list, back up now, restore; CLI `tuimgmt backup run|list|restore|schedule`
+- [x] Restore into another site (`t`, `--to`): files as the target's user, the target keeps its `.env`, MariaDB definers rewritten to the target's user; the backup's own site may be gone
 - [x] Tests: unit tests, `test/itest-backup.sh` (incl. a symlink to /etc/shadow in the site, folder mode after restore, keep, timer run)
 - [x] Copy backups to another host: rsync over SSH with a key of its own, mirror after each daily run (`o` in Settings, `tuimgmt backup remote set|key|sync|off`); target validated against option injection; tested with sshd in the container
 - [x] Optional restic target (encrypted, deduplicated): local folder, sftp, s3, rest; password and S3 keys in root-only files (never on argv); snapshot after the daily run with daily/weekly/monthly retention; `fetch` brings a backup of a snapshot back for the usual restore; Settings `s`, `tuimgmt backup restic …`; `test/itest-restic.sh` (local + sftp, wrong password, option injection)

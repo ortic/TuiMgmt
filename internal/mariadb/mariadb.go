@@ -431,6 +431,29 @@ func (m *Manager) Dumps(db string) []string {
 
 // Import runs a .sql or .sql.gz file in db.
 func (m *Manager) Import(ctx context.Context, db, file string) error {
+	return m.importDump(ctx, db, file, "")
+}
+
+// ImportOwned is Import for a dump of another database (a site's backup
+// restored into another site): the definers of its views, triggers,
+// routines and events become db's own user (db@localhost, made with the
+// site), and its ALTER DATABASE lines go to db. Without that they would
+// run with the other database user's rights.
+func (m *Manager) ImportOwned(ctx context.Context, db, file string) error {
+	if err := ValidName("database", db); err != nil {
+		return err
+	}
+	return m.importDump(ctx, db, file, OwnedFilter(db))
+}
+
+// OwnedFilter is the sed -E script of ImportOwned. Rows (INSERT lines)
+// are left alone.
+func OwnedFilter(db string) string {
+	id := "`([^`]|``)*`"
+	return "/^INSERT INTO /!{s/DEFINER=" + id + "@" + id + "/DEFINER=`" + db + "`@`localhost`/g;s/^ALTER DATABASE " + id + "/ALTER DATABASE `" + db + "`/}"
+}
+
+func (m *Manager) importDump(ctx context.Context, db, file, filter string) error {
 	if err := ValidName("database", db); err != nil {
 		return err
 	}
@@ -442,6 +465,15 @@ func (m *Manager) Import(ctx context.Context, db, file string) error {
 	}
 	// the client without its own commands: a dump can't run a shell or write files
 	client := strings.Join(append([]string{m.Fl().Client}, m.Fl().Safe...), " ")
+	if filter != "" {
+		switch {
+		case strings.HasSuffix(file, ".sql.gz"):
+			return m.run(ctx, "bash", "-c", `set -o pipefail; gunzip -c -- "$1" | sed -E -- "$3" | `+client+` "$2"`, "import", file, db, filter)
+		case strings.HasSuffix(file, ".sql"):
+			return m.run(ctx, "bash", "-c", `set -o pipefail; sed -E -- "$3" < "$1" | `+client+` "$2"`, "import", file, db, filter)
+		}
+		return errors.New("file: .sql or .sql.gz")
+	}
 	switch {
 	case strings.HasSuffix(file, ".sql.gz"):
 		return m.run(ctx, "bash", "-c", `set -o pipefail; gunzip -c -- "$1" | `+client+` "$2"`, "import", file, db)

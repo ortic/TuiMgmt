@@ -74,8 +74,32 @@ t backup remote off
 t backup list | grep -q 'copied to' && fail "remote still set"
 t user rm bkp >/dev/null
 
+echo "=== restore into another site (the backup's own site deleted)"
+ST=/home/bakst/htdocs/bakst.test
+t site rm --files --user --db bakst.test >/dev/null 2>&1 || true
+t site add --domain bakst.test --user bakst --db --no-app --static-path /files/ >/dev/null
+q "create definer=\`bak_test\`@\`localhost\` trigger t_bi before insert on t for each row set new.v = upper(new.v)" --write >/dev/null
+sleep 1
+t backup run bak.test >/dev/null
+B=$(t backup list bak.test | awk '$1=="bak.test"{print $2; exit}')
+STENV=$(x cat $ST/.env)
 t site rm --files --user --db bak.test >/dev/null
 x sh -c 'rm -rf /home/bak' 2>/dev/null || true
+t backup restore bak.test "$B" --to nosuch.test --db 2>/dev/null && fail "restore into a missing site"
+t backup restore bak.test "$B" --to bakst.test --files --db --replace >/dev/null
+[ "$(x cat $ST/public/page.txt)" = v1 ] || fail "file not restored into the other site"
+x sh -c "[ \$(stat -c %U $ST/public/page.txt) = bakst ] && [ \$(stat -c %a $ST) = 750 ]" || fail "owner or mode in the other site"
+[ "$(x cat $ST/.env)" = "$STENV" ] || fail "the other site's .env was replaced"
+x grep -q bak_test $ST/.env.from-bak.test || fail "the backup's .env not kept aside"
+qs() { t db query bakst_test "$@" 2>&1; }
+qs "select v from t where id=1" | grep -q one || fail "row not restored into the other site"
+qs "select definer from information_schema.triggers where trigger_schema='bakst_test'" | grep -q 'bakst_test@localhost' || fail "definer not rewritten"
+qs "insert into t values (2, 'two')" --write >/dev/null || fail "trigger doesn't run"
+qs "select v from t where id=2" | grep -q TWO || fail "trigger didn't fire"
+x sh -c "curl -s -H 'Host: bakst.test' http://127.0.0.1/files/page.txt" | grep -q v1 || fail "other site doesn't serve the restored file"
+t site rm --files --user --db bakst.test >/dev/null
+x sh -c 'rm -rf /home/bakst' 2>/dev/null || true
+
 x test -d /var/backups/tuimgmt/sites/bak.test || fail "backups must outlive the site"
 x rm -rf /var/backups/tuimgmt/sites/bak.test
 echo "PASS backup debian $V"

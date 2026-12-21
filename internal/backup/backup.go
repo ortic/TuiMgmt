@@ -236,10 +236,20 @@ func (m *Manager) Prune(ctx context.Context, domain string, keep int) error {
 // RestoreFiles unpacks a backup's folder as the site user, next to the site
 // as <domain>.restored-<stamp>; with replace, the current folder becomes
 // <domain>.before-restore-<now> and the restored one takes its place.
+// The backup may be of another site (a copy to staging, say): then its
+// .env is kept as .env.from-<other domain> and s's own .env takes its
+// place, so the copy never talks to the other site's database.
 // It returns the folder the files went to.
 func (m *Manager) RestoreFiles(ctx context.Context, s sites.Site, b Backup, replace bool) (string, error) {
 	if b.Files == "" {
 		return "", errors.New("this backup has no files")
+	}
+	if !s.HasFiles() || s.User == "" {
+		return "", fmt.Errorf("%s has no folder to restore into", s.Domain)
+	}
+	from := b.Site
+	if from == "" {
+		from = s.Domain
 	}
 	parent := path.Dir(s.Dir())
 	dest := path.Join(parent, s.Domain+".restored-"+b.Stamp)
@@ -247,8 +257,16 @@ func (m *Manager) RestoreFiles(ctx context.Context, s sites.Site, b Backup, repl
 	// root opens the archive and gives it to tar on stdin; tar runs as the
 	// user, so it can only write what the user may.
 	if _, err := m.R.Exec(ctx, "sh", "-c", `runuser -u "$1" -- sh -c 'set -e; t=$(mktemp -d "$1.XXXXXX"); trap "rm -rf -- \"$t\"" EXIT; tar -xzf - -C "$t" --no-same-owner; [ ! -e "$1" ]; mv -T -- "$t/$2" "$1"' sh "$2" "$4" < "$3"`,
-		"restore", s.User, dest, b.Files, s.Domain); err != nil {
+		"restore", s.User, dest, b.Files, from); err != nil {
 		return "", err
+	}
+	if from != s.Domain {
+		m.log("$ as %s: mv %s/.env %s/.env.from-%s; cp %s %s/.env", s.User, dest, dest, from, s.EnvFile(), dest)
+		if _, err := sys.AsUser(ctx, m.R, s.User, "", `set -e
+if [ -e "$1/.env" ] || [ -L "$1/.env" ]; then mv -T -- "$1/.env" "$1/.env.from-$2"; fi
+if [ -f "$3/.env" ]; then cp -- "$3/.env" "$1/.env"; chmod 600 -- "$1/.env"; fi`, dest, from, s.Dir()); err != nil {
+			return "", fmt.Errorf("keeping %s's .env: %w (the files are in %s)", s.Domain, err, dest)
+		}
 	}
 	if !replace {
 		return dest, nil
@@ -263,22 +281,27 @@ func (m *Manager) RestoreFiles(ctx context.Context, s sites.Site, b Backup, repl
 }
 
 // RestoreDB loads a backup's dump into the site's database (its tables are
-// replaced by those of the backup).
+// replaced by those of the backup). The backup may be of another site of
+// the same database kind; a MariaDB/MySQL dump then gets s's user as the
+// definer of its views, triggers and routines.
 func (m *Manager) RestoreDB(ctx context.Context, s sites.Site, b Backup) error {
+	other := b.Site != "" && b.Site != s.Domain
 	switch {
 	case b.DB == "":
 		return errors.New("this backup has no database")
 	case strings.HasSuffix(b.DB, "/"+PGName):
 		if s.PG == "" {
-			return errors.New("the backup has a PostgreSQL database, the site has none")
+			return fmt.Errorf("the backup has a PostgreSQL database, %s has none", s.Domain)
 		}
 		pg := postgres.NewManager(m.R, m.F)
 		pg.Log = m.Log
 		return pg.Restore(ctx, s.PG, b.DB)
 	case s.DB == "":
-		return errors.New("the backup has a MariaDB/MySQL database, the site has none")
+		return fmt.Errorf("the backup has a MariaDB/MySQL database, %s has none", s.Domain)
 	case m.DB == nil:
 		return errors.New("neither MariaDB nor MySQL is installed (Settings M, tuimgmt settings mariadb|mysql on)")
+	case other:
+		return m.DB.ImportOwned(ctx, s.DB, b.DB)
 	}
 	return m.DB.Import(ctx, s.DB, b.DB)
 }

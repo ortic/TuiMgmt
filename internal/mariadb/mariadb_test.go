@@ -3,6 +3,7 @@ package mariadb
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -120,5 +121,30 @@ func TestGrantPatterns(t *testing.T) {
 	}
 	if fixed, err := m.FixGrants(context.Background()); err != nil || fixed != nil || len(f.Stdins()) != 0 {
 		t.Errorf("nothing to fix: %v %v", fixed, err)
+	}
+}
+
+func TestOwnedFilter(t *testing.T) {
+	if _, err := exec.LookPath("sed"); err != nil {
+		t.Skip("no sed")
+	}
+	dump := "/*!50003 CREATE*/ /*!50017 DEFINER=`shop_ch`@`localhost`*/ /*!50003 TRIGGER t_bi BEFORE INSERT ON t FOR EACH ROW SET NEW.v = 'x' */;;\n" +
+		"/*!50013 DEFINER=`we``ird`@`%` SQL SECURITY DEFINER */\n" +
+		"CREATE DEFINER=`shop_ch`@`localhost` PROCEDURE `p`()\n" +
+		"ALTER DATABASE `shop_ch` CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci ;\n" +
+		"INSERT INTO `t` VALUES (1,'DEFINER=`shop_ch`@`localhost`');\n"
+	cmd := exec.Command("sed", "-E", "--", OwnedFilter("stage_ch"))
+	cmd.Stdin = strings.NewReader(dump)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "/*!50003 CREATE*/ /*!50017 DEFINER=`stage_ch`@`localhost`*/ /*!50003 TRIGGER t_bi BEFORE INSERT ON t FOR EACH ROW SET NEW.v = 'x' */;;\n" +
+		"/*!50013 DEFINER=`stage_ch`@`localhost` SQL SECURITY DEFINER */\n" +
+		"CREATE DEFINER=`stage_ch`@`localhost` PROCEDURE `p`()\n" +
+		"ALTER DATABASE `stage_ch` CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci ;\n" +
+		"INSERT INTO `t` VALUES (1,'DEFINER=`shop_ch`@`localhost`');\n"
+	if string(out) != want {
+		t.Errorf("got\n%s", out)
 	}
 }

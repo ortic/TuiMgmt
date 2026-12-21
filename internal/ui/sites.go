@@ -110,7 +110,7 @@ func (s *sitesScreen) Keys() []key.Binding {
 		return nil
 	}
 	if s.bk != nil {
-		return []key.Binding{kMove, kBackupNow, kRestFiles, kRestDB, kBack}
+		return []key.Binding{kMove, kBackupNow, kRestFiles, kRestDB, kRestTo, kBack}
 	}
 	if s.tk != nil {
 		return []key.Binding{kMove, kTaskNew, kTaskEdit, kTaskRun, kTaskLog, kTaskOnOff, kTaskDel, kBack}

@@ -113,6 +113,44 @@ func TestRestoreAndSchedule(t *testing.T) {
 	}
 }
 
+func TestRestoreToOtherSite(t *testing.T) {
+	m, r, root := fixture(t)
+	mkBackup(root, "shop.ch", "20261212-033000", true)
+	stage := sites.Site{Domain: "stage.shop.ch", User: "stage", Type: sites.Proxy, DB: "stage_shop_ch", Managed: true}
+	b, err := m.Get("shop.ch", "20261212-033000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest, err := m.RestoreFiles(context.Background(), stage, b, false)
+	if err != nil || dest != "/home/stage/htdocs/stage.shop.ch.restored-20261212-033000" {
+		t.Fatalf("%s %v", dest, err)
+	}
+	calls := strings.Join(r.Calls(), "\n")
+	for _, want := range []string{
+		// unpacked as the target's user, the archive's folder is the backup's site
+		"restore stage /home/stage/htdocs/stage.shop.ch.restored-20261212-033000 /var/backups/tuimgmt/sites/shop.ch/20261212-033000/files.tar.gz shop.ch",
+		// the target keeps its own .env
+		".env.from-$2", "/home/stage/htdocs/stage.shop.ch.restored-20261212-033000 shop.ch /home/stage/htdocs/stage.shop.ch",
+	} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("missing %q in\n%s", want, calls)
+		}
+	}
+	if err := m.RestoreDB(context.Background(), stage, b); err != nil {
+		t.Fatal(err)
+	}
+	if calls := strings.Join(r.Calls(), "\n"); !strings.Contains(calls, "sed -E") || !strings.Contains(calls, "DEFINER=`stage_shop_ch`@`localhost`") {
+		t.Errorf("definers not rewritten:\n%s", calls)
+	}
+	// wrong kinds and a site without a folder
+	if err := m.RestoreDB(context.Background(), sites.Site{Domain: "pg.ch", User: "pg", PG: "pg_ch", Managed: true}, b); err == nil {
+		t.Error("MariaDB dump into a PostgreSQL site")
+	}
+	if _, err := m.RestoreFiles(context.Background(), sites.Site{Domain: "r.ch", Type: sites.Redirect, Managed: true}, b, false); err == nil {
+		t.Error("files into a redirect")
+	}
+}
+
 func TestIncompleteBackups(t *testing.T) {
 	m, r, root := fixture(t)
 	m.Now = func() time.Time { return time.Date(2026, 12, 16, 3, 30, 0, 0, time.Local) }

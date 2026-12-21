@@ -183,14 +183,17 @@ tuimgmt task run|log|enable|disable|rm shop.example.com cleanup
 
 ## Backups
 
-`b` on a site in Sites shows its backups: `n` backs up now, `f` restores the files, `D` restores the database. Daily backups of all sites are turned on in Settings (`b`), at about 03:30, keeping the newest 7 per site by default.
+`b` on a site in Sites shows its backups: `n` backs up now, `f` restores the files, `D` restores the database, `t` restores both into another site. Daily backups of all sites are turned on in Settings (`b`), at about 03:30, keeping the newest 7 per site by default.
 
 A backup is `/var/backups/tuimgmt/sites/<domain>/<time>/` with `files.tar.gz` (the site's folder, incl. `.env`) and `db.sql.gz` (its database, if it has one); only root can read them. tar runs as the site user, so a symlink in the site stays a symlink and never pulls in files of others. Restoring files unpacks them as the site user next to the site (`<domain>.restored-<time>`); with "Replace", the current folder is kept as `<domain>.before-restore-<time>` and the app restarts. Backups stay when a site is deleted.
+
+**Into another site** (a copy for staging, or the backup of a deleted site): add the target site first (with a database of the same kind), then restore with `t` or `--to`. The files are unpacked as the target's user; the target keeps its own `.env` (the backup's is put beside it as `.env.from-<domain>`), so the copy never talks to the other site's database. A MariaDB/MySQL dump gets the target's database user as the definer of its views, triggers and routines.
 
 ```sh
 tuimgmt backup run shop.example.com        # or --all; --keep N
 tuimgmt backup list
 tuimgmt backup restore shop.example.com 20261216-033012 --files --replace --db
+tuimgmt backup restore shop.example.com 20261216-033012 --to staging.shop.example.com --files --replace --db
 tuimgmt backup schedule on --keep 14       # off turns it off
 ```
 
@@ -406,7 +409,7 @@ test/itest-security.sh 13        # a site user's symlink attacks etc. (after ite
 test/itest-edit.sh 13            # change names, www redirect, port (with Pebble)
 test/itest-upgrade.sh 13         # upgrade from 4f2ba00 with `tuimgmt repair`: program names, grants, symlinks, locks, backups (after itest.sh --php)
 test/itest-acme.sh 13            # upgrade from an older build: challenges move to /var/www/acme
-test/itest-backup.sh 13          # backups, restore, schedule, rsync copy (after itest.sh)
+test/itest-backup.sh 13          # backups, restore (also into another site), schedule, rsync copy (after itest.sh)
 test/itest-restic.sh 13          # restic: local and sftp repository, incremental, failed source, fetch + restore, old snapshots (after itest.sh)
 test/itest-storage.sh 13         # /home, MariaDB files and backups moved to another disk (loop-mounted ext4) and back (after itest.sh --php)
 test/itest-pgredis.sh 13         # PostgreSQL and Redis: isolation between sites, backup, attach (after itest.sh)
