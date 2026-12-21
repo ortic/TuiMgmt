@@ -167,10 +167,11 @@ func runSite(args []string) error {
 			binary  = fs.String("binary", "", "proxy: file name of the app in app/ (default: the user name; with --node: server.js)")
 			node    = fs.Bool("node", false, "proxy: the app is a Node.js script in app/ (installs nodejs if needed)")
 			health  = fs.String("health", "", "proxy: health check path for deploys, e.g. /health")
+			webRoot = fs.String("web-root", "", "php, static: folder in the site's folder nginx serves (default: public), e.g. dist")
 		)
 		_ = fs.Parse(args[1:])
 		sm, _, d := managers(*dryRun)
-		s := sites.Site{Domain: strings.ToLower(*domain), User: *user, Type: sites.Type(*typ), StaticPath: *static, PHPVersion: *php}
+		s := sites.Site{Domain: strings.ToLower(*domain), User: *user, Type: sites.Type(*typ), StaticPath: *static, PHPVersion: *php, WebRoot: *webRoot}
 		if *aliases != "" {
 			for _, a := range strings.Split(*aliases, ",") {
 				s.Aliases = append(s.Aliases, strings.ToLower(strings.TrimSpace(a)))
