@@ -3,7 +3,9 @@ name: Website
 # Builds the website in site/ with the newest release's downloads
 # (site/build.py) and publishes it on GitHub Pages: when the site changes on
 # master, and when a release is published, edited or deleted, so the
-# install section always offers the newest release.
+# install section always offers the newest release. (Releases made by
+# release.yml with GITHUB_TOKEN fire no release event: it starts this
+# workflow itself.)
 #
 # Once: Settings → Pages → Source: GitHub Actions.
 
