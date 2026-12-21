@@ -198,11 +198,12 @@ func (m *Manager) EnsureACMERoot(ctx context.Context) error {
 	return err
 }
 
-var webrootLine = regexp.MustCompile(`(?m)^([ \t]*[A-Za-z0-9_.*-]+[ \t]*=[ \t]*)(?:/home/[^,\n]*|/opt/RunCloud/letsencrypt/?)(,?)[ \t]*$`)
+var webrootLine = regexp.MustCompile(`(?m)^([ \t]*[A-Za-z0-9_.*-]+[ \t]*=[ \t]*)(?:/home/[^,\n]*|/opt/RunCloud/letsencrypt/?|/var/lib/cloudpanel/acme/?)(,?)[ \t]*$`)
 
 // MigrateWebroots points the renewal configs that still use a site's own
-// folder (/home/…/public), or RunCloud's (a certificate got before an
-// import's cutover), at ACMERoot. It returns the names it changed.
+// folder (/home/…/public), RunCloud's (a certificate got before an
+// import's cutover) or the Ortic Cloud Panel's (a server moved off it by
+// hand), at ACMERoot. It returns the names it changed.
 func (m *Manager) MigrateWebroots() ([]string, error) {
 	const dir = "/etc/letsencrypt/renewal"
 	files, err := m.F.ReadDir(dir)

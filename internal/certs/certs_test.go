@@ -110,6 +110,17 @@ func TestMigrateWebroots(t *testing.T) {
 	if got, _ := m.MigrateWebroots(); len(got) != 0 {
 		t.Fatal("second run changed again")
 	}
+
+	// the Ortic Cloud Panel's challenge folder (an empty webroot_map)
+	cp := "[renewalparams]\nauthenticator = webroot\nwebroot_path = /var/lib/cloudpanel/acme,\nserver = x\n[[webroot_map]]\n"
+	os.WriteFile(filepath.Join(root, "etc/letsencrypt/renewal/cp.ch.conf"), []byte(cp), 0o644)
+	if got, err := m.MigrateWebroots(); err != nil || len(got) != 1 || got[0] != "cp.ch" {
+		t.Fatalf("%v %v", got, err)
+	}
+	b, _ = os.ReadFile(filepath.Join(root, "etc/letsencrypt/renewal/cp.ch.conf"))
+	if want := strings.Replace(cp, "/var/lib/cloudpanel/acme", "/var/www/acme", 1); string(b) != want {
+		t.Fatalf("got\n%s", b)
+	}
 }
 
 func TestLastRenewal(t *testing.T) {
