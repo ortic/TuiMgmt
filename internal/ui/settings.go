@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"tuimgmt/internal/bootstrap"
 	"tuimgmt/internal/mariadb"
 	"tuimgmt/internal/sites"
+	"tuimgmt/internal/storage"
 	"tuimgmt/internal/sys"
 )
 
@@ -34,6 +36,7 @@ type (
 		pg       string // "": not installed; else version and databases
 		redis    string // "": not installed; else version, users, memory
 		alerts   *alerts.Config
+		storage  []storage.Status
 	}
 	settingsPendingMsg struct {
 		n   int
@@ -67,6 +70,7 @@ var (
 	kAlerts     = key.NewBinding(key.WithKeys("w"), key.WithHelp("w", "alerts"))
 	kUpgrade    = key.NewBinding(key.WithKeys("u"), key.WithHelp("u", "upgrade now"))
 	kReboot     = key.NewBinding(key.WithKeys("R"), key.WithHelp("R", "reboot"))
+	kStorage    = key.NewBinding(key.WithKeys("d"), key.WithHelp("d", "data disk"))
 )
 
 // taskRunner is runTask or runFree.
@@ -132,7 +136,7 @@ func (s *settingsScreen) Keys() []key.Binding {
 	case modeBusy:
 		return nil
 	}
-	return []key.Binding{kMove, kInstallPHP, kRemovePHP, kEmail, kPorts, kAuto, kBackupSch, kBackupRem, kRestic, kMariaDB, kPostgres, kRedis, kAlerts, kUpgrade, kReboot, kRefresh}
+	return []key.Binding{kMove, kInstallPHP, kRemovePHP, kEmail, kPorts, kAuto, kBackupSch, kBackupRem, kRestic, kMariaDB, kPostgres, kRedis, kAlerts, kStorage, kUpgrade, kReboot, kRefresh}
 }
 
 func (s *settingsScreen) env(log func(string)) *bootstrap.Env {
@@ -184,6 +188,7 @@ func (s *settingsScreen) load() tea.Cmd {
 		if c, ok := alerts.NewManager(d.Runner, d.Files).Config(); ok {
 			m.alerts = &c
 		}
+		m.storage, _ = storage.NewManager(d.Runner, d.Files).List(ctx, false)
 		m.auto = bootstrap.AutoUpdatesOn(ctx, d.Runner)
 		m.backups = backup.NewManager(d.Runner, d.Files, nil).Scheduled()
 		_, err := os.Stat("/var/run/reboot-required")
@@ -410,6 +415,45 @@ func (s *settingsScreen) key(msg tea.KeyMsg) tea.Cmd {
 			f.check("off", "Turn alerts off", false, "")
 		}
 		s.form, s.formKind, s.mode = f, "alerts", modeForm
+	case "d":
+		var keys []string
+		disk, old := "", false
+		for _, x := range s.data.storage {
+			if x.Target == "" {
+				keys = append(keys, x.Key)
+			} else if disk == "" {
+				disk = strings.TrimSuffix(x.Target, "/"+x.Key)
+			}
+			old = old || x.Old
+		}
+		if len(keys) == 0 && !old {
+			s.msg, s.msgErr, s.logs = "Everything is on "+disk+" already", false, nil
+			return nil
+		}
+		f := newForm("Data on another disk", "Move")
+		f.intro = "Copies a folder to <disk>/<name> and mounts it back at its old path (bind mount in /etc/fstab), so every path stays the same. " +
+			"Sites and databases keep running during the first copy; for the second one (only what changed) the services using it are stopped for a moment: " +
+			"Supervisor and PHP-FPM for home, the database server for mysql and postgresql. " +
+			"The old content stays in <path>" + storage.OldSuffix + " until you remove it here. SSH sessions inside /home see the old folder until they cd again."
+		if len(keys) > 1 {
+			keys = append(keys, "all")
+		}
+		if old {
+			acts := []string{"move", "remove old content"}
+			if len(keys) == 0 {
+				acts = acts[1:]
+			}
+			f.choice("action", "Action", acts, 0, "remove old content: once the moved folders work")
+		}
+		if len(keys) > 0 {
+			f.choice("what", "Folder", keys, 0, "home: /home (sites) · mysql: database files · backups: /var/backups/tuimgmt")
+			f.text("disk", "Disk folder", disk, "where the other disk is mounted, e.g. /mnt/data")
+			if old {
+				move := func() bool { return f.val("action") == "move" }
+				f.get("what").show, f.get("disk").show = move, move
+			}
+		}
+		s.form, s.formKind, s.mode = f, "storage", modeForm
 	case "u":
 		return s.start("install updates", true, func(ctx context.Context, e *bootstrap.Env, note *string) error {
 			err := bootstrap.Upgrade(ctx, e)
@@ -639,6 +683,48 @@ func (s *settingsScreen) submit() tea.Cmd {
 				return nil
 			})
 		})
+	case "storage":
+		if f.has("action") && f.val("action") != "move" {
+			return s.start("remove the old content", true, func(ctx context.Context, e *bootstrap.Env, _ *string) error {
+				m := storage.NewManager(e.Runner, e.Files)
+				m.Log = e.Log
+				var errs []error
+				for _, x := range s.data.storage {
+					if x.Old {
+						errs = append(errs, m.Clean(ctx, x.Dir))
+					}
+				}
+				return errors.Join(errs...)
+			})
+		}
+		disk, what := strings.TrimRight(f.val("disk"), "/"), f.val("what")
+		if err := storage.ValidDisk(disk); err != nil {
+			f.err = err.Error()
+			return nil
+		}
+		var ds []storage.Dir
+		for _, x := range s.data.storage {
+			if x.Target == "" && (what == "all" || what == x.Key) {
+				ds = append(ds, x.Dir)
+			}
+		}
+		return s.start("move "+what+" to "+disk, true, func(ctx context.Context, e *bootstrap.Env, note *string) error {
+			m := storage.NewManager(e.Runner, e.Files)
+			m.Log = e.Log
+			for _, d := range ds {
+				if _, _, err := m.Check(ctx, d, disk); err != nil {
+					return fmt.Errorf("%s: %w", d.Key, err)
+				}
+			}
+			for _, d := range ds {
+				if err := m.Move(ctx, d, disk); err != nil {
+					return fmt.Errorf("%s: %w", d.Key, err)
+				}
+				*note += d.Path + " is on " + storage.Target(d, disk) + "; the old content is in " + d.Path + storage.OldSuffix + ". "
+			}
+			*note += "When everything works, remove the old content (d)."
+			return nil
+		})
 	case "reboot":
 		if f.val("confirm") != "reboot" {
 			f.err = "type reboot to confirm"
@@ -761,6 +847,7 @@ func (s *settingsScreen) View(width, height int) string {
 		al = styleOK.Render(c.Host()) + styleDim.Render(" ("+c.Format+", checks every 5 min)")
 	}
 	row("Alerts", al+styleDim.Render("  w"))
+	row("Data disk", storageSummary(d.storage)+styleDim.Render("  d"))
 	upd := styleDim.Render("checking…")
 	if p := s.pending; p != nil {
 		switch {
@@ -792,4 +879,40 @@ func plural(n int, word string) string {
 		return "1 " + word
 	}
 	return fmt.Sprintf("%d %ss", n, word)
+}
+
+// storageSummary is where the folders that grow are: "all on the system
+// disk" or "home, mysql on /mnt/data".
+func storageSummary(ss []storage.Status) string {
+	byDisk := map[string][]string{}
+	var disks []string
+	var warn []string
+	for _, x := range ss {
+		if x.Target == "" {
+			continue
+		}
+		disk := strings.TrimSuffix(x.Target, "/"+x.Key)
+		if byDisk[disk] == nil {
+			disks = append(disks, disk)
+		}
+		byDisk[disk] = append(byDisk[disk], x.Key)
+		if !x.Mounted {
+			warn = append(warn, x.Path+" not mounted")
+		}
+		if x.Old {
+			warn = append(warn, "old "+x.Key+" kept")
+		}
+	}
+	if len(disks) == 0 {
+		return styleDim.Render("all on the system disk")
+	}
+	var parts []string
+	for _, d := range disks {
+		parts = append(parts, strings.Join(byDisk[d], ", ")+" on "+d)
+	}
+	out := styleOK.Render(strings.Join(parts, "; "))
+	if len(warn) > 0 {
+		out += " " + styleWarn.Render("("+strings.Join(warn, ", ")+")")
+	}
+	return out
 }

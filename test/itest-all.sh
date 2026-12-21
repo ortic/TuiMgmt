@@ -19,7 +19,7 @@ run() { # name command…
 }
 # one container set up with PHP for most tests
 run setup test/itest.sh "$V" --php
-for t in sites apps db users settings fw sftp backup restic pgredis alerts tasks security edit certs auth redirect upgrade; do
+for t in sites apps db users settings fw sftp backup restic pgredis alerts tasks security edit certs auth redirect upgrade storage; do
 	run "$t" "test/itest-$t.sh" "$V"
 done
 docker rm -f "$NAME" >/dev/null 2>&1

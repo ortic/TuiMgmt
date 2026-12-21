@@ -22,6 +22,7 @@ var reads = map[string][]string{
 	"sftp":     {"list", "mount"},
 	"php":      {"list"},
 	"settings": {"list"},
+	"storage":  {"list"},
 	"task":     {"list", "log", "run"},
 	"alerts":   {"status", "check", "test"},
 	"audit":    {"show"},

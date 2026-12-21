@@ -380,6 +380,12 @@ Move a RunCloud server (Ubuntu, nginx-rc, apache2-rc, php*rc, distro MariaDB/Sup
 - [x] Audit log: `tuimgmt audit show [-n N] [--user U] [--grep TEXT] [--json]`, a record for every CLI change that writes none itself (arguments masked: `sys.MaskArgs`), logrotate (monthly, 12)
 - [ ] Audit records without duration and origin (TUI/CLI): the line format would change
 
+## 28. Data on another disk (2026-12-21)
+
+- [x] `tuimgmt storage list|move|clean`, Settings `d`: /home, /var/lib/mysql, /var/lib/postgresql, /var/backups/tuimgmt copied to `<disk>/<name>` and bind-mounted back (fstab, `nofail`, `x-tuimgmt`), also on a server in use; services stopped only for the second rsync; undone on failure; old content in `<path>.tuimgmt-old` until `clean`
+- [x] `RequiresMountsFor=` drop-ins for the database servers, Supervisor and the SFTP unit; the admins' `~/.ssh` stays in the empty /home mount point; SFTP chroots mounted again
+- [ ] Moving a folder back to the system disk (by hand for now: see `test/itest-storage.sh`)
+
 ## Milestones
 
 - [x] **M1 – Skeleton**: project setup, Runner, root/OS check, TUI shell with menu and dashboard (read-only)

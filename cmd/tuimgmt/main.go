@@ -52,6 +52,7 @@ const overview = `tuimgmt manages this Debian server: start it without arguments
   backup     site backups: run, list, restore, schedule, copy to another host, restic
   alerts     webhook alerts when services, apps, disk, certificates, backups or tasks fail
   settings   email, app ports, automatic updates, upgrade, PostgreSQL, Redis
+  storage    site homes, database files and backups on another disk (storage move home mysql /mnt/data)
   update     update tuimgmt itself
   repair     bring what an older tuimgmt wrote up to date
   import     move a RunCloud server's web apps into tuimgmt's layout (import runcloud)
@@ -72,7 +73,7 @@ func run() error {
 		return tasks.Exec(os.Args[2:])
 	}
 	if len(os.Args) > 1 {
-		sub := map[string]func([]string) error{"setup": runSetup, "site": runSite, "app": runApp, "cert": runCert, "fw": runFW, "ban": runBan, "db": runDB, "user": runUser, "sftp": runSFTP, "php": runPHP, "settings": runSettings, "update": runUpdate, "backup": runBackup, "alerts": runAlerts, "task": runTask, "repair": runRepair, "import": runImport, "audit": runAudit}[os.Args[1]]
+		sub := map[string]func([]string) error{"setup": runSetup, "site": runSite, "app": runApp, "cert": runCert, "fw": runFW, "ban": runBan, "db": runDB, "user": runUser, "sftp": runSFTP, "php": runPHP, "settings": runSettings, "update": runUpdate, "backup": runBackup, "alerts": runAlerts, "task": runTask, "repair": runRepair, "import": runImport, "audit": runAudit, "storage": runStorage}[os.Args[1]]
 		if sub != nil {
 			if len(os.Args) == 2 && !slices.Contains([]string{"setup", "update", "repair"}, os.Args[1]) {
 				return sub(nil) // its usage

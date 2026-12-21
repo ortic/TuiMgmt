@@ -337,6 +337,21 @@ tuimgmt settings auto-updates off
 tuimgmt settings upgrade
 ```
 
+## Data on another disk
+
+When the system disk is small and the data is meant to live on a volume (say `/dev/sdb` mounted at `/mnt/data`), the folders that grow can move there, also on a server that is already in use: the site homes (`home`: `/home`), the MariaDB/MySQL files (`mysql`: `/var/lib/mysql`), PostgreSQL's (`postgresql`) and the backups and dumps (`backups`: `/var/backups/tuimgmt`). Settings (`d`) or:
+
+```sh
+tuimgmt storage move all /mnt/data --dry-run   # checks: another disk, enough space, not moved yet
+tuimgmt storage move home mysql backups /mnt/data
+tuimgmt storage list --size
+tuimgmt storage clean all                       # once everything works: removes the old content
+```
+
+Each folder is copied to `<disk>/<name>` (`/mnt/data/home`, `/mnt/data/mysql`, …) with rsync and mounted back at its old path by a bind mount in `/etc/fstab`, so every path stays the same: nginx, Supervisor, the sites' `.env` and tuimgmt itself see no difference. The first copy runs while everything keeps running; for the second one, which only copies what changed since, the services that use the folder are stopped for a moment (Supervisor and PHP-FPM for `home`, the database server for `mysql`/`postgresql`) and started again afterwards. If a step fails, everything is put back as it was. The old content stays in `<path>.tuimgmt-old` (e.g. `/home.tuimgmt-old`) until `storage clean` (or Settings, `d`) removes it.
+
+The fstab entries are `nofail`, so a missing disk doesn't stop the boot and the server stays reachable over SSH. The database servers and Supervisor get `RequiresMountsFor=` (drop-ins `tuimgmt-storage.conf`), so they don't start on an empty folder then. The empty mount point under `/home` keeps a copy of the admins' (sudo group) `~/.ssh`, so they can still log in when the disk is missing; keys added later aren't copied there.
+
 ## Moving a server off RunCloud
 
 `tuimgmt import runcloud` moves the web apps of a server RunCloud manages (Ubuntu; nginx-rc, apache2-rc, php*rc) into tuimgmt's layout on the same machine. RunCloud keeps serving until one short cutover, and the cutover can be undone:
@@ -380,6 +395,7 @@ test/itest-upgrade.sh 13         # upgrade from 4f2ba00 with `tuimgmt repair`: p
 test/itest-acme.sh 13            # upgrade from an older build: challenges move to /var/www/acme
 test/itest-backup.sh 13          # backups, restore, schedule, rsync copy (after itest.sh)
 test/itest-restic.sh 13          # restic: local and sftp repository, incremental, failed source, fetch + restore, old snapshots (after itest.sh)
+test/itest-storage.sh 13         # /home, MariaDB files and backups moved to another disk (loop-mounted ext4) and back (after itest.sh --php)
 test/itest-pgredis.sh 13         # PostgreSQL and Redis: isolation between sites, backup, attach (after itest.sh)
 test/itest-alerts.sh 13          # alerts to a test webhook: once per problem, resolved, retry (after itest.sh)
 test/itest-tasks.sh 13           # scheduled tasks: user, folder, .env, timer, failure → alert (after itest.sh)
