@@ -14,6 +14,8 @@ t() { docker exec "$NAME" sh -c 'echo "exec docker-default" > /proc/self/attr/ap
 u() { docker exec "$NAME" tuimgmt "$@"; }
 fail() { echo "FAIL: $*"; exit 1; }
 M="mariadb --protocol=socket"
+# MariaDB from 1:11.8.6-5 on (Ubuntu 26.04) keeps its files in /var/lib/mariadb
+D=$(x sh -c 'if [ -d /var/lib/mariadb ] && [ ! -e /var/lib/mysql ]; then echo /var/lib/mariadb; else echo /var/lib/mysql; fi')
 
 echo "=== a disk at /mnt/data"
 x sh -c 'command -v mkfs.ext4 >/dev/null || apt-get install -y -qq e2fsprogs >/dev/null; mountpoint -q /mnt/data || { truncate -s 3G /root/data.img && mkfs.ext4 -q -F /root/data.img && mkdir -p /mnt/data && mount -o loop /root/data.img /mnt/data; }'
@@ -35,13 +37,13 @@ x test -e /mnt/data/home && fail "dry run changed something"
 echo "=== move"
 u storage move home mysql backups /mnt/data
 u storage list | grep -q '^home .*/mnt/data/home' || fail "home not listed as moved"
-for p in /home /var/lib/mysql /var/backups/tuimgmt; do
+for p in /home $D /var/backups/tuimgmt; do
   x mountpoint -q $p || fail "$p not mounted"
   x test -d $p.tuimgmt-old || fail "$p.tuimgmt-old missing"
 done
-x grep -q '^/mnt/data/mysql /var/lib/mysql none bind,nofail,x-systemd.requires-mounts-for=/mnt/data,x-tuimgmt 0 0$' /etc/fstab || fail "fstab"
+x grep -q "^/mnt/data/mysql $D none bind,nofail,x-systemd.requires-mounts-for=/mnt/data,x-tuimgmt 0 0\$" /etc/fstab || fail "fstab"
 x test -f /etc/systemd/system/mariadb.service.d/tuimgmt-storage.conf || fail "mariadb drop-in"
-x systemctl show -p RequiresMountsFor mariadb.service | grep -q /var/lib/mysql || fail "RequiresMountsFor"
+x systemctl show -p RequiresMountsFor mariadb.service | grep -q $D || fail "RequiresMountsFor"
 x systemctl is-active --quiet mariadb || fail "mariadb not running"
 x systemctl is-active --quiet supervisor || fail "supervisor not running"
 [ "$(x $M -N -e 'SELECT v FROM stor_test.t')" = kept ] || fail "data lost"
@@ -60,21 +62,21 @@ x mount /home
 
 echo "=== reboot-like: units stop, mounts go, mounts come back from fstab"
 x systemctl stop mariadb
-x umount /var/lib/mysql
+x umount $D
 x systemctl daemon-reload
 x systemctl start mariadb
-x mountpoint -q /var/lib/mysql || fail "mariadb started without its mount being mounted again"
+x mountpoint -q $D || fail "mariadb started without its mount being mounted again"
 [ "$(x $M -N -e 'SELECT COUNT(*) FROM stor_test.t')" = 2 ] || fail "data after remount"
 
 echo "=== clean"
 u storage clean all
 x test -e /home.tuimgmt-old && fail "old home left"
-x test -e /var/lib/mysql.tuimgmt-old && fail "old mysql left"
+x test -e $D.tuimgmt-old && fail "old mysql left"
 u storage clean home 2>&1 | grep -q "nothing to remove" || fail "clean twice"
 
 echo "=== back (by hand) for the other tests"
 x systemctl stop supervisor mariadb
-for p in /home /var/lib/mysql /var/backups/tuimgmt; do
+for p in /home $D /var/backups/tuimgmt; do
   k=$(x sh -c "grep ' $p none bind' /etc/fstab | cut -d' ' -f1")
   x umount $p
   x rm -rf $p

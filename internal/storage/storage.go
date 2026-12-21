@@ -2,7 +2,7 @@
 // database files, the backups) to another disk, e.g. a volume mounted at
 // /mnt/data. The data is copied to <disk>/<key> and bind-mounted back at the
 // old path (an fstab entry), so every path tuimgmt and the sites use stays the
-// same: /home/<user>/htdocs, /var/lib/mysql, /var/backups/tuimgmt.
+// same: /home/<user>/htdocs, /var/lib/mysql (or /var/lib/mariadb), /var/backups/tuimgmt.
 //
 // The old content is kept beside the mount point (<path>.tuimgmt-old) until
 // Clean removes it. The mount point itself stays empty, so a service bound to
@@ -83,6 +83,16 @@ func (m *Manager) exec(ctx context.Context, name string, args ...string) error {
 	return err
 }
 
+// DataDir is where MariaDB or MySQL keeps its files: /var/lib/mysql, but
+// MariaDB's packages from 1:11.8.6-5 on (Debian, Ubuntu 26.04) use
+// /var/lib/mariadb so that MySQL can be installed next to it.
+func DataDir(f sys.Files, fl *mariadb.Flavor) string {
+	if fl.Key == "mariadb" && f.Exists("/var/lib/mariadb") && !f.Exists("/var/lib/mysql") {
+		return "/var/lib/mariadb"
+	}
+	return "/var/lib/mysql"
+}
+
 // Dirs are the folders that can move; databases only when installed.
 func (m *Manager) Dirs(ctx context.Context) []Dir {
 	home := Dir{Key: "home", Path: "/home", Label: "site homes", Stop: []string{"supervisor.service"}, Bind: []string{"supervisor.service"}}
@@ -93,7 +103,7 @@ func (m *Manager) Dirs(ctx context.Context) []Dir {
 	ds := []Dir{home}
 	if fl := mariadb.Detect(m.F); fl != nil {
 		u := fl.Service + ".service"
-		ds = append(ds, Dir{Key: "mysql", Path: "/var/lib/mysql", Label: fl.Name, Stop: []string{u}, Bind: []string{u}})
+		ds = append(ds, Dir{Key: "mysql", Path: DataDir(m.F, fl), Label: fl.Name, Stop: []string{u}, Bind: []string{u}})
 	}
 	if m.F.Exists("/var/lib/postgresql") {
 		ds = append(ds, Dir{Key: "postgresql", Path: "/var/lib/postgresql", Label: "PostgreSQL",

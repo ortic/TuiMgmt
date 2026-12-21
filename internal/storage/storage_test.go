@@ -1,8 +1,13 @@
 package storage
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"tuimgmt/internal/mariadb"
+	"tuimgmt/internal/sys"
 )
 
 func TestFstabEntries(t *testing.T) {
@@ -60,5 +65,25 @@ func TestHuman(t *testing.T) {
 		if got := Human(n); got != want {
 			t.Errorf("%d: %s, want %s", n, got, want)
 		}
+	}
+}
+
+func TestDataDir(t *testing.T) {
+	root := t.TempDir()
+	f := sys.NewRealFiles(root, "")
+	maria, mysql := mariadb.FlavorByKey("mariadb"), mariadb.FlavorByKey("mysql")
+	if got := DataDir(f, maria); got != "/var/lib/mysql" {
+		t.Fatal(got)
+	}
+	os.MkdirAll(filepath.Join(root, "var/lib/mariadb"), 0o755)
+	if got := DataDir(f, maria); got != "/var/lib/mariadb" {
+		t.Fatal(got)
+	}
+	if got := DataDir(f, mysql); got != "/var/lib/mysql" {
+		t.Fatal(got)
+	}
+	os.MkdirAll(filepath.Join(root, "var/lib/mysql"), 0o755)
+	if got := DataDir(f, maria); got != "/var/lib/mysql" {
+		t.Fatal(got)
 	}
 }
