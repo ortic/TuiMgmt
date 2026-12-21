@@ -63,7 +63,12 @@ func (c *Copier) CopyFiles(ctx context.Context, a App, s sites.Site) error {
 	c.log("$ as %s: copy %s/ → %s/", s.User, a.Root, dst)
 	// rsync keeps hard links and deletes what was removed since the last
 	// copy; without it, cp copies everything again. RunCloud's ACLs stay behind.
-	script := `install -d -m 750 -- "$3" "$4" "$2" && if command -v rsync >/dev/null; then rsync -aH --delete -- "$1/" "$2/"; else cp -a -- "$1/." "$2/"; fi`
+	// --link-dest hard-links the files that are the same in both instead of
+	// copying them: an app with gigabytes of uploads fits on a disk that
+	// couldn't hold it twice, and the app's folder stays as it is for a
+	// rollback. A file changed in place shows up in both, as with the copy
+	// made again at the cutover.
+	script := `install -d -m 750 -- "$3" "$4" "$2" && if command -v rsync >/dev/null; then rsync -aH --delete --link-dest="$1/" -- "$1/" "$2/"; else cp -a -- "$1/." "$2/"; fi`
 	if res, err := sys.AsUser(ctx, c.R, s.User, "", script, a.Root, dst, dirs[0], dirs[1]); err != nil {
 		return fmt.Errorf("copy %s: %w: %s", a.Root, err, strings.TrimSpace(res.Stderr))
 	}

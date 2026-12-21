@@ -551,7 +551,7 @@ func (im *Importer) Rollback(ctx context.Context) error {
 			}
 			user := strings.Split(strings.TrimPrefix(dir, "/home/"), "/")[0]
 			im.log("$ as %s: sync %s/ → %s/", user, src, root)
-			if res, err := sys.AsUser(ctx, im.R, user, "", `rsync -aH --delete -- "$1/" "$2/"`, src, root); err != nil {
+			if res, err := sys.AsUser(ctx, im.R, user, "", `rsync -aH --delete --link-dest="$1/" -- "$1/" "$2/"`, src, root); err != nil {
 				return fmt.Errorf("sync back %s: %w %s", src, err, strings.TrimSpace(res.Stderr))
 			}
 		}

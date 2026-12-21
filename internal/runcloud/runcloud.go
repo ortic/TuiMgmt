@@ -48,9 +48,9 @@ type App struct {
 	Name       string
 	User       string
 	Root       string   // the app's folder, /home/<user>/webapps/<app>
-	PublicPath string   // web root relative to Root: "public" or "" (Root itself)
+	PublicPath string   // web root relative to Root: "public", another folder (dist) or "" (Root itself)
 	Domains    []string // without RunCloud's preview names
-	Preview    []string // *.runcloud.link
+	Preview    []string // *.runcloud.link, *.temp-site.link
 	HTTPS      []string // domains with a certificate
 	Stack      Stack
 	ProxyPort  int
@@ -192,7 +192,7 @@ func scanApp(f sys.Files, name string) App {
 		} else {
 			a.User, a.Root, a.PublicPath = m[1], "/home/"+m[1]+"/webapps/"+m[2], m[3]
 			if a.PublicPath != "" && a.PublicPath != "public" {
-				note("web root is %s/%s; tuimgmt serves <site>/public, so it isn't imported as is", a.Root, a.PublicPath)
+				note("web root is %s/%s: the site serves <site>/%s", a.Root, a.PublicPath, a.PublicPath)
 			}
 		}
 	} else {
@@ -238,7 +238,7 @@ func scanDomains(f sys.Files, a *App) {
 				for _, dom := range strings.Fields(sn) {
 					dom = strings.ToLower(dom)
 					switch {
-					case strings.HasSuffix(dom, ".runcloud.link"):
+					case strings.HasSuffix(dom, ".runcloud.link") || strings.HasSuffix(dom, ".temp-site.link"):
 						if !slices.Contains(a.Preview, dom) {
 							a.Preview = append(a.Preview, dom)
 						}
@@ -407,8 +407,8 @@ func (a App) Site(installed []string) (sites.Site, []string, error) {
 	if a.User == "" || a.Root == "" {
 		return sites.Site{}, nil, fmt.Errorf("%s: no web root in /home/<user>/webapps/", a.Name)
 	}
-	if a.PublicPath != "" && a.PublicPath != "public" {
-		return sites.Site{}, nil, fmt.Errorf("%s: web root %s/%s isn't supported", a.Name, a.Root, a.PublicPath)
+	if a.User == "runcloud" {
+		return sites.Site{}, nil, fmt.Errorf("%s belongs to RunCloud's own user runcloud, which the cleanup removes; move it to another user in RunCloud first", a.Name)
 	}
 	if len(a.Domains) == 0 {
 		return sites.Site{}, nil, fmt.Errorf("%s has only RunCloud's preview name; add a domain to it in RunCloud first", a.Name)
@@ -423,6 +423,9 @@ func (a App) Site(installed []string) (sites.Site, []string, error) {
 		domains[0], domains[i] = domains[i], domains[0]
 	}
 	s := sites.Site{Domain: domains[0], Aliases: domains[1:], User: a.User, UploadMB: a.UploadMB, MemoryMB: a.MemoryMB}
+	if a.PublicPath != "" && a.PublicPath != "public" {
+		s.WebRoot = a.PublicPath // a folder deeper down fails Validate below
+	}
 	switch a.Stack {
 	case Hybrid, Native:
 		s.Type = sites.PHP

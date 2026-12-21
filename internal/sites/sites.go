@@ -67,6 +67,7 @@ type Site struct {
 	DropPath   bool     `json:"drop_path,omitempty"` // redirect: don't append the requested path
 	Temporary  bool     `json:"temporary,omitempty"` // redirect: 302 instead of 301
 	Prog       string   `json:"program,omitempty"`   // ProgramName when the one made from the domain was taken
+	WebRoot    string   `json:"web_root,omitempty"`  // folder in Dir() nginx serves; "" is public (imported apps: dist …)
 
 	Managed bool   `json:"-"`
 	Enabled bool   `json:"-"`
@@ -84,9 +85,17 @@ func (s Site) RedirectCode() int {
 	return 301
 }
 
+// webRootName is a folder right in the site's folder, not . or ..
+var webRootName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
+
 // Dir is the site's folder; Public, AppDir and EnvFile are in it.
-func (s Site) Dir() string     { return "/home/" + s.User + "/htdocs/" + s.Domain }
-func (s Site) Public() string  { return s.Dir() + "/public" }
+func (s Site) Dir() string { return "/home/" + s.User + "/htdocs/" + s.Domain }
+func (s Site) Public() string {
+	if s.WebRoot != "" {
+		return s.Dir() + "/" + s.WebRoot
+	}
+	return s.Dir() + "/public"
+}
 func (s Site) AppDir() string  { return s.Dir() + "/app" }
 func (s Site) EnvFile() string { return s.Dir() + "/.env" }
 
@@ -154,6 +163,9 @@ func (s Site) Validate() error {
 	}
 	if _, err := ParseAllow(strings.Join(s.Allow, ",")); err != nil {
 		return err
+	}
+	if s.WebRoot != "" && (!webRootName.MatchString(s.WebRoot) || !s.HasFiles()) {
+		return fmt.Errorf("web root %q: a folder name in the site's folder (letters, digits, . _ -)", s.WebRoot)
 	}
 	if s.Prog != "" {
 		if err := validate.Program(s.Prog); err != nil {

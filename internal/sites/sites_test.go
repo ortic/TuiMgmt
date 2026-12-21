@@ -42,6 +42,9 @@ func TestValidate(t *testing.T) {
 		{Domain: "a.ch", User: "shop", Type: Proxy, Port: 8000, StaticPath: "/"},
 		{Domain: "a.ch", User: "shop", Type: PHP},
 		{Domain: "a.ch", User: "shop", Type: "cgi"},
+		{Domain: "a.ch", User: "shop", Type: Static, WebRoot: ".."},
+		{Domain: "a.ch", User: "shop", Type: Static, WebRoot: "a/b"},
+		{Domain: "a.ch", Type: Redirect, Target: "https://b.ch", WebRoot: "dist"},
 	}
 	for _, s := range bad {
 		if s.Validate() == nil {
@@ -72,6 +75,12 @@ func TestRenderVhost(t *testing.T) {
 	got, ok := parseVhost(c)
 	if !ok || got.Port != 8001 || got.Aliases[0] != "www.shop.ch" {
 		t.Fatalf("parse back: %+v %v", got, ok)
+	}
+	b, _ = RenderVhost(Site{Domain: "d.ch", User: "d", Type: PHP, PHPVersion: "8.6", WebRoot: "dist"}, VhostEnv{})
+	if c := string(b); !strings.Contains(c, "root /home/d/htdocs/d.ch/dist;") {
+		t.Errorf("php vhost with web root dist:\n%s", c)
+	} else if got, ok := parseVhost(c); !ok || got.WebRoot != "dist" {
+		t.Errorf("web root parsed back: %+v", got)
 	}
 	b, _ = RenderVhost(Site{Domain: "p.ch", User: "p", Type: PHP, PHPVersion: "8.6"}, VhostEnv{})
 	if c := string(b); !strings.Contains(c, "fastcgi_pass unix:/run/php/p-ch.sock;") || strings.Contains(c, "[::]") {

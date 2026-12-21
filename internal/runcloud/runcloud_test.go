@@ -137,6 +137,46 @@ func TestScanNativeAndProxy(t *testing.T) {
 	}
 }
 
+// lms on the third server (2026-12-21): Laravel's front controller and
+// the built SPA in dist/, a preview name on temp-site.link, and a copy of
+// it under RunCloud's own user.
+func TestScanDistWebRoot(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"etc/nginx-rc/conf.d/lms.conf":                                      "include /etc/nginx-rc/conf.d/lms.domains.d/*.conf;",
+		"etc/nginx-rc/conf.d/lms.d/main.conf":                               "root /home/lms/webapps/lms/dist;\nlocation / { include /etc/nginx-rc/conf.d/lms.d/proxy.conf; }",
+		"etc/nginx-rc/conf.d/lms.d/proxy.conf":                              "proxy_pass http://backend;",
+		"etc/nginx-rc/conf.d/lms.domains.d/lms.abc.p.temp-site.link.conf": "server {\n server_name lms.abc.p.temp-site.link;\n listen 80;\n}\n",
+		"etc/nginx-rc/conf.d/lms.domains.d/lms.example.conf":              "server {\n server_name www.lms.example;\n listen 80;\n}\n",
+		"etc/php82rc/fpm.d/lms.conf":                                        "[lms]\nuser = lms\n",
+		"etc/nginx-rc/conf.d/backup.conf":                                     "",
+		"etc/nginx-rc/conf.d/backup.d/main.conf":                              "root /home/runcloud/webapps/backup/dist;",
+		"etc/nginx-rc/conf.d/backup.domains.d/backup.example.conf":            "server {\n server_name backup.example;\n}\n",
+		"home/lms/.keep":                                                    "",
+		"home/runcloud/.keep":                                                 "",
+	})
+	apps, err := Scan(sys.NewRealFiles(root, t.TempDir()))
+	if err != nil || len(apps) != 2 {
+		t.Fatalf("%v %+v", err, apps)
+	}
+	backup, lms := apps[0], apps[1]
+	if lms.PublicPath != "dist" || !slices.Equal(lms.Domains, []string{"www.lms.example"}) || lms.Preview[0] != "lms.abc.p.temp-site.link" {
+		t.Errorf("lms: %+v", lms)
+	}
+	s, _, err := lms.Site([]string{"8.3"})
+	if err != nil || s.WebRoot != "dist" || s.Public() != "/home/lms/htdocs/www.lms.example/dist" {
+		t.Errorf("lms site: %+v %v", s, err)
+	}
+	if _, _, err := backup.Site([]string{"8.3"}); err == nil || !strings.Contains(err.Error(), "runcloud") {
+		t.Errorf("app of the user runcloud: %v", err)
+	}
+	deep := lms
+	deep.PublicPath = "app/public"
+	if _, _, err := deep.Site([]string{"8.3"}); err == nil {
+		t.Error("a web root deeper down should fail")
+	}
+}
+
 func TestHelpers(t *testing.T) {
 	for in, want := range map[string]int{"256m": 256, "512M": 512, "1g": 1024, "2048k": 2, "100": 1, "": 0, "x": 0} {
 		if got := sizeMB(in); got != want {

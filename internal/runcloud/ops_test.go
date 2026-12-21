@@ -315,7 +315,7 @@ func TestRollback(t *testing.T) {
 
 func TestRollbackStopsWhenTheSyncFails(t *testing.T) {
 	i := newImporter(t, &State{Phase: PhaseCutover, Copied: map[string]string{"/home/shop/htdocs/shop.ch": "/home/shop/webapps/shop"}, Enabled: []string{"nginx-rc.service"}})
-	i.r.On(sys.CommandLine("runuser", "-u", "shop", "--", "sh", "-c", `rsync -aH --delete -- "$1/" "$2/"`, "sh", "/home/shop/htdocs/shop.ch", "/home/shop/webapps/shop"),
+	i.r.On(sys.CommandLine("runuser", "-u", "shop", "--", "sh", "-c", `rsync -aH --delete --link-dest="$1/" -- "$1/" "$2/"`, "sh", "/home/shop/htdocs/shop.ch", "/home/shop/webapps/shop"),
 		sys.Result{ExitCode: 23, Stderr: "rsync: disk full"})
 	err := i.Rollback(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "disk full") {
