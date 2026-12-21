@@ -17,6 +17,13 @@ import (
 )
 
 // backupKeep is the number of backups per site from state.json.
+// backupNoLocal tells whether run --all only makes restic snapshots
+// (schedule on --no-local): sites too big for a second copy on the disk.
+func backupNoLocal(f sys.Files) bool {
+	st, err := bootstrap.LoadState(f, sys.DefaultPaths().StateFile)
+	return err == nil && st.BackupNoLocal
+}
+
 func backupKeep(f sys.Files) int {
 	if st, err := bootstrap.LoadState(f, sys.DefaultPaths().StateFile); err == nil && st.BackupKeep > 0 {
 		return st.BackupKeep
@@ -39,12 +46,14 @@ func humanSize(n int64) string {
 
 // runBackup is `tuimgmt backup …`.
 func runBackup(args []string) error {
-	usage := fmt.Errorf(`usage: tuimgmt backup run <domain>|--all [--keep N]
+	usage := fmt.Errorf(`usage: tuimgmt backup run <domain>|--all [--keep N] [--no-local]
   list [<domain>]
   restore <domain> <time> [--files] [--db] [--replace]
       --files: unpack next to the site (<domain>.restored-<time>); --replace swaps it in
       --db: load the dump into the site's database (its tables are replaced)
-  schedule on|off [--keep N]      daily at about 03:30, keeps N per site (default %d)
+  schedule on|off [--keep N] [--no-local|--local]   daily at about 03:30, keeps N per site (default %d)
+      --no-local: run --all only makes restic snapshots, no archives in /var/backups
+      (for sites the disk can't hold twice); --local: archives again
   remote set user@host:/path [--port 22] | remote off | remote key | remote sync
       copies the backups there with rsync over SSH after every "run --all";
       "key" prints the public key to put into the target's authorized_keys
@@ -68,6 +77,8 @@ func runBackup(args []string) error {
 	port := fs.Int("port", 0, "remote set, restic set sftp: SSH port of the target (default 22)")
 	s3id := fs.String("s3-id", "", "restic set s3: access key ID (the secret key comes on stdin)")
 	replace := fs.Bool("replace", false, "restore --files: put the restored files in place of the current ones")
+	noLocal := fs.Bool("no-local", false, "run --all, schedule on: only restic snapshots, no archives in /var/backups")
+	local := fs.Bool("local", false, "schedule on: archives in /var/backups again (undoes --no-local)")
 	pos := parseInterspersed(fs, args[1:])
 	sm, _, _ := managers(false)
 	bm := backup.NewManager(sm.R, sm.F, sm.DB)
@@ -101,8 +112,15 @@ func runBackup(args []string) error {
 		default:
 			return usage
 		}
+		onlyRestic := *all && (*noLocal || backupNoLocal(sm.F))
+		if onlyRestic && !bm.ResticOn() {
+			return errors.New("--no-local needs a restic repository: tuimgmt backup restic set …")
+		}
 		var errs []error
 		for _, s := range targets {
+			if onlyRestic {
+				break
+			}
 			b, err := bm.Run(ctx, s, *keep)
 			audit(false, "backup "+s.Domain, err)
 			if err != nil {
@@ -113,7 +131,7 @@ func runBackup(args []string) error {
 			fmt.Printf("%s: %s (%s)\n", s.Domain, b.Dir, humanSize(sizeOf(bm, s.Domain, b.Stamp)))
 		}
 		if *all {
-			if r, ok := remoteOf(sm.F); ok {
+			if r, ok := remoteOf(sm.F); ok && !onlyRestic {
 				err := bm.Sync(ctx, r)
 				audit(false, "backup sync to "+r.String(), err)
 				if err != nil {
@@ -219,12 +237,24 @@ func runBackup(args []string) error {
 			return usage
 		}
 		on := pos[0] == "on"
+		if *noLocal && *local {
+			return errors.New("--no-local or --local, not both")
+		}
+		if on && *noLocal && !bm.ResticOn() {
+			return errors.New("--no-local needs a restic repository: tuimgmt backup restic set …")
+		}
 		err := bm.Schedule(ctx, on, sys.Executable(), *keep)
 		if err == nil && on {
 			err = bootstrap.UpdateState(sm.F, sys.DefaultPaths().StateFile, func(st *bootstrap.State) error {
 				st.BackupKeep = *keep
+				if *noLocal || *local {
+					st.BackupNoLocal = *noLocal
+				}
 				return nil
 			})
+		}
+		if err == nil && on && backupNoLocal(sm.F) {
+			fmt.Println("daily: restic snapshots only (no archives in " + backup.Root + ")")
 		}
 		audit(false, "backup schedule "+pos[0], err)
 		return err

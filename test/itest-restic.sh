@@ -36,6 +36,19 @@ x test -f /srv/restic/config || fail "repository not made"
 x cat /etc/tuimgmt/state.json | grep -q '"backup_restic": "/srv/restic"' || fail "state"
 x runuser -u rst -- sh -c "head -c 40000000 /dev/urandom > $S/public/big.bin"
 t backup run --all | grep -q 'restic snapshots made' || fail "run --all made no snapshot"
+
+echo "=== --no-local: only restic snapshots, no archives"
+before=$(x sh -c 'find /var/backups/tuimgmt/sites -mindepth 2 -maxdepth 2 | wc -l')
+out=$(t backup run --all --no-local) || fail "run --all --no-local: $out"
+echo "$out" | grep -q 'restic snapshots made' || fail "--no-local made no snapshot: $out"
+[ "$(x sh -c 'find /var/backups/tuimgmt/sites -mindepth 2 -maxdepth 2 | wc -l')" = "$before" ] || fail "--no-local wrote an archive"
+t backup schedule on --no-local | grep -q 'restic snapshots only' || fail "schedule --no-local"
+x grep -q '"backup_no_local": *true' /etc/tuimgmt/state.json || fail "no_local not in state.json"
+out=$(t backup run --all) || fail "run --all (no_local from state): $out"
+[ "$(x sh -c 'find /var/backups/tuimgmt/sites -mindepth 2 -maxdepth 2 | wc -l')" = "$before" ] || fail "state's no_local ignored"
+t backup schedule on --local >/dev/null || fail "schedule --local"
+x grep -q backup_no_local /etc/tuimgmt/state.json && fail "--local left no_local"
+t backup schedule off >/dev/null
 t backup restic list rst.test
 RSTAMP=$(t backup restic list rst.test | awk '$1=="rst.test"{print $2; exit}')
 [ -n "$RSTAMP" ] || fail "no backup of rst.test in the repository"

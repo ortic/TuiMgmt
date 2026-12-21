@@ -89,21 +89,22 @@ func Detected(r sys.Runner, f sys.Files, statePath string) Options {
 
 // State is written to /etc/tuimgmt/state.json when the bootstrap completes.
 type State struct {
-	SetupAt      time.Time `json:"setup_at"`
-	ToolVersion  string    `json:"tool_version"`
-	OS           string    `json:"os"`
-	PHPVersion   string    `json:"php_version,omitempty"`
-	Firewall     bool      `json:"firewall"`
-	AutoUpdates  bool      `json:"auto_updates"`
-	Email        string    `json:"email,omitempty"`
-	SSHPorts     []int     `json:"ssh_ports"`
-	PortMin      int       `json:"port_min,omitempty"` // app ports; 0: the default
-	PortMax      int       `json:"port_max,omitempty"`
-	BackupKeep   int       `json:"backup_keep,omitempty"`   // backups per site; 0: the default
-	BackupRemote string    `json:"backup_remote,omitempty"` // user@host:/path the backups are copied to
-	BackupPort   int       `json:"backup_port,omitempty"`   // its SSH port; 0: 22
-	BackupRestic string    `json:"backup_restic,omitempty"` // restic repository (shown; the settings are in /etc/tuimgmt/restic.env)
-	NoMariaDB    bool      `json:"no_mariadb,omitempty"`    // set up without MariaDB: a setup run again leaves it out too
+	SetupAt       time.Time `json:"setup_at"`
+	ToolVersion   string    `json:"tool_version"`
+	OS            string    `json:"os"`
+	PHPVersion    string    `json:"php_version,omitempty"`
+	Firewall      bool      `json:"firewall"`
+	AutoUpdates   bool      `json:"auto_updates"`
+	Email         string    `json:"email,omitempty"`
+	SSHPorts      []int     `json:"ssh_ports"`
+	PortMin       int       `json:"port_min,omitempty"` // app ports; 0: the default
+	PortMax       int       `json:"port_max,omitempty"`
+	BackupKeep    int       `json:"backup_keep,omitempty"`     // backups per site; 0: the default
+	BackupRemote  string    `json:"backup_remote,omitempty"`   // user@host:/path the backups are copied to
+	BackupNoLocal bool      `json:"backup_no_local,omitempty"` // run --all: only restic snapshots, no archives in /var/backups
+	BackupPort    int       `json:"backup_port,omitempty"`     // its SSH port; 0: 22
+	BackupRestic  string    `json:"backup_restic,omitempty"`   // restic repository (shown; the settings are in /etc/tuimgmt/restic.env)
+	NoMariaDB     bool      `json:"no_mariadb,omitempty"`      // set up without MariaDB: a setup run again leaves it out too
 }
 
 // LoadState reads state.json.
@@ -890,7 +891,7 @@ func stepState(_ context.Context, e *Env, o Options) (bool, error) {
 			s.Email = old.Email
 		}
 		s.PortMin, s.PortMax, s.BackupKeep = old.PortMin, old.PortMax, old.BackupKeep
-		s.BackupRemote, s.BackupPort = old.BackupRemote, old.BackupPort
+		s.BackupRemote, s.BackupPort, s.BackupNoLocal = old.BackupRemote, old.BackupPort, old.BackupNoLocal
 		s.BackupRestic = old.BackupRestic
 	}
 	if s.SetupAt.IsZero() {
