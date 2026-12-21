@@ -67,6 +67,18 @@ func (c *Copier) CopyFiles(ctx context.Context, a App, s sites.Site) error {
 	if res, err := sys.AsUser(ctx, c.R, s.User, "", script, a.Root, dst, dirs[0], dirs[1]); err != nil {
 		return fmt.Errorf("copy %s: %w: %s", a.Root, err, strings.TrimSpace(res.Stderr))
 	}
+	// Laravel's cached config (artisan config:cache) holds the app's
+	// absolute paths: in the new folder they point into the old one, which
+	// the pool's open_basedir refuses (500). Without the cache file Laravel
+	// reads its config again; the app's next deploy caches it anew.
+	stale := `for f in "$2"/bootstrap/cache/*.php; do [ -f "$f" ] && grep -qF -- "$1/" "$f" && rm -f -- "$f" && echo "$f"; done; true`
+	res, err := sys.AsUser(ctx, c.R, s.User, "", stale, a.Root, dst)
+	if err != nil {
+		return fmt.Errorf("clear Laravel's cache in %s: %w: %s", dst, err, strings.TrimSpace(res.Stderr))
+	}
+	for _, l := range strings.Fields(res.Stdout) {
+		c.log("removed %s (cached paths of the old folder)", l)
+	}
 	st := LoadState(c.F)
 	st.Copied[s.Dir()] = a.Root
 	return st.Save(c.F)

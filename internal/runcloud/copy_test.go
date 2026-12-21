@@ -43,6 +43,7 @@ func TestCopy(t *testing.T) {
 		"runuser -u demo_app -- sh -c",
 		"/home/demo_app/webapps/demo-app /home/demo_app/htdocs/card.example.com /home/demo_app/htdocs",
 		"mariadb --batch",
+		"bootstrap/cache/*.php",
 	} {
 		if !strings.Contains(calls, w) {
 			t.Errorf("no %q in\n%s", w, calls)
@@ -52,14 +53,14 @@ func TestCopy(t *testing.T) {
 		t.Error("the password hash went into argv")
 	}
 	in := r.Stdins()
-	if len(in) != 3 || in[1] != "KEY\n" {
+	if len(in) != 4 || in[2] != "KEY\n" {
 		t.Fatalf("stdins: %q", in)
 	}
 	want := "CREATE USER `demo_app`@`localhost` IDENTIFIED BY PASSWORD '*ABC';\n" +
 		"GRANT USAGE ON *.* TO `demo_app`@`localhost` IDENTIFIED BY PASSWORD '*ABC';\n" +
 		"GRANT ALL PRIVILEGES ON `demo\\_app`.* TO `demo_app`@`localhost`;\n"
-	if in[2] != want {
-		t.Errorf("SQL:\n%s\nwant\n%s", in[2], want)
+	if in[3] != want {
+		t.Errorf("SQL:\n%s\nwant\n%s", in[3], want)
 	}
 	if c.Copied()[s.Dir()] != a.Root {
 		t.Errorf("state: %v", c.Copied())
