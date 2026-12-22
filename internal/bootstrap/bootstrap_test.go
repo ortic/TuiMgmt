@@ -288,3 +288,16 @@ func TestAuditRotateConf(t *testing.T) {
 		t.Errorf("no step for it: %v", names)
 	}
 }
+
+// A package that came as a dependency must not go when apt cleans up.
+func TestInstalledPackagesAreKept(t *testing.T) {
+	f := &sys.FakeRunner{}
+	f.On(sys.CommandLine("dpkg-query", "-W", "-f=${Package} ${db:Status-Status}\n", "nginx", "supervisor"),
+		sys.Result{Stdout: "nginx installed\nsupervisor installed\n"})
+	f.On("apt-mark showauto nginx supervisor", sys.Result{Stdout: "supervisor\n"})
+	f.On("apt-mark manual supervisor", sys.Result{})
+	changed, err := installMissing(context.Background(), &Env{Runner: f}, []string{"nginx", "supervisor"})
+	if err != nil || !changed {
+		t.Fatalf("changed %t, err %v, calls %v", changed, err, f.Calls())
+	}
+}

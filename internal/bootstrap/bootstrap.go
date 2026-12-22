@@ -383,11 +383,34 @@ func missingPackages(ctx context.Context, e *Env, pkgs []string) []string {
 	return missing
 }
 
+// keepPackages marks installed packages as wanted. One that came as another
+// package's dependency would otherwise go when that one does: apt autoremove
+// and unattended-upgrades remove what nothing needs any more.
+func keepPackages(ctx context.Context, e *Env, pkgs []string) (bool, error) {
+	if len(pkgs) == 0 {
+		return false, nil
+	}
+	res, err := e.Runner.Query(ctx, "apt-mark", append([]string{"showauto"}, pkgs...)...)
+	if err != nil {
+		return false, err
+	}
+	auto := strings.Fields(res.Stdout)
+	if len(auto) == 0 {
+		return false, nil
+	}
+	_, err = e.exec(ctx, "apt-mark", append([]string{"manual"}, auto...)...)
+	return err == nil, err
+}
+
 func installMissing(ctx context.Context, e *Env, pkgs []string) (bool, error) {
 	missing := missingPackages(ctx, e, pkgs)
+	kept, err := keepPackages(ctx, e, slices.DeleteFunc(slices.Clone(pkgs), func(p string) bool { return slices.Contains(missing, p) }))
+	if err != nil {
+		return kept, err
+	}
 	if len(missing) == 0 {
 		e.log("all %d packages are installed", len(pkgs))
-		return false, nil
+		return kept, nil
 	}
 	e.log("installing %d packages: %s", len(missing), strings.Join(missing, " "))
 	return true, aptInstall(ctx, e, missing)
