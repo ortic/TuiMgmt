@@ -507,11 +507,14 @@ func runApp(args []string) error {
 	sm, sup, d := managers(*dryRun)
 	switch args[0] {
 	case "list":
+		st, stErr := sup.Status(ctx)
+		if errors.Is(stErr, supervisor.ErrNotInstalled) {
+			return stErr
+		}
 		ps, err := sup.List()
 		if err != nil {
 			return err
 		}
-		st, stErr := sup.Status(ctx)
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "NAME\tSTATE\tSITE\tPORT\tCOMMAND")
 		for _, p := range ps {

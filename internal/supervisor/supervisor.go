@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"os/exec"
 	"path"
 	"regexp"
 	"slices"
@@ -334,9 +335,21 @@ func (m *Manager) log(format string, a ...any) {
 // another panel may have left with another socket (RunCloud did).
 const MainConf = "/etc/supervisor/supervisord.conf"
 
+// ErrNotInstalled is returned when the server has no supervisorctl.
+var ErrNotInstalled = errors.New("no supervisorctl: Supervisor isn't installed on this server; install it with: sudo apt install supervisor")
+
+// notInstalled turns "supervisorctl not found" into ErrNotInstalled.
+func notInstalled(err error) error {
+	if errors.Is(err, exec.ErrNotFound) {
+		return ErrNotInstalled
+	}
+	return err
+}
+
 // ctl runs supervisorctl with MainConf.
 func (m *Manager) ctl(ctx context.Context, args ...string) (sys.Result, error) {
-	return m.exec(ctx, "supervisorctl", append([]string{"-c", MainConf}, args...)...)
+	res, err := m.exec(ctx, "supervisorctl", append([]string{"-c", MainConf}, args...)...)
+	return res, notInstalled(err)
 }
 
 func (m *Manager) exec(ctx context.Context, name string, args ...string) (sys.Result, error) {
@@ -390,7 +403,7 @@ func (m *Manager) Status(ctx context.Context) (map[string][]Status, error) {
 	var ee *sys.ExitError
 	// Exit code 3: some program isn't running, the output is fine.
 	if err != nil && !(errors.As(err, &ee) && ee.Result.ExitCode == 3) {
-		return nil, err
+		return nil, notInstalled(err)
 	}
 	out := map[string][]Status{}
 	for _, s := range ParseStatus(res.Stdout) {

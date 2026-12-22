@@ -83,6 +83,9 @@ func (a *appsScreen) CapturesInput() bool {
 }
 func (a *appsScreen) InSubView() bool { return a.mode == modeList && a.filter.active() }
 
+// missing tells whether Supervisor isn't installed.
+func (a *appsScreen) missing() bool { return errors.Is(a.stErr, supervisor.ErrNotInstalled) }
+
 func (a *appsScreen) applyFilter() {
 	a.list = keep(a.all, func(p supervisor.Program) bool {
 		return a.filter.match(p.Name, p.Site, p.User, p.Command)
@@ -99,6 +102,9 @@ func (a *appsScreen) Keys() []key.Binding {
 		return formKeys
 	case modeBusy:
 		return nil
+	}
+	if a.missing() {
+		return []key.Binding{kRefresh}
 	}
 	// Most used first, and only what the selected app can do.
 	p, ok := a.selected()
@@ -251,6 +257,9 @@ func (a *appsScreen) key(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 	k := msg.String()
+	if a.missing() && k != "r" {
+		return nil // nothing here works without it
+	}
 	switch k {
 	case "up", "k":
 		a.cursor = max(0, a.cursor-1)
@@ -601,6 +610,13 @@ func (a *appsScreen) View(width, height int) string {
 	b.WriteString(styleSection.Render("Apps (Supervisor)") + "\n")
 	if !a.loaded {
 		return b.String() + styleDim.Render("Loading…")
+	}
+	if a.missing() {
+		b.WriteString("\n" + wrap("Supervisor isn't installed on this server. It runs the apps behind the sites. The setup installs it, so either the setup didn't run here or the package was removed later. Install it with", width) +
+			"\n\n  " + styleBold.Render("sudo apt install supervisor") + "\n\n" +
+			wrap("Static sites, redirects and PHP sites work without it.", width) + "\n")
+		b.WriteString(resultView(a.msg, a.msgErr, a.logs, width))
+		return b.String()
 	}
 	if a.loadErr != nil {
 		b.WriteString(styleErr.Render(wrap("Can't read /etc/supervisor/conf.d: "+a.loadErr.Error(), width)) + "\n")
