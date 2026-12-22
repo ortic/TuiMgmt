@@ -220,7 +220,7 @@ func runSite(args []string) error {
 		fmt.Printf("Site %s (%s) is set up in %s\n", s.Domain, s.Type, s.Dir())
 		if s.Type == sites.Proxy && *dockerI != "" && !*noApp {
 			fmt.Printf("The container gets PORT=%d and %s, and uses the host's network (databases on 127.0.0.1).\n", s.Port, s.EnvFile())
-			fmt.Printf("Deploy the image: docker save %s | ssh <server> sudo tuimgmt app deploy %s -   (or a file, or an image to pull)\n", *dockerI, s.ProgramName())
+			fmt.Printf("Deploy the image: docker save %s | ssh <server> sudo tuimgmt app deploy %s -   (or a file, an image built on the server, or one to pull)\n", *dockerI, s.ProgramName())
 		} else if s.Type == sites.Proxy && *node {
 			fmt.Printf("The app gets PORT=%d. Put it into %s, then: tuimgmt app start %s\n", s.Port, s.AppDir(), s.ProgramName())
 		} else if s.Type == sites.Proxy {
@@ -508,7 +508,7 @@ func runApp(args []string) error {
 	case "deploy":
 		if fs.NArg() < 1 || fs.NArg() > 2 {
 			return fmt.Errorf("usage: tuimgmt app deploy <name> [new binary, default <binary>.new; - reads it from stdin]\n" +
-				"  container apps: [- (docker save output on stdin) | /path/image.tar | image to pull, default: the app's image]")
+				"  container apps: [- (docker save output on stdin) | /path/image.tar | image on this server or to pull, default: the app's image]")
 		}
 		p, ok := sup.Get(fs.Arg(0))
 		if !ok {

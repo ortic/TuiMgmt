@@ -80,6 +80,21 @@ get ki.test / | grep -q 'testapp v2' || fail "after failed deploy: $(get ki.test
 t app rollback ki-test >/dev/null && waitrun && get ki.test / | grep -q "testapp v1" || fail "rollback after a failed deploy: $(get ki.test /)"
 t app rollback ki-test >/dev/null && waitrun
 
+echo "=== an image that is on the server (docker build there), under the app's own name"
+docker save tuimgmt-testapp:v1 | docker exec -i "$NAME" docker load >/dev/null
+x docker tag tuimgmt-testapp:v1 ki:latest # what docker build -t ki . does
+t app deploy ki-test ki:latest || fail "deploy a local image"
+waitrun
+get ki.test / | grep -q 'testapp v1' || fail "local image: $(get ki.test /)"
+t app rollback ki-test || fail "rollback to what ran before the build"
+waitrun
+get ki.test / | grep -q 'testapp v2' || fail "rollback after a local build: $(get ki.test /)"
+x docker tag tuimgmt-testapp:v1 ki:new
+t app deploy ki-test ki:new || fail "deploy ki:new"
+waitrun
+get ki.test / | grep -q 'testapp v1' || fail "ki:new: $(get ki.test /)"
+t app rollback ki-test >/dev/null && waitrun
+
 echo "=== stop, start, KILL of the docker client"
 t app stop ki-test
 sleep 1

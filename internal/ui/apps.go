@@ -417,8 +417,8 @@ func findEditor() string {
 func (a *appsScreen) openDeploy(p supervisor.Program) {
 	f := newForm("Deploy "+p.Name, "Deploy")
 	if p.Image != "" {
-		f.intro = "A file made with docker save (upload it first, e.g. docker save " + p.Image + " | ssh server 'cat > /tmp/app.tar'), or an image to pull from a registry; empty pulls " + p.Image +
-			" again. Without this form: docker save " + p.Image + " | ssh server sudo tuimgmt app deploy " + p.Name + " -. The new image becomes " + p.Image +
+		f.intro = "A file made with docker save (upload it first, e.g. docker save " + p.Image + " | ssh server 'cat > /tmp/app.tar'), an image built on this server (ki:new), or one to pull from a registry; empty: " + p.Image +
+			". Without this form: docker save " + p.Image + " | ssh server sudo tuimgmt app deploy " + p.Name + " -. The new image becomes " + p.Image +
 			"; if the app doesn't come up, the previous one is put back."
 		f.text("src", "Image", "", "/path/to/image.tar or registry.example.com/app:1.2")
 		a.form, a.target, a.formKind, a.mode = f, p, "deploy", modeForm

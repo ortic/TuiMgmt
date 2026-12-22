@@ -153,6 +153,31 @@ func (m *Manager) ImageID(ctx context.Context, image string) string {
 	return strings.TrimSpace(res.Stdout)
 }
 
+// RunningID is the ID of the image a program's container runs, "" when it
+// doesn't run. A build may have given the image's name to another one since.
+func (m *Manager) RunningID(ctx context.Context, program string) string {
+	res, err := m.R.Query(ctx, "docker", "container", "inspect", "--format", "{{.Image}}", ContainerName(program))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(res.Stdout)
+}
+
+// Fetch makes sure an image is on the server. A plain name (ki:new) that is
+// there already, built on the server say, is used as it is; everything else
+// is pulled, also a name with a registry or owner that was pulled before:
+// its tag may have moved on.
+func (m *Manager) Fetch(ctx context.Context, image string) error {
+	if err := ValidImage(image); err != nil {
+		return err
+	}
+	if !strings.Contains(image, "/") && m.ImageID(ctx, image) != "" {
+		m.log("%s is on this server already; not pulled", image)
+		return nil
+	}
+	return m.Pull(ctx, image)
+}
+
 // Tag gives src the name dst.
 func (m *Manager) Tag(ctx context.Context, src, dst string) error {
 	m.log("$ docker tag %s %s", src, dst)

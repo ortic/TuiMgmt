@@ -16,7 +16,8 @@ import (
 // later inspects; everything else goes to the FakeRunner.
 type fakeDocker struct {
 	*sys.FakeRunner
-	images map[string]string
+	images  map[string]string
+	running string // image ID of the container
 }
 
 func (d *fakeDocker) id(ref string) string {
@@ -32,6 +33,9 @@ func (d *fakeDocker) Query(ctx context.Context, name string, args ...string) (sy
 			return sys.Result{Stdout: id + "\n"}, nil
 		}
 		return sys.Result{ExitCode: 1}, &sys.ExitError{Cmd: "docker image inspect", Result: sys.Result{ExitCode: 1}}
+	}
+	if name == "docker" && len(args) == 5 && args[0] == "container" {
+		return sys.Result{Stdout: d.running + "\n"}, nil
 	}
 	return d.FakeRunner.Query(ctx, name, args...)
 }
@@ -156,5 +160,30 @@ func TestDockerDeployFailsBack(t *testing.T) {
 	m2, _, p2, _ := dockerEnv(t, false, map[string]string{})
 	if err := m2.Rollback(context.Background(), p2); err == nil || !strings.Contains(err.Error(), "no previous image") {
 		t.Fatalf("rollback without previous: %v", err)
+	}
+}
+
+func TestDockerDeployLocalImage(t *testing.T) {
+	ctx := context.Background()
+	prev := "tuimgmt/ki-example-com:prev"
+	for _, healthy := range []bool{true, false} {
+		// docker build -t ki . has moved the name; the old image still runs
+		m, f, p, _ := dockerEnv(t, healthy, map[string]string{"ki:latest": "sha256:built"})
+		f.running = "sha256:old"
+		err := m.Deploy(ctx, p, "ki:latest")
+		if strings.Contains(strings.Join(f.Calls(), "\n"), "docker pull") {
+			t.Fatal("a local image was pulled")
+		}
+		if healthy && (err != nil || f.images["ki:latest"] != "sha256:built" || f.images[prev] != "sha256:old") {
+			t.Fatalf("%v %v", err, f.images)
+		}
+		if !healthy && (err == nil || f.images["ki:latest"] != "sha256:old") {
+			t.Fatalf("not rolled back to what ran: %v %v", err, f.images)
+		}
+	}
+	// a registry's tag may have moved on: pulled although it is here
+	m, f, p, _ := dockerEnv(t, true, map[string]string{"ghcr.io/o/ki:latest": "sha256:stale"})
+	if err := m.Deploy(ctx, p, "ghcr.io/o/ki:latest"); err != nil || f.images["ki:latest"] != "sha256:pulled" {
+		t.Fatalf("%v %v", err, f.images)
 	}
 }

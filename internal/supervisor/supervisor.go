@@ -720,13 +720,18 @@ func (m *Manager) docker() *docker.Manager {
 }
 
 // deployImage gives a container app a new image: data is `docker save`
-// output (stdin), src a file of it (absolute path) or an image to pull
-// (empty: pull the program's image again). The new image gets the
+// output (stdin), src a file of it (absolute path) or an image: a local one, else pulled
+// (empty: the program's image; see docker.Fetch). The new image gets the
 // program's image name, the one it ran before is kept as PrevTag; if the
 // app doesn't come up, the old one is put back.
 func (m *Manager) deployImage(ctx context.Context, p Program, src string, data []byte) error {
 	d := m.docker()
-	cur := d.ImageID(ctx, p.Image)
+	// What runs now, not what has the name: `docker build -t ki .` on the
+	// server moves the name to the new image before the deploy.
+	cur := d.RunningID(ctx, p.Name)
+	if cur == "" {
+		cur = d.ImageID(ctx, p.Image)
+	}
 	prevBefore := d.ImageID(ctx, docker.PrevTag(p.Name)) // back in place if the deploy fails
 	var got string
 	var err error
@@ -742,9 +747,9 @@ func (m *Manager) deployImage(ctx context.Context, p Program, src string, data [
 		}
 		got, err = d.Load(ctx, src, nil)
 	case src == "" || src == "-":
-		got, err = p.Image, d.Pull(ctx, p.Image)
+		got, err = p.Image, d.Fetch(ctx, p.Image)
 	default:
-		got, err = src, d.Pull(ctx, src)
+		got, err = src, d.Fetch(ctx, src)
 	}
 	if m.DryRun {
 		got, err = p.Image, nil // nothing was loaded
@@ -757,14 +762,18 @@ func (m *Manager) deployImage(ctx context.Context, p Program, src string, data [
 			return err
 		}
 	}
-	if now := d.ImageID(ctx, p.Image); cur != "" && now == cur {
-		m.log("%s is the image that runs already; restarting it", p.Image)
+	same := cur != "" && d.ImageID(ctx, p.Image) == cur
+	if same {
+		m.log("%s is the same image as before; restarting it", p.Image)
 	} else if cur != "" {
 		if err := d.Tag(ctx, cur, docker.PrevTag(p.Name)); err != nil {
 			return err
 		}
 	}
 	fail := func(cause error) error {
+		if same {
+			return fmt.Errorf("%w; the image is the same as before, there was nothing to roll back", cause)
+		}
 		if cur == "" {
 			_ = m.Control(ctx, "stop", p.Name)
 			return fmt.Errorf("%w; there is no previous image, the app is stopped", cause)
