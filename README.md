@@ -252,10 +252,16 @@ A test message is sent first, and nothing is saved if it fails. The URL usually 
 On the Sites screen, `h` gets a Let's Encrypt certificate for all domains of the selected site, or a site gets one when it is created. tuimgmt first checks that the domains point to this server; behind NAT or Cloudflare, tick "Skip DNS check". Then HTTP redirects to HTTPS. certbot's timer renews the certificates, and a hook reloads nginx afterwards. The Certificates screen lists them with the days left, and can test a renewal or delete a certificate.
 
 ```
-tuimgmt site https [--hsts] [--skip-dns-check] <domain>
+tuimgmt site https [--hsts] [--skip-dns-check | --dns] <domain>
 tuimgmt site nohttps [--delete-cert] <domain>
 tuimgmt cert list | renew <name> | test <name> | rm <name>
 ```
+
+### Internal servers: DNS validation
+
+When the internet doesn't reach the server, tick "DNS validation" (or `tuimgmt site https --dns <domain>`). The domain has to be a public one (not `.local` or `.lan`), but it needs no public address record. tuimgmt shows a TXT record (`_acme-challenge.…`) for each name of the site; you create them at your DNS provider, without any API. tuimgmt asks the domain's name servers every few seconds and goes on by itself once they all have the records (`c`, or enter in the shell, goes on at once; use it when `_acme-challenge` is a CNAME). It waits up to an hour, and other changes wait meanwhile. If you stop (`x`, ctrl+c), Let's Encrypt gives the same records on the next try within a few days, so a provider that enters them for you is fine, too.
+
+**These certificates aren't renewed automatically**, because every renewal needs new TXT records. Renew them from 30 days before they expire: `w` on the Certificates screen or `tuimgmt cert renew <name>`. Alerts remind you 21 days before. `tuimgmt site https --dns=false <domain>` goes back to HTTP validation.
 
 Certbot's HTTP challenges are served for every site from `/var/www/acme` (root's), never from a site's own folder. Renew all due certificates with `A` (or `tuimgmt cert renew --all`), force one with `F` (`--force`; Let's Encrypt allows 5 certificates a week for the same names).
 

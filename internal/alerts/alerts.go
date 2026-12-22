@@ -36,6 +36,8 @@ const (
 
 	DiskPercent = 90 // alert from this much of / used
 	CertDays    = 10 // alert when a certificate has fewer days left (renewal starts at 30)
+	// CertDaysDNS: with DNS validation a person has to renew it.
+	CertDaysDNS = 21
 )
 
 // Config is where the alerts go.
@@ -109,7 +111,10 @@ func Problems(in Inputs) []Problem {
 		}
 	}
 	for _, c := range in.Certs {
-		if n := c.DaysLeft(in.Now); n < CertDays {
+		n := c.DaysLeft(in.Now)
+		if c.DNS && n < CertDaysDNS {
+			out = append(out, Problem{"cert:" + c.Name, fmt.Sprintf("certificate %s expires in %d days and needs new DNS records: tuimgmt cert renew %s", c.Name, n, c.Name)})
+		} else if n < CertDays {
 			out = append(out, Problem{"cert:" + c.Name, fmt.Sprintf("certificate %s expires in %d days", c.Name, n)})
 		}
 	}

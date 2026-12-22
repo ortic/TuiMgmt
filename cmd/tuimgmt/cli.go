@@ -14,6 +14,8 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"golang.org/x/term"
+
 	"tuimgmt/internal/bootstrap"
 	"tuimgmt/internal/certs"
 	"tuimgmt/internal/mariadb"
@@ -38,6 +40,23 @@ func baseRunner(f sys.Files, logf func(string)) sys.Runner {
 	return sys.ExecRunner{}
 }
 
+// dnsPrompt: enter goes on before tuimgmt sees the TXT records.
+func dnsPrompt() *certs.DNSPrompt {
+	p := &certs.DNSPrompt{}
+	p.Shown = func() {
+		if !term.IsTerminal(int(os.Stdin.Fd())) {
+			return
+		}
+		fmt.Println("  (enter: let Let's Encrypt check now; ctrl+c: stop, the records stay good for the next try)")
+		go func() {
+			if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err == nil {
+				p.Continue()
+			}
+		}()
+	}
+	return p
+}
+
 func managers(dryRun bool) (*sites.Manager, *supervisor.Manager, *sys.DryRunner) {
 	paths := sys.DefaultPaths()
 	logf := func(l string) { fmt.Println("  " + l) }
@@ -59,6 +78,7 @@ func managers(dryRun bool) (*sites.Manager, *supervisor.Manager, *sys.DryRunner)
 	}
 	sm.Certs = certs.NewManager(r, f, email)
 	sm.Certs.Log = logf
+	sm.Certs.DNS = dnsPrompt()
 	if sm.DB = mariadb.NewIfInstalled(r, f); sm.DB != nil {
 		sm.DB.Log = logf
 	}
@@ -164,6 +184,7 @@ func runSite(args []string) error {
 			https   = fs.Bool("https", false, "get a Let's Encrypt certificate right away")
 			hsts    = fs.Bool("hsts", false, "with --https: send HSTS")
 			skipDNS = fs.Bool("skip-dns-check", false, "with --https: don't check the DNS records first")
+			dnsVal  = fs.Bool("dns", false, "with --https: DNS validation, for a server the internet doesn't reach (shows TXT records to create)")
 			binary  = fs.String("binary", "", "proxy: file name of the app in app/ (default: the user name; with --node: server.js)")
 			node    = fs.Bool("node", false, "proxy: the app is a Node.js script in app/ (installs nodejs if needed)")
 			dockerI = fs.String("docker", "", "proxy: the app is this Docker image, e.g. ki:latest (needs: tuimgmt settings docker on)")
@@ -207,7 +228,7 @@ func runSite(args []string) error {
 			return err
 		}
 		err = sm.Create(ctx, s, sites.CreateOptions{App: !*noApp, Binary: *binary, Node: *node, Docker: *dockerI, Health: *health, DB: *db, PG: *pg, Redis: *rds,
-			HTTPS: *https, TLS: sites.HTTPSOptions{HSTS: *hsts, SkipDNS: *skipDNS}})
+			HTTPS: *https, TLS: sites.HTTPSOptions{HSTS: *hsts, SkipDNS: *skipDNS, DNS: *dnsVal}})
 		audit(*dryRun, "site add "+s.Domain, err)
 		if err != nil {
 			return err
@@ -427,6 +448,7 @@ func runSite(args []string) error {
 		dropDB := fs.Bool("db", false, "rm: drop the site's database and its user too")
 		hsts := fs.Bool("hsts", false, "https: send HSTS (browsers keep to HTTPS for a year)")
 		skipDNS := fs.Bool("skip-dns-check", false, "https: don't check that the domains point to this server")
+		dnsVal := fs.Bool("dns", false, "https: DNS validation, for a server the internet doesn't reach (shows TXT records to create; renewed by hand). --dns=false goes back to HTTP")
 		delCert := fs.Bool("delete-cert", false, "nohttps: delete the certificate too")
 		_ = fs.Parse(args[1:])
 		if fs.NArg() != 1 {
@@ -444,7 +466,13 @@ func runSite(args []string) error {
 		case "enable":
 			err = sm.SetEnabled(ctx, s, true)
 		case "https":
-			err = sm.EnableHTTPS(ctx, s, sites.HTTPSOptions{HSTS: *hsts, SkipDNS: *skipDNS})
+			o := sites.HTTPSOptions{HSTS: *hsts, SkipDNS: *skipDNS, DNS: sm.Certs.UsesDNS(s.Domain)}
+			fs.Visit(func(f *flag.Flag) {
+				if f.Name == "dns" {
+					o.DNS = *dnsVal
+				}
+			})
+			err = sm.EnableHTTPS(ctx, s, o)
 		case "nohttps":
 			err = sm.DisableHTTPS(ctx, s, *delCert)
 		default:
@@ -638,10 +666,17 @@ func runCert(args []string) error {
 		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "NAME\tEXPIRES\tLEFT\tDOMAINS")
+		var byHand []string
 		for _, c := range cs {
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", c.Name, c.Expiry.Format("2006-01-02"), certs.Short(c.DaysLeft(time.Now())), strings.Join(c.Domains, " "))
+			if c.DNS {
+				byHand = append(byHand, c.Name)
+			}
 		}
 		_ = w.Flush()
+		if len(byHand) > 0 {
+			fmt.Printf("DNS validation, renew by hand from %d days on (tuimgmt cert renew <name>): %s\n", certs.DNSDueDays, strings.Join(byHand, " "))
+		}
 		t := cm.TimerState(ctx)
 		fmt.Printf("renewal timer: %s, next %s\n", t.Active, t.Next)
 		lr := cm.LastRenewal(ctx)

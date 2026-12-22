@@ -107,7 +107,7 @@ func (s *sitesScreen) Keys() []key.Binding {
 	case modeForm, modeConfirm:
 		return formKeys
 	case modeBusy:
-		return nil
+		return dnsKeys(s.deps.DNS)
 	}
 	if s.bk != nil {
 		return []key.Binding{kMove, kBackupNow, kRestFiles, kRestDB, kRestTo, kBack}
@@ -194,6 +194,10 @@ func (s *sitesScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 		s.cursor = max(0, min(s.cursor, len(s.list)-1))
 	case dataChangedMsg:
 		return s, s.load()
+	case dnsTickMsg:
+		if msg.owner == "sites" && s.mode == modeBusy {
+			return s, dnsTick("sites")
+		}
 	case opMsg:
 		if msg.owner != "sites" {
 			return s, nil
@@ -292,6 +296,7 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 		}
 		return cmd
 	case modeBusy:
+		dnsKey(s.deps.DNS, msg.String())
 		return nil
 	}
 	if s.bk != nil {
@@ -464,7 +469,7 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 
 func (s *sitesScreen) start(title string, fn func(context.Context, *sites.Manager, *supervisor.Manager) error) tea.Cmd {
 	s.mode, s.busy, s.msg = modeBusy, title, ""
-	return runOp(s.deps, "sites", title, fn)
+	return tea.Batch(runOp(s.deps, "sites", title, fn), dnsTick("sites"))
 }
 
 func (s *sitesScreen) openNew() {
@@ -518,8 +523,8 @@ func (s *sitesScreen) openNew() {
 	if s.deps.Files.Exists(redis.Binary) {
 		f.check("redis", "Redis", false, "a Redis user for keys <name>:*; REDIS_URL and REDIS_PREFIX go into .env").show = notStatic
 	}
-	https := f.check("https", "HTTPS", false, "get a Let's Encrypt certificate right away (the DNS must point here)")
-	f.check("skipdns", "Skip DNS check", false, "if the server is behind NAT or a proxy like Cloudflare").show = func() bool { return https.on }
+	https := f.check("https", "HTTPS", false, "get a Let's Encrypt certificate right away (the DNS must point here, or DNS validation)")
+	validationFields(f, false, func() bool { return https.on })
 	if len(s.php) > 0 {
 		f.choice("php", "PHP version", s.php, len(s.php)-1, "").show = func() bool { return typ.options[typ.sel] == string(sites.PHP) }
 	}
@@ -557,7 +562,7 @@ func (s *sitesScreen) submitNew() tea.Cmd {
 		db = f.val("db")
 	}
 	opts := sites.CreateOptions{DB: dyn && (db == "MariaDB" || db == "MySQL"), PG: dyn && db == "PostgreSQL",
-		Redis: dyn && f.has("redis") && f.on("redis"), HTTPS: f.on("https"), TLS: sites.HTTPSOptions{SkipDNS: f.on("skipdns")}}
+		Redis: dyn && f.has("redis") && f.on("redis"), HTTPS: f.on("https"), TLS: httpsOptions(f)}
 	switch site.Type {
 	case sites.Proxy:
 		p, err := strconv.Atoi(f.val("port"))
@@ -603,20 +608,26 @@ func (s *sitesScreen) openHTTPS(site sites.Site) {
 		f.intro = "Get the certificate again (e.g. after the domains changed), or go back to HTTP only."
 		f.choice("action", "Action", []string{"renew certificate", "turn HTTPS off"}, 0, "")
 		f.check("hsts", "HSTS", site.HSTS, "browsers then use only HTTPS for a year")
-		f.check("skipdns", "Skip DNS check", false, "if the server is behind NAT or a proxy like Cloudflare")
+		validationFields(f, s.usesDNS(site), func() bool { return true })
 		f.check("delcert", "Delete certificate", true, "when turning HTTPS off")
 		s.form, s.target, s.mode = f, site, modeForm
 		return
 	}
 	f := newForm("HTTPS for "+site.Domain, "Request")
-	f.intro = "Let's Encrypt checks over HTTP that these domains point to this server: " + strings.Join(site.Names(), ", ") + ". Then HTTP redirects to HTTPS; certbot renews the certificate by itself."
-	httpsFields(f)
+	f.intro = "Let's Encrypt checks over HTTP that these domains point to this server: " + strings.Join(site.Names(), ", ") + ". Then HTTP redirects to HTTPS; certbot renews the certificate by itself. With DNS validation you create DNS records instead."
+	httpsFields(f, false)
 	s.form, s.target, s.mode = f, site, modeForm
+}
+
+// usesDNS tells whether the site's certificate has DNS validation.
+func (s *sitesScreen) usesDNS(site sites.Site) bool {
+	c, ok := certs.Lookup(s.certs, site.Domain)
+	return ok && c.DNS
 }
 
 func (s *sitesScreen) submitHTTPS() tea.Cmd {
 	site, f := s.target, s.form
-	o := sites.HTTPSOptions{HSTS: f.on("hsts"), SkipDNS: f.on("skipdns")}
+	o := httpsOptions(f)
 	if site.HTTPS && f.val("action") == "turn HTTPS off" {
 		del := f.on("delcert")
 		return s.start("HTTPS off for "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
@@ -679,6 +690,9 @@ func (s *sitesScreen) View(width, height int) string {
 	case modeForm, modeConfirm:
 		return s.form.View(width)
 	case modeBusy:
+		if v := dnsView(s.deps.DNS, width); v != "" {
+			return styleSection.Render("Sites: "+s.busy) + "\n\n" + v
+		}
 		return styleSection.Render("Sites") + "\n\n" + styleWarn.Render(s.busy+" …")
 	}
 	if s.bk != nil {
@@ -893,7 +907,7 @@ func (s *sitesScreen) openEdit(site sites.Site) {
 	}
 	f.text("allow", "Allowed IPs", strings.Join(site.Allow, ", "), "only these addresses/networks may open the site; with a password (u) they skip it; empty: everyone. Behind a proxy like Cloudflare nginx sees the proxy's address")
 	if site.HTTPS {
-		f.check("skipdns", "Skip DNS check", false, "if the server is behind NAT or a proxy like Cloudflare")
+		f.check("skipdns", "Skip DNS check", false, "if the server is behind NAT or a proxy like Cloudflare").show = func() bool { return !s.usesDNS(site) }
 	}
 	s.form, s.target, s.mode = f, site, modeForm
 }

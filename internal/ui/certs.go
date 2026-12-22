@@ -74,7 +74,7 @@ func (c *certsScreen) Keys() []key.Binding {
 	case modeForm, modeConfirm:
 		return formKeys
 	case modeBusy:
-		return nil
+		return dnsKeys(c.deps.DNS)
 	}
 	return []key.Binding{kMove, kNew, kRenew, kTest, kAll, kForce, kDelete, kRefresh}
 }
@@ -115,6 +115,10 @@ func (c *certsScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 		c.cursor = max(0, min(c.cursor, len(c.list)-1))
 	case dataChangedMsg:
 		return c, c.load()
+	case dnsTickMsg:
+		if msg.owner == "certs" && c.mode == modeBusy {
+			return c, dnsTick("certs")
+		}
 	case opMsg:
 		if msg.owner != "certs" {
 			return c, nil
@@ -134,7 +138,7 @@ func (c *certsScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 
 func (c *certsScreen) start(title string, fn func(context.Context, *sites.Manager, *supervisor.Manager) error) tea.Cmd {
 	c.mode, c.busy, c.msg = modeBusy, title, ""
-	return runOp(c.deps, "certs", title, fn)
+	return tea.Batch(runOp(c.deps, "certs", title, fn), dnsTick("certs"))
 }
 
 func (c *certsScreen) key(msg tea.KeyMsg) tea.Cmd {
@@ -149,6 +153,7 @@ func (c *certsScreen) key(msg tea.KeyMsg) tea.Cmd {
 		}
 		return cmd
 	case modeBusy:
+		dnsKey(c.deps.DNS, msg.String())
 		return nil
 	}
 	switch msg.String() {
@@ -209,16 +214,28 @@ func (c *certsScreen) openNew() {
 		return
 	}
 	f := newForm("New certificate", "Request")
-	f.intro = "Let's Encrypt checks over HTTP that the domains of the site point to this server, then the site is served over HTTPS and HTTP redirects to it. certbot renews the certificate by itself."
+	f.intro = "Let's Encrypt checks over HTTP that the domains of the site point to this server, or, for an internal one, a DNS record you create. Then the site is served over HTTPS and HTTP redirects to it."
 	f.choice("site", "Site", names, 0, "all its domains go into the certificate")
-	httpsFields(f)
+	httpsFields(f, false)
 	c.form, c.formKind, c.mode = f, "new", modeForm
 }
 
 // httpsFields are the HTTPS options, shared with the Sites screen.
-func httpsFields(f *form) {
+func httpsFields(f *form, dns bool) {
 	f.check("hsts", "HSTS", false, "browsers then use only HTTPS for a year; turn it on once HTTPS works")
-	f.check("skipdns", "Skip DNS check", false, "if the server is behind NAT or a proxy like Cloudflare")
+	validationFields(f, dns, func() bool { return true })
+}
+
+// validationFields: how Let's Encrypt checks the domains.
+func validationFields(f *form, dns bool, show func() bool) {
+	v := f.check("dns", "DNS validation", dns, "for a server the internet doesn't reach: you create TXT records, also for every renewal")
+	v.show = show
+	f.check("skipdns", "Skip DNS check", false, "if the server is behind NAT or a proxy like Cloudflare").show = func() bool { return show() && !v.on }
+}
+
+// httpsOptions reads the fields above.
+func httpsOptions(f *form) sites.HTTPSOptions {
+	return sites.HTTPSOptions{HSTS: f.has("hsts") && f.on("hsts"), SkipDNS: f.on("skipdns"), DNS: f.on("dns")}
 }
 
 func (c *certsScreen) openDelete(cert certs.Cert) {
@@ -236,7 +253,7 @@ func (c *certsScreen) submit() tea.Cmd {
 	switch c.formKind {
 	case "new":
 		site := c.eligible[f.get("site").sel]
-		o := sites.HTTPSOptions{HSTS: f.on("hsts"), SkipDNS: f.on("skipdns")}
+		o := httpsOptions(f)
 		return c.start("HTTPS for "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
 			return sm.EnableHTTPS(ctx, site, o)
 		})
@@ -262,6 +279,9 @@ func (c *certsScreen) View(width, height int) string {
 	case modeForm, modeConfirm:
 		return c.form.View(width)
 	case modeBusy:
+		if v := dnsView(c.deps.DNS, width); v != "" {
+			return styleSection.Render("Certificates: "+c.busy) + "\n\n" + v
+		}
 		return styleSection.Render("Certificates") + "\n\n" + styleWarn.Render(c.busy+" … (Let's Encrypt can take a minute)")
 	}
 	var b strings.Builder
@@ -320,6 +340,9 @@ func (c *certsScreen) detailView() string {
 		b.WriteString(row("Site", styleDim.Render("no site uses it")))
 	}
 	b.WriteString(row("Status", cert.Valid))
+	if cert.DNS {
+		b.WriteString(row("Renewal", fmt.Sprintf("by hand (w) from %d days on: DNS validation needs new TXT records", certs.DNSDueDays)))
+	}
 	b.WriteString(row("File", cert.Path))
 	return b.String()
 }

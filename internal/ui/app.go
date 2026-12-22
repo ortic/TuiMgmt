@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"tuimgmt/internal/bootstrap"
+	"tuimgmt/internal/certs"
 	"tuimgmt/internal/sys"
 )
 
@@ -30,6 +31,8 @@ type Deps struct {
 	Lenient bool
 	// LogRoot is prepended to log paths (tests).
 	LogRoot string
+	// DNS is the DNS validation that waits for its records; New makes it.
+	DNS *certs.DNSPrompt
 
 	running *atomic.Int32 // changes going on; set by New
 }
@@ -86,6 +89,9 @@ type Model struct {
 // New builds the interface with all screens.
 func New(deps Deps) Model {
 	deps.running = new(atomic.Int32)
+	if deps.DNS == nil {
+		deps.DNS = &certs.DNSPrompt{}
+	}
 	screens := []Screen{
 		newDashboard(deps),
 		newSitesScreen(deps),

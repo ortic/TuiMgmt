@@ -5,7 +5,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -20,6 +22,11 @@ import (
 	"tuimgmt/internal/supervisor"
 	"tuimgmt/internal/sys"
 	"tuimgmt/internal/tasks"
+)
+
+var (
+	kDNSGo   = key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "check now"))
+	kDNSStop = key.NewBinding(key.WithKeys("x"), key.WithHelp("x", "stop"))
 )
 
 // dataChangedMsg tells all screens to reload after a change.
@@ -46,6 +53,7 @@ func (d Deps) managers(log func(string)) (*sites.Manager, *supervisor.Manager) {
 	}
 	sm.Certs = certs.NewManager(d.Runner, d.Files, email)
 	sm.Certs.Log = log
+	sm.Certs.DNS = d.DNS
 	if sm.DB = mariadb.NewIfInstalled(d.Runner, d.Files); sm.DB != nil {
 		sm.DB.Log = log
 	}
@@ -124,6 +132,60 @@ func runOp(d Deps, owner, title string, fn func(ctx context.Context, sm *sites.M
 		sm, sup := d.managers(log)
 		return fn(ctx, sm, sup)
 	})
+}
+
+// dnsTickMsg redraws a busy screen: a DNS validation may wait for records.
+type dnsTickMsg struct{ owner string }
+
+func dnsTick(owner string) tea.Cmd {
+	return tea.Tick(250*time.Millisecond, func(time.Time) tea.Msg { return dnsTickMsg{owner} })
+}
+
+// dnsKey is a key while a screen is busy.
+func dnsKey(p *certs.DNSPrompt, k string) {
+	if p.Records() == nil {
+		return
+	}
+	switch k {
+	case "c":
+		p.Continue()
+	case "x":
+		p.Stop()
+	}
+}
+
+// dnsKeys are the keys of a screen that is busy.
+func dnsKeys(p *certs.DNSPrompt) []key.Binding {
+	if p.Records() == nil {
+		return nil
+	}
+	return []key.Binding{kDNSGo, kDNSStop}
+}
+
+// dnsView tells which TXT records to make; empty when no DNS validation waits.
+func dnsView(p *certs.DNSPrompt, width int) string {
+	rs := p.Records()
+	if rs == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(wrap("Create these TXT records at your DNS provider. tuimgmt goes on by itself once the domain's name servers have them.", width) + "\n")
+	for _, r := range rs {
+		state := styleOK.Render("✓ found")
+		if !r.Seen {
+			state = styleWarn.Render("… " + orUnseen(r.Note))
+		}
+		b.WriteString("\n" + styleBold.Render(r.Name) + "\n  " + r.Value + "\n  " + fit(state, width-2, 1) + "\n")
+	}
+	b.WriteString("\n" + styleDim.Render(wrap("c: let Let's Encrypt check now · x: stop; the same records are good for the next try within a few days. Other changes wait meanwhile.", width)))
+	return b.String()
+}
+
+func orUnseen(s string) string {
+	if s == "" {
+		return "checking"
+	}
+	return s
 }
 
 // opResult turns an opMsg into the message line of a screen.

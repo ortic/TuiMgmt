@@ -129,12 +129,12 @@ func (m *Manager) Edit(ctx context.Context, old, s Site, skipDNS bool) error {
 		if m.Certs == nil {
 			return errors.New("certbot isn't available")
 		}
-		if !skipDNS {
+		if !skipDNS && !m.Certs.UsesDNS(s.Domain) {
 			if err := m.Certs.CheckDNS(ctx, s.Names()); err != nil {
 				return err
 			}
 		}
-		if err := m.Certs.Request(ctx, s.Domain, s.Names()); err != nil {
+		if err := m.requestAgain(ctx, s); err != nil {
 			return err
 		}
 	}
@@ -160,7 +160,7 @@ func (m *Manager) Edit(ctx context.Context, old, s Site, skipDNS bool) error {
 	// points elsewhere, the renewal would fail for all names.
 	gone := slices.ContainsFunc(old.Names(), func(n string) bool { return !slices.Contains(s.Names(), n) })
 	if s.HTTPS && gone && !newNames && m.Certs != nil {
-		if err := m.Certs.Request(ctx, s.Domain, s.Names()); err != nil {
+		if err := m.requestAgain(ctx, s); err != nil {
 			return fmt.Errorf("the site is changed, but its certificate still has the removed names; renew it (HTTPS) before it expires: %w", err)
 		}
 	}

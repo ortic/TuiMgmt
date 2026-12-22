@@ -58,6 +58,45 @@ t site https --skip-dns-check api.test
 sleep 1
 https api.test / | grep -q 'testapp v1 .*proto=https' || fail "proxy: $(https api.test /)"
 
+echo "=== DNS validation (the test answers instead of the DNS)"
+D=/run/tuimgmt-dns
+waitfor() { i=0; until x sh -c "$1"; do i=$((i + 1)); [ $i -lt 40 ] || fail "timeout: $1"; sleep 0.5; done; }
+t site add --domain intern.test --aliases www.intern.test --type static
+t site https --dns intern.test > /tmp/itest-dns.$$ 2>&1 & P=$!
+waitfor "test -e $D/ready"
+[ "$(x sh -c "grep -c '^[a-z.]*intern.test [A-Za-z0-9_-]\{43\}\$' $D/records")" = 2 ] || fail "records: $(x cat $D/records)"
+x touch $D/stop
+wait $P && fail "a stopped validation must fail"
+grep -q '_acme-challenge.www.intern.test' /tmp/itest-dns.$$ || fail "no instructions: $(cat /tmp/itest-dns.$$)"
+x pgrep -x certbot && fail "certbot still runs after the stop"
+x test -e $D && fail "$D left"
+t cert list | grep -q '^intern.test ' && fail "a certificate after the stop"
+echo "--- tuimgmt dies while it waits"
+t site https --dns intern.test > /dev/null 2>&1 & P=$!
+waitfor "test -e $D/ready"
+x pkill -9 -x tuimgmt; wait $P || true
+waitfor "! pgrep -x certbot"
+echo "--- records published"
+t site https --dns intern.test > /tmp/itest-dns.$$ 2>&1 & P=$!
+waitfor "test -e $D/ready"
+x touch $D/go
+wait $P || fail "dns: $(cat /tmp/itest-dns.$$)"
+rm -f /tmp/itest-dns.$$
+sleep 1
+https www.intern.test / | grep -q 'intern.test' || fail "https after DNS validation"
+CONF=/etc/letsencrypt/renewal/intern.test.conf
+x grep -q '^autorenew = False' $CONF || fail "the timer must leave it alone: $(x cat $CONF)"
+x grep -q 'renew_by_default\|force_renewal' $CONF && fail "force was saved: $(x cat $CONF)"
+t cert list | grep -q 'DNS validation, renew by hand.*intern.test' || fail "cert list doesn't tell"
+t cert test intern.test && fail "a DNS renewal can't be tested"
+t cert test --all
+echo "--- back to HTTP validation"
+t site https --dns=false --skip-dns-check intern.test
+x grep -q '^authenticator = webroot' $CONF || fail "still DNS: $(x cat $CONF)"
+x grep -q '^autorenew' $CONF && fail "autorenew left"
+t cert test intern.test
+t site rm --user intern.test
+
 echo "=== remove"
 t site rm --files secure.test
 t site rm --user api.test

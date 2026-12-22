@@ -49,6 +49,7 @@ configuration. This guide is for people and AI assistants working on the server.
     tuimgmt site add --domain api.example.com [--type proxy|php|static|redirect] [--port 8001] [--health /health] [--db|--pg|--redis] [--https]
     tuimgmt site edit api.example.com --aliases www.api.example.com --port 8100
     tuimgmt site https api.example.com            # certificate (DNS must point here)
+    tuimgmt site https --dns intern.example.com    # internal server: prints TXT records, waits until a person made them; renewed by hand (tuimgmt cert renew)
     tuimgmt site rm [--files] [--user] [--db] api.example.com
 
     tuimgmt app list

@@ -31,6 +31,7 @@ type Cert struct {
 	Expiry  time.Time
 	Valid   string // e.g. "VALID: 89 days", "INVALID: EXPIRED"
 	Path    string
+	DNS     bool // got with DNS validation: a person has to renew it
 }
 
 // DaysLeft until the certificate expires (negative when expired).
@@ -84,11 +85,16 @@ type Manager struct {
 	// Resolve and LocalIPs are for the DNS check; replaced in tests.
 	Resolve  func(ctx context.Context, host string) ([]net.IP, error)
 	LocalIPs func(ctx context.Context) ([]net.IP, error)
+	// DNS shows the records of a DNS validation; nil: they are only logged.
+	DNS *DNSPrompt
+	// CheckTXT tells why a TXT record isn't published yet; replaced in tests.
+	CheckTXT func(ctx context.Context, name, value string) error
+	dnsEvery time.Duration // between two checks
 }
 
 // NewManager uses Let's Encrypt (or $TUIMGMT_ACME_SERVER).
 func NewManager(r sys.Runner, f sys.Files, email string) *Manager {
-	m := &Manager{R: r, F: f, Email: email, Server: os.Getenv("TUIMGMT_ACME_SERVER")}
+	m := &Manager{R: r, F: f, Email: email, Server: os.Getenv("TUIMGMT_ACME_SERVER"), CheckTXT: checkTXT, dnsEvery: 10 * time.Second}
 	m.Resolve = func(ctx context.Context, host string) ([]net.IP, error) {
 		return net.DefaultResolver.LookupIP(ctx, "ip", host)
 	}
@@ -143,7 +149,11 @@ func (m *Manager) List(ctx context.Context) ([]Cert, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ParseCertificates(res.Stdout + res.Stderr), nil
+	cs := ParseCertificates(res.Stdout + res.Stderr)
+	for i := range cs {
+		cs[i].DNS = m.UsesDNS(cs[i].Name)
+	}
+	return cs, nil
 }
 
 // CheckDNS makes sure every name resolves to an address of this server, so
@@ -252,20 +262,36 @@ func (m *Manager) Request(ctx context.Context, name string, domains []string) er
 		return err
 	}
 	args := []string{"certonly", "--webroot", "-w", webroot, "--cert-name", name,
-		"--non-interactive", "--agree-tos", "--keep-until-expiring"}
+		"--non-interactive", "--agree-tos"}
+	wasDNS := m.UsesDNS(name)
+	if wasDNS {
+		args = append(args, "--force-renewal") // or certbot keeps the old way
+	} else {
+		args = append(args, "--keep-until-expiring")
+	}
 	for _, d := range domains {
 		args = append(args, "-d", d)
 	}
+	args = append(args, m.accountArgs()...)
+	if _, err := m.exec(ctx, "certbot", args...); err != nil {
+		return err
+	}
+	if wasDNS {
+		return m.autorenewAgain(name)
+	}
+	return nil
+}
+
+// accountArgs are certbot's options for the ACME account and server.
+func (m *Manager) accountArgs() []string {
+	args := []string{"--register-unsafely-without-email"}
 	if m.Email != "" {
-		args = append(args, "--email", m.Email)
-	} else {
-		args = append(args, "--register-unsafely-without-email")
+		args = []string{"--email", m.Email}
 	}
 	if m.Server != "" {
 		args = append(args, "--server", m.Server, "--no-verify-ssl")
 	}
-	_, err := m.exec(ctx, "certbot", args...)
-	return err
+	return args
 }
 
 // Renew renews one certificate if it is due; test only tries it (--dry-run).
@@ -277,11 +303,45 @@ func (m *Manager) Renew(ctx context.Context, name string, test bool) error {
 // even when the certificate isn't due.
 type RenewOptions struct{ Test, Force bool }
 
-// RenewOpts renews one certificate, or all when name is empty.
+// RenewOpts renews one certificate, or all when name is empty. One with DNS
+// validation shows its new records and waits for them; "all" leaves those out.
 func (m *Manager) RenewOpts(ctx context.Context, name string, o RenewOptions) error {
 	if name != "" {
 		if err := validate.Domain(name); err != nil {
 			return err
+		}
+	}
+	if name != "" && m.UsesDNS(name) {
+		if o.Test {
+			return errors.New("a renewal with DNS validation can't be tested: it needs new TXT records every time")
+		}
+		cs, err := m.List(ctx)
+		if err != nil {
+			return err
+		}
+		c, ok := Lookup(cs, name)
+		if !ok {
+			return fmt.Errorf("no certificate %s", name)
+		}
+		return m.RequestDNS(ctx, name, c.Domains, o.Force)
+	}
+	// certbot skips the ones with DNS validation (autorenew = False), but
+	// not when it is forced or in a dry run.
+	if name == "" && (o.Force || o.Test) {
+		cs, err := m.List(ctx)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(cs, func(c Cert) bool { return c.DNS }) {
+			var errs []error
+			for _, c := range cs {
+				if c.DNS {
+					m.log("%s left out: it has DNS validation", c.Name)
+				} else if err := m.RenewOpts(ctx, c.Name, o); err != nil {
+					errs = append(errs, fmt.Errorf("%s: %w", c.Name, err))
+				}
+			}
+			return errors.Join(errs...)
 		}
 	}
 	if _, err := m.MigrateWebroots(); err != nil {

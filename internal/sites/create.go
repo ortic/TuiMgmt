@@ -47,6 +47,7 @@ type CreateOptions struct {
 type HTTPSOptions struct {
 	HSTS    bool // browsers keep to HTTPS for a year
 	SkipDNS bool // don't check the DNS records first (NAT, proxies)
+	DNS     bool // DNS validation: TXT records made by hand, for internal servers
 }
 
 // userUID returns the user's UID, or -1 when there is no such user.

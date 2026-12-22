@@ -177,6 +177,7 @@ func sitesOn(r sys.Runner, f sys.Files) *sites.Manager {
 	n.PortMin, n.PortMax = sm.PortMin, sm.PortMax
 	n.Certs = certs.NewManager(r, f, sm.Certs.Email)
 	n.Certs.Log = sm.Log
+	n.Certs.DNS = sm.Certs.DNS
 	if n.DB = mariadb.NewIfInstalled(r, f); n.DB != nil {
 		n.DB.Log = sm.Log
 	}
