@@ -497,7 +497,11 @@ func (a App) Site(installed []string) (sites.Site, []string, error) {
 	}
 	if len(a.HTTPS) > 0 {
 		s.HTTPS = true
-		notes = append(notes, "new Let's Encrypt certificate for "+strings.Join(s.Names(), ", "))
+		if s.CertPerName = len(a.Merged) > 0; s.CertPerName {
+			notes = append(notes, "a new Let's Encrypt certificate for each of the domains")
+		} else {
+			notes = append(notes, "new Let's Encrypt certificate for "+strings.Join(s.Names(), ", "))
+		}
 	}
 	if err := s.Validate(); err != nil {
 		return sites.Site{}, nil, fmt.Errorf("%s: %w", a.Name, err)

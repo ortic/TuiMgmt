@@ -15,9 +15,15 @@ docker run -d --name "$NAME" --privileged --cgroupns=host \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock "$IMG" >/dev/null
 docker cp bin/tuimgmt-linux-amd64 "$NAME":/usr/local/bin/tuimgmt
 sleep 3
+# Certificates come from Pebble, as in itest-certs.sh.
+docker network create tuimgmt-net >/dev/null 2>&1 || true
+docker start tuimgmt-pebble >/dev/null 2>&1 || docker run -d --name tuimgmt-pebble --network tuimgmt-net --network-alias pebble \
+  -e PEBBLE_VA_ALWAYS_VALID=1 -e PEBBLE_WFE_NONCEREJECT=0 ghcr.io/letsencrypt/pebble:latest >/dev/null
+docker network connect tuimgmt-net "$NAME"
+docker exec "$NAME" sh -c 'echo "$(hostname -I | cut -d" " -f1) hub.test hub2.test" >> /etc/hosts'
 # Everything under Docker's AppArmor profile (see itest.sh: the host's
 # profile for mariadbd hits unconfined processes).
-x() { docker exec -i "$NAME" sh -c 'echo "exec docker-default" > /proc/self/attr/apparmor/exec 2>/dev/null || true; exec "$@"' sh "$@"; }
+x() { docker exec -i -e TUIMGMT_ACME_SERVER=https://pebble:14000/dir "$NAME" sh -c 'echo "exec docker-default" > /proc/self/attr/apparmor/exec 2>/dev/null || true; exec "$@"' sh "$@"; }
 t() { x tuimgmt "$@"; }
 fail() { echo "FAIL: $*"; exit 1; }
 U=demo; W=/home/$U/webapps/demo; D=/home/$U/htdocs/demo.test
@@ -79,6 +85,19 @@ for a in client old; do
   sed "s/demo\\.test/\$a.test/" /etc/nginx-rc/conf.d/demo.domains.d/demo.test.conf > /etc/nginx-rc/conf.d/\$a.domains.d/\$a.test.conf
   sed "s/\\[demo\\]/[\$a]/" /etc/php82rc/fpm.d/demo.conf > /etc/php82rc/fpm.d/\$a.conf
 done
+# two apps with HTTPS and one folder; one of the names has no DNS
+useradd -m -s /bin/bash hub && usermod -aG users-rc hub && install -d -m 755 /home/hub/webapps
+install -d -o hub -g hub /home/hub/webapps/hub /home/hub/webapps/hub/public
+echo '<?php echo "hub ", \$_SERVER["HTTP_HOST"], " ", \$_SERVER["HTTPS"] ?? "off";' > /home/hub/webapps/hub/public/index.php && chown hub:hub /home/hub/webapps/hub/public/index.php
+for a in hub hub2; do
+  mkdir -p /etc/nginx-rc/conf.d/\$a.d /etc/nginx-rc/conf.d/\$a.domains.d
+  echo "include /etc/nginx-rc/conf.d/\$a.domains.d/*.conf;" > /etc/nginx-rc/conf.d/\$a.conf
+  sed "s/demo\\.d/\$a.d/g; s#$W#/home/hub/webapps/hub#" /etc/nginx-rc/conf.d/demo.d/main.conf > /etc/nginx-rc/conf.d/\$a.d/main.conf
+  cp /etc/nginx-rc/conf.d/demo.d/proxy.conf /etc/nginx-rc/conf.d/\$a.d/
+  printf "[\$a]\nuser = hub\n" > /etc/php82rc/fpm.d/\$a.conf
+done
+printf 'server {\n  server_name hub.test;\n  listen 443 ssl;\n  ssl_certificate x;\n}\n' > /etc/nginx-rc/conf.d/hub.domains.d/hub.test.conf
+printf 'server {\n  server_name hub2.test nodns.test;\n  listen 443 ssl;\n  ssl_certificate x;\n}\n' > /etc/nginx-rc/conf.d/hub2.domains.d/hub2.test.conf
 printf '[mysqld]\nbind-address=0.0.0.0\n' > /etc/mysql/mariadb.conf.d/99-server.cnf
 mkdir -p /etc/fail2ban && printf '[DEFAULT]\nbanaction = iptables\n' > /etc/fail2ban/jail.local
 systemctl restart mariadb
@@ -93,9 +112,11 @@ get 80 | grep -q index.php || fail "RunCloud doesn't serve"
 echo "=== plan + stage"
 t import runcloud skip old | grep -qx "Left out: old" || fail skip
 t import runcloud skip nope 2>/dev/null && fail "skip takes an unknown name"
-t import runcloud | tee /tmp/rcc-plan.log | grep -q "to   $D  (php site" || { cat /tmp/rcc-plan.log; fail plan; }
+t import runcloud > /tmp/rcc-plan.log
+grep -q "to   $D  (php site" /tmp/rcc-plan.log || { cat /tmp/rcc-plan.log; fail plan; }
 grep -q "uses Redis (QUEUE_CONNECTION)" /tmp/rcc-plan.log || fail "plan: Redis note"
 grep -q "one site for 2 RunCloud apps" /tmp/rcc-plan.log || { cat /tmp/rcc-plan.log; fail "plan: apps not joined"; }
+grep -q "nodns.test has no DNS record: it gets no certificate" /tmp/rcc-plan.log || { cat /tmp/rcc-plan.log; fail "plan: DNS"; }
 grep -q "old.test" /tmp/rcc-plan.log && fail "plan: skipped app"
 RPID=$(x systemctl show -p MainPID --value redis-server)
 t import runcloud stage > /tmp/rcc-stage.log 2>&1 || { tail -40 /tmp/rcc-stage.log; fail stage; }
@@ -111,6 +132,8 @@ active php8.3-fpm || active php8.4-fpm || active php8.5-fpm || fail "no PHP-FPM"
 [ "$(x ls /home/$U/htdocs)" = demo.test ] || fail "stage: not exactly one site folder"
 x test -e /etc/nginx/sites-available/client.test.conf && fail "stage: a site of its own for the second app"
 t import runcloud skip client 2>/dev/null && fail "skip after the stage"
+grep -q "nodns.test: has no DNS record" /tmp/rcc-stage.log || fail "stage: the name without DNS isn't reported"
+[ "$(x ls /etc/letsencrypt/renewal | tr '\n' ' ')" = "hub.test.conf hub2.test.conf " ] || fail "stage: certificates: $(x ls /etc/letsencrypt/renewal)"
 installed php8.3-imagick || fail "imagick not installed"
 [ "$(x stat -c %a /home/$U)" = 755 ] || fail "home mode changed while RunCloud serves"
 x sh -c "ls /var/lib/tuimgmt/runcloud/debs-new/nginx_*.deb /var/lib/tuimgmt/runcloud/debs-rollback/nginx-rc_*.deb /var/lib/tuimgmt/runcloud/debs-rollback/runcloud-agent_*.deb" >/dev/null || fail "packages not downloaded"
@@ -142,6 +165,12 @@ active nginx || fail "nginx not running"
 get 80 | grep -q "demo-php 8\." || fail "the site doesn't answer through tuimgmt"
 client | grep -q "demo-php 8\." || fail "the joined app's name doesn't answer"
 grep -q "http://client.test/  200" /tmp/rcc-cut.log || fail "cutover: the second name isn't asked"
+for n in hub.test hub2.test; do
+  [ "$(x curl -sk --resolve "$n:443:127.0.0.1" "https://$n/")" = "hub $n on" ] || fail "https://$n after the cutover"
+  x sh -c "echo | openssl s_client -connect 127.0.0.1:443 -servername $n 2>/dev/null | openssl x509 -noout -ext subjectAltName" | grep -q "DNS:$n\$" || fail "$n: not its own certificate"
+done
+[ "$(x curl -s --resolve nodns.test:80:127.0.0.1 http://nodns.test/)" = "hub nodns.test off" ] || fail "the name without a certificate over HTTP"
+x grep -rq /opt/RunCloud /etc/letsencrypt/renewal && fail "renewals still use RunCloud's folder"
 [ "$(x stat -c %a /home/$U)" = 750 ] || fail "home mode"
 x sh -c 'ufw status | grep -q "Status: active"' || fail "ufw"
 active fail2ban || fail "fail2ban not running after the cutover (firewalld took it along?)"

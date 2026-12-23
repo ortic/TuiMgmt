@@ -69,6 +69,12 @@ type Site struct {
 	Prog       string   `json:"program,omitempty"`   // ProgramName when the one made from the domain was taken
 	WebRoot    string   `json:"web_root,omitempty"`  // folder in Dir() nginx serves; "" is public (imported apps: dist …)
 
+	// CertPerName: every name has a certificate of its own, named after it,
+	// so one whose DNS is wrong doesn't hold up the others. NoCert are the
+	// names that have none (yet): they are served over HTTP.
+	CertPerName bool     `json:"cert_per_name,omitempty"`
+	NoCert      []string `json:"no_cert,omitempty"`
+
 	Managed bool   `json:"-"`
 	Enabled bool   `json:"-"`
 	Conf    string `json:"-"` // file in sites-available
@@ -113,6 +119,25 @@ func (s Site) queueName() string { return s.ProgramName() + "-queue" }
 // Names are all host names of the site.
 func (s Site) Names() []string { return append([]string{s.Domain}, s.Aliases...) }
 
+// TLSNames are the names served over HTTPS.
+func (s Site) TLSNames() []string {
+	if !s.HTTPS {
+		return nil
+	}
+	return slices.DeleteFunc(s.Names(), func(n string) bool { return s.CertPerName && slices.Contains(s.NoCert, n) })
+}
+
+// HasCert tells whether the name is served over HTTPS.
+func (s Site) HasCert(name string) bool { return slices.Contains(s.TLSNames(), name) }
+
+// CertNames are the certificates the site uses.
+func (s Site) CertNames() []string {
+	if s.HTTPS && !s.CertPerName {
+		return []string{s.Domain}
+	}
+	return s.TLSNames()
+}
+
 // Validate checks everything that goes into files and commands.
 // Upload is the largest upload in MB (64 unless set).
 func (s Site) Upload() int {
@@ -153,6 +178,14 @@ func (s Site) Validate() error {
 		if err := validate.Domain(d); err != nil {
 			return err
 		}
+	}
+	for _, n := range s.NoCert {
+		if !seen[n] {
+			return fmt.Errorf("%s (without a certificate) isn't one of the site's names", n)
+		}
+	}
+	if s.HTTPS && len(s.TLSNames()) == 0 {
+		return errors.New("HTTPS without a certificate for any name")
 	}
 	if s.HasFiles() {
 		if err := validate.User(s.User); err != nil {

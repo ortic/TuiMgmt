@@ -104,7 +104,13 @@ Every step but cleanup can run again. Apps with the same folder become one site 
 					fmt.Printf("  database %s (user %s) stays where it is\n", db, u)
 				}
 			}
-			if p.Err == nil && p.Site.HTTPS {
+			if p.Err == nil && p.Site.HTTPS && p.Site.CertPerName {
+				for _, n := range p.Site.Names() {
+					if why := sm.Certs.DNSProblem(ctx, n); why != "" {
+						fmt.Printf("  - %s %s: it gets no certificate and stays on HTTP, the others aren't affected. Or leave it out: tuimgmt import runcloud skip %s\n", n, why, n)
+					}
+				}
+			} else if p.Err == nil && p.Site.HTTPS {
 				// One certificate for all names: a single one that doesn't
 				// point here stops it.
 				if err := sm.Certs.CheckDNS(ctx, p.Site.Names()); err != nil {

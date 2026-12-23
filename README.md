@@ -141,7 +141,7 @@ tuimgmt site edit shop.example.ch --port 8100 --static-path /assets/
 tuimgmt site edit shop.example.ch --redirect-to none
 ```
 
-With HTTPS, new names are added to the certificate. The domain, user and type of a site can't change.
+With HTTPS, new names are added to the certificate (or get their own, see [HTTPS](#https)). The domain, user and type of a site can't change.
 
 **Your own nginx directives**: `x` in Sites opens `/etc/nginx/tuimgmt/custom/<domain>/site.conf` in your editor. Its directives go into the server block that serves the site: extra `location`s, headers, IP restrictions, redirects. tuimgmt keeps managing the rest of the vhost. After you save, `nginx -t` checks the file; if the check fails, the previous version stays. Without the TUI: `tuimgmt site nginx <domain>` shows the file, `--set file|-` replaces it, and an empty file removes it.
 
@@ -252,10 +252,20 @@ A test message is sent first, and nothing is saved if it fails. The URL usually 
 On the Sites screen, `h` gets a Let's Encrypt certificate for all domains of the selected site, or a site gets one when it is created. tuimgmt first checks that the domains point to this server; behind NAT or Cloudflare, tick "Skip DNS check". Then HTTP redirects to HTTPS. certbot's timer renews the certificates, and a hook reloads nginx afterwards. The Certificates screen lists them with the days left, and can test a renewal or delete a certificate.
 
 ```
-tuimgmt site https [--hsts] [--skip-dns-check | --dns] <domain>
+tuimgmt site https [--hsts] [--skip-dns-check | --dns] [--per-domain] <domain>
 tuimgmt site nohttps [--delete-cert] <domain>
 tuimgmt cert list | renew <name> | test <name> | rm <name>
 ```
+
+### One certificate per domain
+
+Normally a site has one certificate for all its domains. If a single one stops pointing to the server, Let's Encrypt refuses the whole certificate, also at the next renewal. For a site with many domains, or domains of different customers, tick "One per domain" (`h` in Sites) or:
+
+```
+tuimgmt site https --per-domain <domain>          # --per-domain=false: back to one for all
+```
+
+It stays one site, with a certificate for each of its domains. A domain that can't get one is reported and served over HTTP; the others aren't affected. Run `tuimgmt site https <domain>` (or `h`) again once its DNS is right: valid certificates are kept, only the missing ones are requested. `tuimgmt cert rm <alias>` takes a single domain back to HTTP. Works with HTTP validation only. Let's Encrypt allows 50 new certificates a week per registered domain (all of `*.example.org` together).
 
 ### Internal servers: DNS validation
 
@@ -391,7 +401,7 @@ sudo tuimgmt import runcloud cleanup    # for good: RunCloud's packages, folders
 
 What to know:
 
-- RunCloud apps with the same folder (a project with an app per domain) become one site with all their domains, one PHP pool and one certificate. Every name in that certificate must point to the server, or Let's Encrypt refuses all of it: the plan says which don't. `import runcloud skip <app|domain>…` leaves apps or single domains out, `unskip` takes them back in; both only before `stage`.
+- RunCloud apps with the same folder (a project with an app per domain) become one site with all their domains, one PHP pool and a certificate for each domain. A domain that doesn't point to the server stays on HTTP without holding up the others; the plan says which those are. (An app that isn't joined gets one certificate for all its domains, as usual: there, every one must point to the server.) `import runcloud skip <app|domain>…` leaves apps or single domains out, `unskip` takes them back in; both only before `stage`.
 - RunCloud's `nginx-rc` conflicts with Ubuntu's `nginx`, and `runcloud-agent` needs `nginx-rc`. So `stage` downloads nginx and ufw (and, for a rollback, the RunCloud packages the cutover removes) to `/var/lib/tuimgmt/runcloud`, and unpacks nginx there only to test the configuration. Until the cutover, nginx isn't started, home folders keep their mode (RunCloud's web servers read them), and certbot uses RunCloud's challenge folder `/opt/RunCloud/letsencrypt`. That way HTTPS has no gap; the setup at the cutover points the renewals at `/var/www/acme`.
 - PHP versions older than 8.3 become 8.3. Apps on the hybrid stack lose Apache, and with it `.htaccess`: the plan lists the lines beyond Laravel's standard ones that need an nginx equivalent (`tuimgmt site nginx`).
 - The database stays where it is. Its user gets a twin for `localhost` with the same password, and MariaDB listens on 127.0.0.1 after the cutover. `cleanup` drops the `'%'` accounts.

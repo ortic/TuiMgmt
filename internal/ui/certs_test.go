@@ -66,3 +66,49 @@ func TestCertsScreen(t *testing.T) {
 		t.Fatalf("sites:\n%s", v)
 	}
 }
+
+// Deleting one of a site's certificates takes only that name off HTTPS.
+func TestCertPerDomain(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"etc/nginx/sites-available", "etc/nginx/sites-enabled", "etc/supervisor/conf.d"} {
+		os.MkdirAll(filepath.Join(root, d), 0o755)
+	}
+	site := sites.Site{Domain: "hub.ch", Aliases: []string{"a.org", "gone.org"}, User: "shop", Type: sites.Static, HTTPS: true, CertPerName: true, NoCert: []string{"gone.org"}}
+	conf, _ := sites.RenderVhost(site, sites.VhostEnv{})
+	os.WriteFile(filepath.Join(root, "etc/nginx/sites-available/hub.ch.conf"), conf, 0o644)
+	os.Symlink("/etc/nginx/sites-available/hub.ch.conf", filepath.Join(root, "etc/nginx/sites-enabled/hub.ch.conf"))
+	exp := time.Now().Add(50 * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05+00:00")
+	f := &sys.FakeRunner{}
+	f.Default(sys.Result{})
+	f.On("certbot certificates", sys.Result{Stdout: "  Certificate Name: a.org\n    Domains: a.org\n    Expiry Date: " + exp + " (VALID: 50 days)\n  Certificate Name: hub.ch\n    Domains: hub.ch\n    Expiry Date: " + exp + " (VALID: 50 days)\n"})
+	deps := Deps{Runner: f, Files: sys.NewRealFiles(root, ""), Paths: sys.PathsUnder(root)}
+
+	var ss Screen = newSitesScreen(deps)
+	ss = runCmds(t, ss, ss.Init())
+	v := ss.View(90, 30)
+	checkSize(t, fit(v, 90, 30), 90, 30)
+	for _, want := range []string{"partly", "one certificate per domain", "HTTP only gone.org"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("sites: lacks %q:\n%s", want, v)
+		}
+	}
+	ss, _ = ss.Update(press("h"))
+	if v := ss.View(90, 30); !strings.Contains(v, "One per domain") {
+		t.Errorf("https form:\n%s", v)
+	}
+
+	var s Screen = newCertsScreen(deps)
+	s = runCmds(t, s, s.Init())
+	s, _ = s.Update(press("d"))
+	if v := s.View(90, 20); !strings.Contains(v, "a.org goes back to HTTP only") || !strings.Contains(v, "keep theirs") {
+		t.Fatalf("delete form:\n%s", v)
+	}
+	s = typeText(t, s, "a.org")
+	s, _ = s.Update(tea.KeyMsg{Type: tea.KeyDown})
+	s, cmd := s.Update(press("enter"))
+	_ = runCmds(t, s, cmd)
+	b, _ := os.ReadFile(filepath.Join(root, "etc/nginx/sites-available/hub.ch.conf"))
+	if c := strings.Join(f.Calls(), "\n"); !strings.Contains(string(b), "live/hub.ch/") || strings.Contains(string(b), "live/a.org/") || !strings.Contains(c, "certbot delete --cert-name a.org") {
+		t.Fatalf("vhost:\n%s\n%s", b, c)
+	}
+}

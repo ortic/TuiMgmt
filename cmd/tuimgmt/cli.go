@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -162,7 +164,11 @@ func runSite(args []string) error {
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "DOMAIN\tTYPE\tUSER\tPORT\tENABLED\tHTTPS\tMANAGED")
 		for _, s := range ss {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%t\t%t\t%t\n", s.Domain, s.Type, s.User, s.Port, s.Enabled, s.HTTPS, s.Managed)
+			https := strconv.FormatBool(s.HTTPS)
+			if s.HTTPS && len(s.NoCert) > 0 {
+				https = "partly"
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%t\t%s\t%t\n", s.Domain, s.Type, s.User, s.Port, s.Enabled, https, s.Managed)
 		}
 		return w.Flush()
 	case "add":
@@ -185,6 +191,7 @@ func runSite(args []string) error {
 			hsts    = fs.Bool("hsts", false, "with --https: send HSTS")
 			skipDNS = fs.Bool("skip-dns-check", false, "with --https: don't check the DNS records first")
 			dnsVal  = fs.Bool("dns", false, "with --https: DNS validation, for a server the internet doesn't reach (shows TXT records to create)")
+			perDom  = fs.Bool("per-domain", false, "with --https: a certificate for each domain instead of one for all")
 			binary  = fs.String("binary", "", "proxy: file name of the app in app/ (default: the user name; with --node: server.js)")
 			node    = fs.Bool("node", false, "proxy: the app is a Node.js script in app/ (installs nodejs if needed)")
 			dockerI = fs.String("docker", "", "proxy: the app is this Docker image, e.g. ki:latest (needs: tuimgmt settings docker on)")
@@ -228,7 +235,7 @@ func runSite(args []string) error {
 			return err
 		}
 		err = sm.Create(ctx, s, sites.CreateOptions{App: !*noApp, Binary: *binary, Node: *node, Docker: *dockerI, Health: *health, DB: *db, PG: *pg, Redis: *rds,
-			HTTPS: *https, TLS: sites.HTTPSOptions{HSTS: *hsts, SkipDNS: *skipDNS, DNS: *dnsVal}})
+			HTTPS: *https, TLS: sites.HTTPSOptions{HSTS: *hsts, SkipDNS: *skipDNS, DNS: *dnsVal, PerName: perDom}})
 		audit(*dryRun, "site add "+s.Domain, err)
 		if err != nil {
 			return err
@@ -449,6 +456,7 @@ func runSite(args []string) error {
 		hsts := fs.Bool("hsts", false, "https: send HSTS (browsers keep to HTTPS for a year)")
 		skipDNS := fs.Bool("skip-dns-check", false, "https: don't check that the domains point to this server")
 		dnsVal := fs.Bool("dns", false, "https: DNS validation, for a server the internet doesn't reach (shows TXT records to create; renewed by hand). --dns=false goes back to HTTP")
+		perDom := fs.Bool("per-domain", false, "https: a certificate for each domain, so that one with wrong DNS doesn't hold up the others. --per-domain=false goes back to one for all")
 		delCert := fs.Bool("delete-cert", false, "nohttps: delete the certificate too")
 		_ = fs.Parse(args[1:])
 		if fs.NArg() != 1 {
@@ -470,6 +478,9 @@ func runSite(args []string) error {
 			fs.Visit(func(f *flag.Flag) {
 				if f.Name == "dns" {
 					o.DNS = *dnsVal
+				}
+				if f.Name == "per-domain" {
+					o.PerName = perDom
 				}
 			})
 			err = sm.EnableHTTPS(ctx, s, o)
@@ -703,7 +714,13 @@ func runCert(args []string) error {
 		case "test":
 			err = cm.RenewOpts(ctx, name, certs.RenewOptions{Test: true})
 		default:
-			if s, ok := sm.Get(name); ok && s.HTTPS {
+			ss, _ := sm.List()
+			i := slices.IndexFunc(ss, func(s sites.Site) bool { return slices.Contains(s.CertNames(), name) })
+			if i >= 0 && ss[i].Domain != name { // one of several: only that name goes back to HTTP
+				err = sm.DropCert(ctx, ss[i], name)
+				break
+			}
+			if i >= 0 {
 				return fmt.Errorf("the site %s uses it; run tuimgmt site nohttps --delete-cert %s", name, name)
 			}
 			err = cm.Delete(ctx, name)

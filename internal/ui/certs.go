@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -98,10 +99,10 @@ func (c *certsScreen) selected() (certs.Cert, bool) {
 	return c.list[c.cursor], true
 }
 
-// siteOf is the site that uses the certificate (same name, HTTPS on).
+// siteOf is the site that uses the certificate.
 func (c *certsScreen) siteOf(cert certs.Cert) (sites.Site, bool) {
 	for _, s := range c.sites {
-		if s.Domain == cert.Name && s.HTTPS {
+		if slices.Contains(s.CertNames(), cert.Name) {
 			return s, true
 		}
 	}
@@ -215,8 +216,9 @@ func (c *certsScreen) openNew() {
 	}
 	f := newForm("New certificate", "Request")
 	f.intro = "Let's Encrypt checks over HTTP that the domains of the site point to this server, or, for an internal one, a DNS record you create. Then the site is served over HTTPS and HTTP redirects to it."
-	f.choice("site", "Site", names, 0, "all its domains go into the certificate")
+	f.choice("site", "Site", names, 0, "")
 	httpsFields(f, false)
+	perDomainField(f, false, func() bool { return len(c.eligible[f.get("site").sel].Aliases) > 0 })
 	c.form, c.formKind, c.mode = f, "new", modeForm
 }
 
@@ -233,16 +235,30 @@ func validationFields(f *form, dns bool, show func() bool) {
 	f.check("skipdns", "Skip DNS check", false, "if the server is behind NAT or a proxy like Cloudflare").show = func() bool { return show() && !v.on }
 }
 
+// perDomainField: one certificate for all domains, or one for each.
+func perDomainField(f *form, on bool, show func() bool) {
+	f.check("perdomain", "One per domain", on, "a certificate for each domain: one with wrong DNS doesn't hold up the others").show = func() bool { return show() && !f.on("dns") }
+}
+
 // httpsOptions reads the fields above.
 func httpsOptions(f *form) sites.HTTPSOptions {
-	return sites.HTTPSOptions{HSTS: f.has("hsts") && f.on("hsts"), SkipDNS: f.on("skipdns"), DNS: f.on("dns")}
+	o := sites.HTTPSOptions{HSTS: f.has("hsts") && f.on("hsts"), SkipDNS: f.on("skipdns"), DNS: f.on("dns")}
+	if f.has("perdomain") {
+		per := f.on("perdomain") && !o.DNS
+		o.PerName = &per
+	}
+	return o
 }
 
 func (c *certsScreen) openDelete(cert certs.Cert) {
 	f := newForm("Delete certificate "+cert.Name, "Delete")
 	f.intro = "Removes the certificate from this server (it isn't revoked)."
 	if s, ok := c.siteOf(cert); ok {
-		f.intro += " The site " + s.Domain + " uses it: it goes back to HTTP only."
+		if len(s.CertNames()) > 1 {
+			f.intro += " " + cert.Name + " goes back to HTTP only; the other domains of the site " + s.Domain + " keep theirs."
+		} else {
+			f.intro += " The site " + s.Domain + " uses it: it goes back to HTTP only."
+		}
 	}
 	f.text("confirm", "Type the name", "", "to confirm: "+cert.Name)
 	c.form, c.formKind, c.target, c.mode = f, "delete", cert, modeConfirm
@@ -266,7 +282,7 @@ func (c *certsScreen) submit() tea.Cmd {
 		site, used := c.siteOf(cert)
 		return c.start("delete certificate "+cert.Name, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
 			if used {
-				return sm.DisableHTTPS(ctx, site, true)
+				return sm.DropCert(ctx, site, cert.Name)
 			}
 			return sm.Certs.Delete(ctx, cert.Name)
 		})

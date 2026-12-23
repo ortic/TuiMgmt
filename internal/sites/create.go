@@ -45,9 +45,10 @@ type CreateOptions struct {
 
 // HTTPSOptions are the choices when HTTPS is turned on.
 type HTTPSOptions struct {
-	HSTS    bool // browsers keep to HTTPS for a year
-	SkipDNS bool // don't check the DNS records first (NAT, proxies)
-	DNS     bool // DNS validation: TXT records made by hand, for internal servers
+	HSTS    bool  // browsers keep to HTTPS for a year
+	SkipDNS bool  // don't check the DNS records first (NAT, proxies)
+	DNS     bool  // DNS validation: TXT records made by hand, for internal servers
+	PerName *bool // a certificate per name instead of one for all; nil: as the site has it
 }
 
 // userUID returns the user's UID, or -1 when there is no such user.
@@ -217,6 +218,10 @@ func (m *Manager) Create(ctx context.Context, s Site, o CreateOptions) error {
 	if o.HTTPS {
 		s.Managed, s.Enabled, s.Conf = true, true, m.available(file)
 		if err := m.enableHTTPS(ctx, s, o.TLS); err != nil {
+			var mc *MissingCerts
+			if errors.As(err, &mc) {
+				return err
+			}
 			return fmt.Errorf("the site is online over HTTP, but HTTPS failed: %w", err)
 		}
 	}

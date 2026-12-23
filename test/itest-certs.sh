@@ -58,6 +58,49 @@ t site https --skip-dns-check api.test
 sleep 1
 https api.test / | grep -q 'testapp v1 .*proto=https' || fail "proxy: $(https api.test /)"
 
+echo "=== one certificate per domain"
+certs() { t cert list | awk '$NF ~ /\.test$/ { print $1 }' | grep hub | sort | tr '\n' ' '; }
+served() { x sh -c "echo | openssl s_client -connect 127.0.0.1:443 -servername $1 2>/dev/null | openssl x509 -noout -ext subjectAltName | grep -o 'DNS:.*'"; }
+x sh -c 'ip=$(hostname -I | cut -d" " -f1); echo "$ip hub.test a.hub.test b.hub.test # itest-hub" >> /etc/hosts'
+t site add --domain hub.test --aliases a.hub.test,b.hub.test,gone.hub.test --type static --https --per-domain > /tmp/itest-hub.$$ 2>&1 && fail "a name without a certificate must be reported"
+grep -q "gone.hub.test: has no DNS record" /tmp/itest-hub.$$ || fail "report: $(cat /tmp/itest-hub.$$)"
+sleep 1
+for n in hub.test a.hub.test b.hub.test; do
+  [ "$(served $n)" = "DNS:$n" ] || fail "$n serves the certificate of $(served $n)"
+  https $n / | grep -q '<h1>hub.test</h1>' || fail "https://$n"
+  [ "$(code -H "Host: $n" http://127.0.0.1/)" = 301 ] || fail "http://$n should redirect"
+done
+[ "$(code -H 'Host: gone.hub.test' http://127.0.0.1/)" = 200 ] || fail "the name without a certificate must work over HTTP"
+t site list | grep '^hub.test ' | grep -q partly || fail "site list"
+echo "--- a renewal test, and the DNS is fixed"
+t cert test --all
+x sh -c 'ip=$(hostname -I | cut -d" " -f1); echo "$ip gone.hub.test # itest-hub" >> /etc/hosts'
+t site https hub.test
+sleep 1
+[ "$(served gone.hub.test)" = "DNS:gone.hub.test" ] || fail "the repaired name"
+echo "--- one certificate for all and back"
+t site https --per-domain=false hub.test
+sleep 1
+[ "$(certs)" = "hub.test " ] || fail "certificates left: $(certs)"
+served a.hub.test | grep -q 'DNS:gone.hub.test' || fail "shared certificate: $(served a.hub.test)"
+t site https --per-domain hub.test
+sleep 1
+[ "$(certs)" = "a.hub.test b.hub.test gone.hub.test hub.test " ] || fail "certificates: $(certs)"
+[ "$(served hub.test)" = "DNS:hub.test" ] || fail "the main certificate still has the others: $(served hub.test)"
+echo "--- names come and go"
+t site edit hub.test --aliases a.hub.test,b.hub.test,new.hub.test > /tmp/itest-hub.$$ 2>&1 && fail "edit: a name without a certificate must be reported"
+grep -q "new.hub.test: has no DNS record" /tmp/itest-hub.$$ || fail "edit: $(cat /tmp/itest-hub.$$)"
+[ "$(certs)" = "a.hub.test b.hub.test hub.test " ] || fail "edit: $(certs)"
+t cert rm b.hub.test
+sleep 1
+[ "$(code -H 'Host: b.hub.test' http://127.0.0.1/)" = 200 ] || fail "b back on HTTP"
+[ "$(served a.hub.test)" = "DNS:a.hub.test" ] || fail "a must keep its certificate"
+t cert rm hub.test && fail "the site's main certificate goes with nohttps"
+t site rm --user hub.test
+[ -z "$(certs)" ] || fail "certificates left: $(certs)"
+x sh -c "grep -v itest-hub /etc/hosts > /root/hosts; cat /root/hosts > /etc/hosts; rm /root/hosts"
+rm -f /tmp/itest-hub.$$
+
 echo "=== DNS validation (the test answers instead of the DNS)"
 D=/run/tuimgmt-dns
 waitfor() { i=0; until x sh -c "$1"; do i=$((i + 1)); [ $i -lt 40 ] || fail "timeout: $1"; sleep 0.5; done; }

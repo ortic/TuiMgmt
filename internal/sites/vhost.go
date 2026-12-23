@@ -13,21 +13,34 @@ import (
 	"tuimgmt/internal/sys"
 )
 
+// vhostTmpl: with HTTPS a server block on port 80 that redirects, then the one
+// that serves the site; with a certificate per name one for each name, and
+// one over HTTP for the names without. A shared block for all needs one
+// certificate, and nginx can only pick one by name if its workers may read
+// the keys.
 var vhostTmpl = template.Must(template.New("vhost").Parse(`{{.Header}}# Change the site with tuimgmt, not here: sudo tuimgmt site edit {{.S.Domain}} (how: sudo tuimgmt help guide).
 # Own nginx directives: /etc/nginx/tuimgmt/custom/{{.S.Domain}}/*.conf (kept when this file is rewritten).
 {{.MetaLine}}{{.Meta}}
-server {
+{{- if .TLSNames}}
+{{template "redirect" .}}{{end}}
+{{- range $i, $s := .Servers}}
+{{- if $i}}
+
+{{else}}
+{{end}}
+{{- template "server" $s}}
+{{- end}}
+{{define "redirect"}}server {
     listen 80;
 {{- if .IPv6}}
     listen [::]:80;
 {{- end}}
-    server_name {{.Names}};
+    server_name {{.TLSNames}};
 {{- if .S.HasFiles}}
     # A symlink a site user planted must not serve another site's files;
     # checked from the home on, since htdocs and the site folder are theirs too.
     disable_symlinks if_not_owner from=/home/{{.S.User}};
 {{- end}}
-{{- if .S.HTTPS}}
 
     location ^~ /.well-known/acme-challenge/ {
         root /var/www/acme;
@@ -35,10 +48,11 @@ server {
     }
 
     location / {
-        return 301 https://{{if .S.Canonical}}{{.S.Canonical}}{{else}}$host{{end}}$request_uri;
+        return 301 {{if .S.Canonical}}{{.CanonicalURL}}{{else}}https://$host{{end}}$request_uri;
     }
 }
-
+{{end}}
+{{- define "server"}}{{if .Cert -}}
 server {
     listen 443 ssl{{if not .HTTP2On}} http2{{end}};
 {{- if .IPv6}}
@@ -54,15 +68,27 @@ server {
     disable_symlinks if_not_owner from=/home/{{.S.User}};
 {{- end}}
 
-    ssl_certificate     /etc/letsencrypt/live/{{.S.Domain}}/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/{{.S.Domain}}/privkey.pem;
+    ssl_certificate     /etc/letsencrypt/live/{{.Cert}}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/{{.Cert}}/privkey.pem;
 {{- if .S.Canonical}}
     if ($host != {{.S.Canonical}}) {
-        return 301 https://{{.S.Canonical}}$request_uri;
+        return 301 {{.CanonicalURL}}$request_uri;
     }
 {{- end}}
 {{- if .S.HSTS}}
     add_header Strict-Transport-Security "max-age=31536000" always;
+{{- end}}
+{{- else -}}
+server {
+    listen 80;
+{{- if .IPv6}}
+    listen [::]:80;
+{{- end}}
+    server_name {{.Names}};
+{{- if .S.HasFiles}}
+    # A symlink a site user planted must not serve another site's files;
+    # checked from the home on, since htdocs and the site folder are theirs too.
+    disable_symlinks if_not_owner from=/home/{{.S.User}};
 {{- end}}
 {{- end}}
 
@@ -93,7 +119,7 @@ server {
     satisfy any;
 {{- end}}
 {{- end}}
-{{- if not .S.HTTPS}}
+{{- if not .Cert}}
 
 {{- if .S.Canonical}}
     # The other names redirect to {{.S.Canonical}}, except certbot's challenges.
@@ -105,7 +131,7 @@ server {
         set $tm_redirect "";
     }
     if ($tm_redirect) {
-        return 301 http://{{.S.Canonical}}$request_uri;
+        return 301 {{.CanonicalURL}}$request_uri;
     }
 {{- end}}
 
@@ -195,8 +221,7 @@ server {
         fastcgi_pass unix:{{.Socket}};
     }
 {{- end}}
-}
-`))
+}{{end}}`))
 
 // CustomDir holds a site's own nginx directives, included in its server block.
 func (s Site) CustomDir() string  { return "/etc/nginx/tuimgmt/custom/" + s.Domain }
@@ -278,12 +303,35 @@ func RenderVhost(s Site, env VhostEnv) ([]byte, error) {
 		return nil, err
 	}
 	meta, _ := json.Marshal(s)
+	scheme := "http://"
+	if s.HasCert(s.Canonical) {
+		scheme = "https://"
+	}
+	// server is one server block: its names, and the certificate it serves
+	// them with ("": over HTTP).
+	server := func(cert string, names []string) map[string]any {
+		return map[string]any{"Cert": cert, "Names": strings.Join(names, " "), "CanonicalURL": scheme + s.Canonical,
+			"S": s, "Type": string(s.Type), "IPv6": env.IPv6, "HTTP2On": env.HTTP2On, "Public": s.Public(), "Socket": socket(s)}
+	}
+	var servers []map[string]any
+	switch {
+	case !s.HTTPS:
+		servers = append(servers, server("", s.Names()))
+	case s.CertPerName:
+		for _, n := range s.CertNames() {
+			servers = append(servers, server(n, []string{n}))
+		}
+		if len(s.NoCert) > 0 {
+			servers = append(servers, server("", s.NoCert))
+		}
+	default:
+		servers = append(servers, server(s.Domain, s.Names()))
+	}
+	data := server("", nil)
+	data["Header"], data["MetaLine"], data["Meta"], data["Servers"] = header, metaLine, string(meta), servers
+	data["TLSNames"] = strings.Join(s.TLSNames(), " ")
 	var b bytes.Buffer
-	err := vhostTmpl.Execute(&b, map[string]any{
-		"Header": header, "MetaLine": metaLine, "Meta": string(meta),
-		"S": s, "Type": string(s.Type), "IPv6": env.IPv6, "HTTP2On": env.HTTP2On,
-		"Names": strings.Join(s.Names(), " "), "Public": s.Public(), "Socket": socket(s),
-	})
+	err := vhostTmpl.Execute(&b, data)
 	return b.Bytes(), err
 }
 

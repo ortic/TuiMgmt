@@ -163,34 +163,45 @@ func (m *Manager) CheckDNS(ctx context.Context, names []string) error {
 	if err != nil {
 		return fmt.Errorf("can't list this server's addresses: %w", err)
 	}
-	var errs []string
+	var errs, ls []string
 	for _, n := range names {
-		ips, err := m.Resolve(ctx, n)
-		if err != nil || len(ips) == 0 {
-			errs = append(errs, n+" has no DNS record")
-			continue
-		}
-		match := false
-		var got []string
-		for _, ip := range ips {
-			got = append(got, ip.String())
-			if slices.ContainsFunc(local, func(l net.IP) bool { return l.Equal(ip) }) {
-				match = true
-			}
-		}
-		if !match {
-			errs = append(errs, n+" points to "+strings.Join(got, ", "))
+		if p := m.dnsProblem(ctx, n, local); p != "" {
+			errs = append(errs, n+" "+p)
 		}
 	}
 	if len(errs) == 0 {
 		return nil
 	}
-	var ls []string
 	for _, l := range local {
 		ls = append(ls, l.String())
 	}
 	return fmt.Errorf("DNS: %s; this server has %s. Fix the DNS records, or skip the check if the server is behind NAT or a proxy",
 		strings.Join(errs, "; "), strings.Join(ls, ", "))
+}
+
+// DNSProblem tells in a few words why name doesn't reach this server ("":
+// it does).
+func (m *Manager) DNSProblem(ctx context.Context, name string) string {
+	local, err := m.LocalIPs(ctx)
+	if err != nil {
+		return "can't be checked: " + err.Error()
+	}
+	return m.dnsProblem(ctx, name, local)
+}
+
+func (m *Manager) dnsProblem(ctx context.Context, name string, local []net.IP) string {
+	ips, err := m.Resolve(ctx, name)
+	if err != nil || len(ips) == 0 {
+		return "has no DNS record"
+	}
+	var got []string
+	for _, ip := range ips {
+		if slices.ContainsFunc(local, func(l net.IP) bool { return l.Equal(ip) }) {
+			return ""
+		}
+		got = append(got, ip.String())
+	}
+	return "points to " + strings.Join(got, ", ")
 }
 
 func (m *Manager) ensureHook() error {

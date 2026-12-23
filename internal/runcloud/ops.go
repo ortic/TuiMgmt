@@ -164,7 +164,7 @@ func (im *Importer) Stage(ctx context.Context) error {
 				continue
 			}
 			if err != nil {
-				im.log("warning: %s: %v; tuimgmt site https %s gets it later (before the cutover, or it serves HTTP only)", s.Domain, err, s.Domain)
+				im.log("warning: %s: %v; tuimgmt site https %s gets what is missing (before the cutover, or it serves HTTP only)", s.Domain, err, s.Domain)
 			}
 		}
 		st.Sites = addOnce(st.Sites, s.Domain)
@@ -350,7 +350,7 @@ func (im *Importer) Check(ctx context.Context) error {
 		}
 		for _, n := range s.Names() {
 			scheme, live, staged := "http", "80", stagingHTTP
-			if s.HTTPS {
+			if s.HasCert(n) {
 				scheme, live, staged = "https", "443", stagingHTTPS
 			}
 			old := im.probe(ctx, scheme, n, live)
@@ -519,11 +519,11 @@ func (im *Importer) Cutover(ctx context.Context) (err error) {
 		if !ok {
 			continue
 		}
-		scheme, port := "http", "80"
-		if s.HTTPS {
-			scheme, port = "https", "443"
-		}
 		for _, n := range s.Names() {
+			scheme, port := "http", "80"
+			if s.HasCert(n) {
+				scheme, port = "https", "443"
+			}
 			r := im.probe(ctx, scheme, n, port)
 			im.log("%s://%s/  %s", scheme, n, r)
 			if !strings.HasPrefix(r, "2") && !strings.HasPrefix(r, "3") && !strings.HasPrefix(r, "4") {

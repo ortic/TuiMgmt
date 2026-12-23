@@ -92,8 +92,10 @@ func (m *Manager) Delete(ctx context.Context, s Site, o DeleteOptions) error {
 	// if certbot can't delete the certificate (it may be running just now).
 	var certErr error
 	if s.HTTPS && m.Certs != nil {
-		if err := m.Certs.Delete(ctx, s.Domain); err != nil {
-			certErr = fmt.Errorf("the site is deleted, but not its certificate (try again: tuimgmt cert rm %s): %w", s.Domain, err)
+		for _, n := range s.CertNames() {
+			if err := m.Certs.Delete(ctx, n); err != nil {
+				certErr = errors.Join(certErr, fmt.Errorf("the site is deleted, but not its certificate (try again: tuimgmt cert rm %s): %w", n, err))
+			}
 		}
 	}
 	if s.Type == PHP && m.ownsProgram(s) {

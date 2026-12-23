@@ -525,6 +525,7 @@ func (s *sitesScreen) openNew() {
 	}
 	https := f.check("https", "HTTPS", false, "get a Let's Encrypt certificate right away (the DNS must point here, or DNS validation)")
 	validationFields(f, false, func() bool { return https.on })
+	perDomainField(f, false, func() bool { return https.on && f.val("aliases") != "" })
 	if len(s.php) > 0 {
 		f.choice("php", "PHP version", s.php, len(s.php)-1, "").show = func() bool { return typ.options[typ.sel] == string(sites.PHP) }
 	}
@@ -609,6 +610,9 @@ func (s *sitesScreen) openHTTPS(site sites.Site) {
 		f.choice("action", "Action", []string{"renew certificate", "turn HTTPS off"}, 0, "")
 		f.check("hsts", "HSTS", site.HSTS, "browsers then use only HTTPS for a year")
 		validationFields(f, s.usesDNS(site), func() bool { return true })
+		if len(site.Aliases) > 0 || site.CertPerName {
+			perDomainField(f, site.CertPerName, func() bool { return true })
+		}
 		f.check("delcert", "Delete certificate", true, "when turning HTTPS off")
 		s.form, s.target, s.mode = f, site, modeForm
 		return
@@ -616,6 +620,9 @@ func (s *sitesScreen) openHTTPS(site sites.Site) {
 	f := newForm("HTTPS for "+site.Domain, "Request")
 	f.intro = "Let's Encrypt checks over HTTP that these domains point to this server: " + strings.Join(site.Names(), ", ") + ". Then HTTP redirects to HTTPS; certbot renews the certificate by itself. With DNS validation you create DNS records instead."
 	httpsFields(f, false)
+	if len(site.Aliases) > 0 {
+		perDomainField(f, site.CertPerName, func() bool { return true })
+	}
 	s.form, s.target, s.mode = f, site, modeForm
 }
 
@@ -741,8 +748,20 @@ func (s *sitesScreen) View(width, height int) string {
 		tls := styleDim.Render("–")
 		if site.HTTPS {
 			tls = styleWarn.Render("?")
-			if c, ok := certs.Lookup(s.certs, site.Domain); ok {
-				tls = daysStyle(c.DaysLeft(time.Now()))
+			first := true
+			left := 0 // of the one that expires first
+			for _, n := range site.CertNames() {
+				if c, ok := certs.Lookup(s.certs, n); ok {
+					if d := c.DaysLeft(time.Now()); first || d < left {
+						first, left = false, d
+					}
+				}
+			}
+			if !first {
+				tls = daysStyle(left)
+			}
+			if len(site.NoCert) > 0 {
+				tls = styleWarn.Render("partly")
 			}
 		}
 		rows[i] = []string{site.Domain, on, tls, typ, site.User, target}
@@ -780,7 +799,14 @@ func (s *sitesScreen) detailView(width int) string {
 		if site.HSTS {
 			hsts = ", HSTS"
 		}
-		b.WriteString(row("HTTPS", "certificate "+site.Domain+hsts+styleDim.Render(" (h to renew or turn off)")))
+		what := "certificate " + site.Domain
+		if site.CertPerName {
+			what = "one certificate per domain"
+		}
+		if len(site.NoCert) > 0 {
+			b.WriteString(row("HTTP only", styleWarn.Render(strings.Join(site.NoCert, " "))+styleDim.Render(" (no certificate; h tries again)")))
+		}
+		b.WriteString(row("HTTPS", what+hsts+styleDim.Render(" (h to renew or turn off)")))
 	} else {
 		b.WriteString(row("HTTPS", styleDim.Render("off (h to get a certificate)")))
 	}
@@ -892,7 +918,7 @@ func redirectChoices(names []string) []string { return append([]string{"no redir
 
 func (s *sitesScreen) openEdit(site sites.Site) {
 	f := newForm("Change "+site.Domain, "Save")
-	f.intro = "Domain, user and type stay. With HTTPS, new names are added to the certificate (their DNS must point here)."
+	f.intro = "Domain, user and type stay. With HTTPS, new names get a certificate too (their DNS must point here)."
 	f.text("aliases", "More domains", strings.Join(site.Aliases, ", "), "comma-separated, e.g. www."+site.Domain)
 	opts := redirectChoices(site.Names())
 	f.choice("redirect", "Redirect to", opts, max(0, slices.Index(opts, site.Canonical)), "the other names answer 301 to this one (www ↔ non-www); names you add can be picked after saving")

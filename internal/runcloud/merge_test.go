@@ -53,6 +53,9 @@ func TestMergeManyApps(t *testing.T) {
 		slices.Contains(s.Names(), "dead.example.net") || !slices.Contains(s.Names(), "client-19.example.org") {
 		t.Errorf("site: %+v", s)
 	}
+	if o, _, _ := m[1].Site([]string{"8.3"}); !s.CertPerName || o.CertPerName {
+		t.Errorf("a certificate per name: %v for the joined apps, %v for one app", s.CertPerName, o.CertPerName)
+	}
 	if !strings.Contains(strings.Join(m[0].Notes, "\n"), "hub-03.location.main.x.conf") {
 		t.Errorf("a joined app's notes are lost: %q", m[0].Notes)
 	}

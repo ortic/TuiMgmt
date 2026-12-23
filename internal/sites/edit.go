@@ -88,7 +88,8 @@ func (m *Manager) rewrite(ctx context.Context, s Site) error {
 // Edit changes what can change after a site was made: its other names,
 // the redirect between names, the app port and the static path. The
 // domain, user and type stay. With HTTPS the certificate is extended to
-// new names first (they must point here already unless skipDNS).
+// new names first (they must point here already unless skipDNS); with one
+// per name, new names that fail are served over HTTP (MissingCerts).
 func (m *Manager) Edit(ctx context.Context, old, s Site, skipDNS bool) error {
 	if s.Domain != old.Domain || s.User != old.User || s.Type != old.Type {
 		return errors.New("domain, user and type can't change; make a new site")
@@ -99,6 +100,10 @@ func (m *Manager) Edit(ctx context.Context, old, s Site, skipDNS bool) error {
 	}
 	old, s = cur, merge(cur, old, s)
 	s.Managed, s.Enabled, s.Conf = old.Managed, old.Enabled, old.Conf
+	s.NoCert = slices.DeleteFunc(slices.Clone(s.NoCert), func(n string) bool { return !slices.Contains(s.Names(), n) })
+	if s.HTTPS && len(s.TLSNames()) == 0 {
+		return errors.New("the names that would be left have no certificate; turn HTTPS off first, or get them one (tuimgmt site https)")
+	}
 	if err := s.Validate(); err != nil {
 		return err
 	}
@@ -124,11 +129,22 @@ func (m *Manager) Edit(ctx context.Context, old, s Site, skipDNS bool) error {
 			}
 		}
 	}
-	newNames := slices.ContainsFunc(s.Names(), func(n string) bool { return !slices.Contains(old.Names(), n) })
-	if s.HTTPS && newNames {
-		if m.Certs == nil {
-			return errors.New("certbot isn't available")
+	added := slices.DeleteFunc(s.Names(), func(n string) bool { return slices.Contains(old.Names(), n) })
+	newNames := len(added) > 0
+	var missing error
+	if s.HTTPS && newNames && m.Certs == nil {
+		return errors.New("certbot isn't available")
+	}
+	if s.HTTPS && newNames && s.CertPerName {
+		got, err := m.obtain(ctx, added, skipDNS)
+		if err != nil {
+			return err
 		}
+		if len(got.missing) > 0 {
+			s.NoCert = append(s.NoCert, got.missing...)
+			missing = &MissingCerts{Domain: s.Domain, Reasons: got.reasons}
+		}
+	} else if s.HTTPS && newNames {
 		if !skipDNS && !m.Certs.UsesDNS(s.Domain) {
 			if err := m.Certs.CheckDNS(ctx, s.Names()); err != nil {
 				return err
@@ -158,6 +174,13 @@ func (m *Manager) Edit(ctx context.Context, old, s Site, skipDNS bool) error {
 	}
 	// A name that was removed must leave the certificate too: once its DNS
 	// points elsewhere, the renewal would fail for all names.
+	if s.HTTPS && s.CertPerName {
+		var certErr error
+		if m.Certs != nil {
+			certErr = m.deleteCerts(ctx, slices.DeleteFunc(old.CertNames(), func(n string) bool { return slices.Contains(s.Names(), n) }))
+		}
+		return errors.Join(certErr, missing)
+	}
 	gone := slices.ContainsFunc(old.Names(), func(n string) bool { return !slices.Contains(s.Names(), n) })
 	if s.HTTPS && gone && !newNames && m.Certs != nil {
 		if err := m.requestAgain(ctx, s); err != nil {
