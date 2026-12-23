@@ -26,6 +26,8 @@ const (
 type State struct {
 	Copied map[string]string `json:"copied"` // site folder → app folder
 	Phase  string            `json:"phase,omitempty"`
+	// Apps and domains the user leaves out (import runcloud skip).
+	Skip []string `json:"skip,omitempty"`
 	// Domains of the sites the import made, and the apps' users.
 	Sites []string `json:"sites,omitempty"`
 	Users []string `json:"users,omitempty"`

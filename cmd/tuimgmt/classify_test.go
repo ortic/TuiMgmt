@@ -135,7 +135,7 @@ var locks = map[string]bool{
 	"alerts status": false, "alerts check": false, "alerts test": false, "alerts set": true, "alerts off": true, "audit show": false,
 	"backup list": false, "backup run": false, "backup remote": false, "backup restic": false, "backup restore": true, "backup schedule": true,
 	"import runcloud plan": false, "import runcloud check": false, "import runcloud stage": false, "import runcloud cutover": false,
-	"import runcloud copy": true, "import runcloud rollback": true, "import runcloud cleanup": true,
+	"import runcloud skip": true, "import runcloud unskip": true, "import runcloud copy": true, "import runcloud rollback": true, "import runcloud cleanup": true,
 }
 
 // unlocked commands never take the change lock in main (see changes' comment).

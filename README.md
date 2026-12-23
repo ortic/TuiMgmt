@@ -391,6 +391,7 @@ sudo tuimgmt import runcloud cleanup    # for good: RunCloud's packages, folders
 
 What to know:
 
+- RunCloud apps with the same folder (a project with an app per domain) become one site with all their domains, one PHP pool and one certificate. Every name in that certificate must point to the server, or Let's Encrypt refuses all of it: the plan says which don't. `import runcloud skip <app|domain>…` leaves apps or single domains out, `unskip` takes them back in; both only before `stage`.
 - RunCloud's `nginx-rc` conflicts with Ubuntu's `nginx`, and `runcloud-agent` needs `nginx-rc`. So `stage` downloads nginx and ufw (and, for a rollback, the RunCloud packages the cutover removes) to `/var/lib/tuimgmt/runcloud`, and unpacks nginx there only to test the configuration. Until the cutover, nginx isn't started, home folders keep their mode (RunCloud's web servers read them), and certbot uses RunCloud's challenge folder `/opt/RunCloud/letsencrypt`. That way HTTPS has no gap; the setup at the cutover points the renewals at `/var/www/acme`.
 - PHP versions older than 8.3 become 8.3. Apps on the hybrid stack lose Apache, and with it `.htaccess`: the plan lists the lines beyond Laravel's standard ones that need an nginx equivalent (`tuimgmt site nginx`).
 - The database stays where it is. Its user gets a twin for `localhost` with the same password, and MariaDB listens on 127.0.0.1 after the cutover. `cleanup` drops the `'%'` accounts.

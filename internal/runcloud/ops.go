@@ -523,10 +523,12 @@ func (im *Importer) Cutover(ctx context.Context) (err error) {
 		if s.HTTPS {
 			scheme, port = "https", "443"
 		}
-		r := im.probe(ctx, scheme, d, port)
-		im.log("%s://%s/  %s", scheme, d, r)
-		if !strings.HasPrefix(r, "2") && !strings.HasPrefix(r, "3") && !strings.HasPrefix(r, "4") {
-			bad = append(bad, d+": "+r)
+		for _, n := range s.Names() {
+			r := im.probe(ctx, scheme, n, port)
+			im.log("%s://%s/  %s", scheme, n, r)
+			if !strings.HasPrefix(r, "2") && !strings.HasPrefix(r, "3") && !strings.HasPrefix(r, "4") {
+				bad = append(bad, n+": "+r)
+			}
 		}
 	}
 	if len(bad) > 0 {

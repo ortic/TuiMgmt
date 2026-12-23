@@ -46,6 +46,7 @@ const (
 // App is one RunCloud web app as found on the server.
 type App struct {
 	Name       string
+	Merged     []string // other apps with the same folder, joined into this one (Merge)
 	User       string
 	Root       string   // the app's folder, /home/<user>/webapps/<app>
 	PublicPath string   // web root relative to Root: "public", another folder (dist) or "" (Root itself)

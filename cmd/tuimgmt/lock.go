@@ -40,7 +40,9 @@ func changes(cmd string, args []string) bool {
 	case "repair":
 		return true
 	case "import": // stage and cutover run the setup, which takes the lock itself
-		return slices.ContainsFunc(args, func(a string) bool { return a == "copy" || a == "rollback" || a == "cleanup" })
+		return slices.ContainsFunc(args, func(a string) bool {
+			return slices.Contains([]string{"copy", "rollback", "cleanup", "skip", "unskip"}, a)
+		})
 	case "backup":
 		return len(args) > 0 && (args[0] == "restore" || args[0] == "schedule")
 	}

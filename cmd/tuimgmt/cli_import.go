@@ -21,6 +21,8 @@ import (
 // runImport is `tuimgmt import runcloud [copy]`: moving a server off RunCloud.
 func runImport(args []string) error {
 	usage := fmt.Errorf(`usage: tuimgmt import runcloud            what the import would do (only reads)
+       tuimgmt import runcloud skip [app|domain…]    leave apps or single domains out (before stage;
+                                            without a name: list them); unskip takes them back in
        tuimgmt import runcloud copy [app…]  only copy the apps' files into /home/<user>/htdocs/<domain>,
                                             deploy keys into ~/.ssh, database users for localhost
        tuimgmt import runcloud stage        copy + tuimgmt's setup, PHP, sites and certificates,
@@ -29,7 +31,7 @@ func runImport(args []string) error {
        tuimgmt import runcloud cutover      RunCloud stops, nginx/ufw/setup take over (rolled back if it fails)
        tuimgmt import runcloud rollback     back to RunCloud after a cutover
        tuimgmt import runcloud cleanup      remove RunCloud for good: packages, folders, ACLs, DB users for '%%'
-Every step but cleanup can run again`)
+Every step but cleanup can run again. Apps with the same folder become one site with all their domains`)
 	if len(args) == 0 || args[0] != "runcloud" {
 		return usage
 	}
@@ -53,6 +55,11 @@ Every step but cleanup can run again`)
 	if err != nil {
 		return err
 	}
+	if len(pos) > 0 && (pos[0] == "skip" || pos[0] == "unskip") {
+		return importSkip(f, apps, pos[1:], pos[0] == "unskip", *dryRun)
+	}
+	skip := runcloud.LoadState(f).Skip
+	apps = runcloud.Merge(runcloud.Without(apps, skip))
 	sm, _, _ := managers(true) // only to list the installed PHP versions
 	installed := sm.PHPVersions()
 
@@ -77,6 +84,9 @@ Every step but cleanup can run again`)
 				fmt.Printf(", PHP %s", a.PHPVersion)
 			}
 			fmt.Printf(", user %s)\n  from %s\n", a.User, a.Root)
+			if len(a.Merged) > 0 {
+				fmt.Printf("  one site for %d RunCloud apps with this folder: %s\n", len(a.Merged)+1, strings.Join(append([]string{a.Name}, a.Merged...), ", "))
+			}
 			if p.Err != nil {
 				fmt.Printf("  NOT IMPORTED: %v\n", p.Err)
 			} else {
@@ -94,10 +104,20 @@ Every step but cleanup can run again`)
 					fmt.Printf("  database %s (user %s) stays where it is\n", db, u)
 				}
 			}
+			if p.Err == nil && p.Site.HTTPS {
+				// One certificate for all names: a single one that doesn't
+				// point here stops it.
+				if err := sm.Certs.CheckDNS(ctx, p.Site.Names()); err != nil {
+					fmt.Printf("  - NO CERTIFICATE like this: %v. Or leave a name out: tuimgmt import runcloud skip <domain>\n", err)
+				}
+			}
 			for _, n := range append(p.Notes, a.Notes...) {
 				fmt.Println("  - " + n)
 			}
 			fmt.Println()
+		}
+		if len(skip) > 0 {
+			fmt.Printf("Left out (import runcloud skip): %s\n", strings.Join(skip, ", "))
 		}
 		st := runcloud.LoadState(f)
 		fmt.Printf("Import phase: %s\n", cmp.Or(st.Phase, "not started"))
@@ -145,7 +165,9 @@ Every step but cleanup can run again`)
 	c := &runcloud.Copier{R: r, F: f, Log: func(l string) { fmt.Println("  " + l) }}
 	var failed []string
 	for _, p := range plan {
-		if len(pos) > 1 && !slices.Contains(pos[1:], p.App.Name) && !slices.Contains(pos[1:], p.Site.Domain) {
+		if len(pos) > 1 && !slices.ContainsFunc(pos[1:], func(n string) bool {
+			return n == p.App.Name || n == p.Site.Domain || slices.Contains(p.App.Merged, n)
+		}) {
 			continue
 		}
 		if p.Err != nil {
@@ -164,6 +186,33 @@ Every step but cleanup can run again`)
 	if len(failed) > 0 {
 		return fmt.Errorf("not copied: %s", strings.Join(failed, ", "))
 	}
+	return nil
+}
+
+// importSkip changes or lists what the import leaves out.
+func importSkip(f sys.Files, apps []runcloud.App, names []string, undo, dryRun bool) error {
+	st := runcloud.LoadState(f)
+	if len(names) > 0 {
+		if dryRun {
+			return fmt.Errorf("--dry-run only works with copy")
+		}
+		if !sys.IsRoot() {
+			return fmt.Errorf("must run as root: sudo tuimgmt import runcloud skip")
+		}
+		verb := "skip "
+		if undo {
+			verb = "unskip "
+		}
+		err := runcloud.SetSkip(&st, apps, names, undo)
+		if err == nil {
+			err = st.Save(f)
+		}
+		audit(false, "import runcloud "+verb+strings.Join(names, " "), err)
+		if err != nil {
+			return err
+		}
+	}
+	fmt.Println("Left out: " + cmp.Or(strings.Join(st.Skip, ", "), "nothing"))
 	return nil
 }
 

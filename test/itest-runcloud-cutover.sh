@@ -22,6 +22,7 @@ t() { x tuimgmt "$@"; }
 fail() { echo "FAIL: $*"; exit 1; }
 U=demo; W=/home/$U/webapps/demo; D=/home/$U/htdocs/demo.test
 get() { x curl -sS --max-time 10 --resolve "demo.test:$1:127.0.0.1" "http://demo.test:$1/${2:-}"; }
+client() { x curl -sS --max-time 10 --resolve "client.test:80:127.0.0.1" "http://client.test/"; }
 active() { [ "$(x systemctl is-active "$1" 2>/dev/null || true)" = active ]; }
 installed() { x dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null | grep -qx installed; }
 
@@ -69,6 +70,15 @@ echo 'proxy_pass http://backend;' > /etc/nginx-rc/conf.d/demo.d/proxy.conf
 printf 'server {\n  server_name demo.test;\n  listen 80;\n  include /etc/nginx-rc/conf.d/demo.d/main.conf;\n}\n' > /etc/nginx-rc/conf.d/demo.domains.d/demo.test.conf
 printf 'server {\n  server_name demo.abc.p.runcloud.link;\n  listen 80;\n}\n' > /etc/nginx-rc/conf.d/demo.domains.d/demo.abc.p.runcloud.link.conf
 printf '[demo]\nuser = $U\nphp_value[memory_limit] = 256M\nphp_value[upload_max_filesize] = 256M\n' > /etc/php82rc/fpm.d/demo.conf
+# a second app with the same folder (one site in tuimgmt) and one to leave out
+for a in client old; do
+  mkdir -p /etc/nginx-rc/conf.d/\$a.d /etc/nginx-rc/conf.d/\$a.domains.d
+  echo "include /etc/nginx-rc/conf.d/\$a.domains.d/*.conf;" > /etc/nginx-rc/conf.d/\$a.conf
+  sed "s/demo\\.d/\$a.d/g" /etc/nginx-rc/conf.d/demo.d/main.conf > /etc/nginx-rc/conf.d/\$a.d/main.conf
+  cp /etc/nginx-rc/conf.d/demo.d/proxy.conf /etc/nginx-rc/conf.d/\$a.d/
+  sed "s/demo\\.test/\$a.test/" /etc/nginx-rc/conf.d/demo.domains.d/demo.test.conf > /etc/nginx-rc/conf.d/\$a.domains.d/\$a.test.conf
+  sed "s/\\[demo\\]/[\$a]/" /etc/php82rc/fpm.d/demo.conf > /etc/php82rc/fpm.d/\$a.conf
+done
 printf '[mysqld]\nbind-address=0.0.0.0\n' > /etc/mysql/mariadb.conf.d/99-server.cnf
 mkdir -p /etc/fail2ban && printf '[DEFAULT]\nbanaction = iptables\n' > /etc/fail2ban/jail.local
 systemctl restart mariadb
@@ -81,8 +91,12 @@ active firewalld || fail "firewalld not running"
 get 80 | grep -q index.php || fail "RunCloud doesn't serve"
 
 echo "=== plan + stage"
+t import runcloud skip old | grep -qx "Left out: old" || fail skip
+t import runcloud skip nope 2>/dev/null && fail "skip takes an unknown name"
 t import runcloud | tee /tmp/rcc-plan.log | grep -q "to   $D  (php site" || { cat /tmp/rcc-plan.log; fail plan; }
 grep -q "uses Redis (QUEUE_CONNECTION)" /tmp/rcc-plan.log || fail "plan: Redis note"
+grep -q "one site for 2 RunCloud apps" /tmp/rcc-plan.log || { cat /tmp/rcc-plan.log; fail "plan: apps not joined"; }
+grep -q "old.test" /tmp/rcc-plan.log && fail "plan: skipped app"
 RPID=$(x systemctl show -p MainPID --value redis-server)
 t import runcloud stage > /tmp/rcc-stage.log 2>&1 || { tail -40 /tmp/rcc-stage.log; fail stage; }
 grep -q "skipped while RunCloud serves" /tmp/rcc-stage.log || fail "stage: no reload skipped"
@@ -94,6 +108,9 @@ active nginx-rc || fail "nginx-rc stopped by the stage"
 get 80 | grep -q index.php || fail "RunCloud doesn't serve after the stage"
 x test -f /etc/nginx/sites-available/demo.test.conf || fail "no vhost"
 active php8.3-fpm || active php8.4-fpm || active php8.5-fpm || fail "no PHP-FPM"
+[ "$(x ls /home/$U/htdocs)" = demo.test ] || fail "stage: not exactly one site folder"
+x test -e /etc/nginx/sites-available/client.test.conf && fail "stage: a site of its own for the second app"
+t import runcloud skip client 2>/dev/null && fail "skip after the stage"
 installed php8.3-imagick || fail "imagick not installed"
 [ "$(x stat -c %a /home/$U)" = 755 ] || fail "home mode changed while RunCloud serves"
 x sh -c "ls /var/lib/tuimgmt/runcloud/debs-new/nginx_*.deb /var/lib/tuimgmt/runcloud/debs-rollback/nginx-rc_*.deb /var/lib/tuimgmt/runcloud/debs-rollback/runcloud-agent_*.deb" >/dev/null || fail "packages not downloaded"
@@ -123,6 +140,8 @@ t import runcloud cutover > /tmp/rcc-cut.log 2>&1 || { tail -40 /tmp/rcc-cut.log
 installed nginx-rc && fail "nginx-rc still installed"
 active nginx || fail "nginx not running"
 get 80 | grep -q "demo-php 8\." || fail "the site doesn't answer through tuimgmt"
+client | grep -q "demo-php 8\." || fail "the joined app's name doesn't answer"
+grep -q "http://client.test/  200" /tmp/rcc-cut.log || fail "cutover: the second name isn't asked"
 [ "$(x stat -c %a /home/$U)" = 750 ] || fail "home mode"
 x sh -c 'ufw status | grep -q "Status: active"' || fail "ufw"
 active fail2ban || fail "fail2ban not running after the cutover (firewalld took it along?)"

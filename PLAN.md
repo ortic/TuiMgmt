@@ -357,6 +357,7 @@ Move a RunCloud server (Ubuntu, nginx-rc, apache2-rc, php*rc, distro MariaDB/Sup
 - [ ] Clean-up on the real server, once the site has run on tuimgmt for a while (rollback stays possible until then)
 - [x] Second real server (the second server, Ubuntu 24.04, MariaDB 10.11, app second-app-test), 2026-12-21: backup in /root/runcloud-backup-20261221, stage, check, cutover. Found: Laravel's cached config (`bootstrap/cache/config.php`) held the old folder's paths → 500 under open_basedir; `CopyFiles` now removes such cache files after every sync. Site commands/TUI while staged failed on the missing nginx → `baseRunner` uses the StageRunner in phase staged
 - [ ] Clean-up on the second server (rollback stays possible until then)
+- [x] Apps with the same folder become one site with all their domains (`runcloud.Merge`; seen: 21 apps for one Laravel project); `import runcloud skip/unskip <app|domain>…`; the plan checks the names' DNS; the cutover asks every name, not only the first
 ---
 
 ## 26. MySQL as an alternative to MariaDB (2026-12-20)
