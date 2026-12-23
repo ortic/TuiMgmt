@@ -43,7 +43,7 @@ func TestValidate(t *testing.T) {
 		{Domain: "a.ch", User: "shop", Type: PHP},
 		{Domain: "a.ch", User: "shop", Type: "cgi"},
 		{Domain: "a.ch", User: "shop", Type: Static, WebRoot: ".."},
-		{Domain: "a.ch", User: "shop", Type: Static, WebRoot: "a/b"},
+		{Domain: "a.ch", User: "shop", Type: Static, WebRoot: "a/../b"},
 		{Domain: "a.ch", Type: Redirect, Target: "https://b.ch", WebRoot: "dist"},
 	}
 	for _, s := range bad {

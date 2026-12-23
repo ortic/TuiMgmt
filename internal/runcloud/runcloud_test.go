@@ -175,8 +175,8 @@ func TestScanDistWebRoot(t *testing.T) {
 	}
 	deep := lms
 	deep.PublicPath = "app/public"
-	if _, _, err := deep.Site([]string{"8.3"}); err == nil {
-		t.Error("a web root deeper down should fail")
+	if s, _, err := deep.Site([]string{"8.3"}); err != nil || s.Public() != "/home/lms/htdocs/www.lms.example/app/public" {
+		t.Errorf("a web root deeper down: %+v %v", s, err)
 	}
 }
 
@@ -199,6 +199,43 @@ func TestHelpers(t *testing.T) {
 	} {
 		if got, ok := pickPHP(c.want, c.in); got != c.got || ok != c.ok {
 			t.Errorf("pickPHP(%s, %v) = %s %v", c.want, c.in, got, ok)
+		}
+	}
+}
+
+// A custom web app (location / filled in extra.d) is a proxy although
+// RunCloud keeps a PHP pool for it; a web root may be deeper than one folder.
+func TestScanCustomProxyAndDeepWebRoot(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"etc/nginx-rc/conf.d/hub.conf":                             "",
+		"etc/nginx-rc/conf.d/hub.d/main.conf":                      "root /home/hub/webapps/hub/public;\nlocation / { include /etc/nginx-rc/extra.d/hub.location.root.*.conf; }",
+		"etc/nginx-rc/conf.d/hub.domains.d/hub.example.com.conf":   "server {\n server_name hub.example.com;\n}\n",
+		"etc/nginx-rc/extra.d/hub.location.root.hub.conf":          "proxy_pass         http://localhost:8080;",
+		"etc/php85rc/fpm.d/hub.conf":                               "[hub]\nuser = hub\n",
+		"etc/nginx-rc/conf.d/lang.conf":                            "",
+		"etc/nginx-rc/conf.d/lang.d/main.conf":                     "root /home/lang/webapps/lang/web/public;\n",
+		"etc/nginx-rc/conf.d/lang.d/php.conf":                      "fastcgi_pass unix:/var/run/lang.sock;",
+		"etc/nginx-rc/conf.d/lang.domains.d/lang.example.com.conf": "server {\n server_name lang.example.com;\n}\n",
+		"etc/nginx-rc/extra.d/lang.location.main-before.x.conf":    "location /api/ { proxy_pass http://127.0.0.1:9000; }",
+		"etc/php85rc/fpm.d/lang.conf":                              "[lang]\nuser = lang\n",
+	})
+	apps, err := Scan(sys.NewRealFiles(root, t.TempDir()))
+	if err != nil || len(apps) != 2 {
+		t.Fatalf("%v %+v", err, apps)
+	}
+	hub, _, err := apps[0].Site([]string{"8.5"})
+	if err != nil || hub.Type != sites.Proxy || hub.Port != 8080 {
+		t.Errorf("hub: %+v %v", hub, err)
+	}
+	lang, _, err := apps[1].Site([]string{"8.5"})
+	if err != nil || lang.Type != sites.PHP || lang.Public() != "/home/lang/htdocs/lang.example.com/web/public" {
+		t.Errorf("lang: %+v %v", lang, err)
+	}
+	for _, bad := range []string{"../x", "web/..", "web//public", "/web", "web/", "web/.git"} {
+		lang.WebRoot = bad
+		if lang.Validate() == nil {
+			t.Errorf("web root %q is accepted", bad)
 		}
 	}
 }

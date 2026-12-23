@@ -184,6 +184,15 @@ func scanApp(f sys.Files, name string) App {
 		b, _ := f.ReadFile(path.Join(confDir, name+".d", n))
 		all += string(b) + "\n"
 	}
+	// RunCloud's "custom" web apps have no target of their own: the user's
+	// file for location / in extra.d says where requests go.
+	ext, _ := f.ReadDir(extraDir)
+	for _, n := range ext {
+		if strings.HasPrefix(n, name+".location.root.") && strings.HasSuffix(n, ".conf") {
+			b, _ := f.ReadFile(path.Join(extraDir, n))
+			all += string(b) + "\n"
+		}
+	}
 	d := directives(string(main))
 	if r := last(d["root"]); r != "" {
 		m := homeRoot.FindStringSubmatch(r)
@@ -293,6 +302,10 @@ func scanHome(f sys.Files, a *App) {
 	}); ok && a.Root != "" {
 		if b, err := ur.ReadUserFile(a.Root+"/.env", a.User); err == nil {
 			a.Env = parseEnv(string(b))
+		} else if i := strings.LastIndex(a.PublicPath, "/"); i > 0 { // web/public: the app is in web/
+			if b, err := ur.ReadUserFile(a.Root+"/"+a.PublicPath[:i]+"/.env", a.User); err == nil {
+				a.Env = parseEnv(string(b))
+			}
 		}
 	}
 	for _, k := range []string{"id_rsa", "id_ed25519", "id_ecdsa"} {
@@ -438,7 +451,7 @@ func (a App) Site(installed []string) (sites.Site, []string, error) {
 	}
 	s := sites.Site{Domain: domains[0], Aliases: domains[1:], User: a.User, UploadMB: a.UploadMB, MemoryMB: a.MemoryMB}
 	if a.PublicPath != "" && a.PublicPath != "public" {
-		s.WebRoot = a.PublicPath // a folder deeper down fails Validate below
+		s.WebRoot = a.PublicPath
 	}
 	switch a.Stack {
 	case Hybrid, Native:

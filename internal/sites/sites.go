@@ -85,8 +85,8 @@ func (s Site) RedirectCode() int {
 	return 301
 }
 
-// webRootName is a folder right in the site's folder, not . or ..
-var webRootName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
+// webRootName is a folder in the site's folder (dist, web/public), never . or ..
+var webRootName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$`)
 
 // Dir is the site's folder; Public, AppDir and EnvFile are in it.
 func (s Site) Dir() string { return "/home/" + s.User + "/htdocs/" + s.Domain }
@@ -165,7 +165,7 @@ func (s Site) Validate() error {
 		return err
 	}
 	if s.WebRoot != "" && (!webRootName.MatchString(s.WebRoot) || !s.HasFiles()) {
-		return fmt.Errorf("web root %q: a folder name in the site's folder (letters, digits, . _ -)", s.WebRoot)
+		return fmt.Errorf("web root %q: a folder in the site's folder, e.g. dist or web/public (letters, digits, . _ -)", s.WebRoot)
 	}
 	if s.Prog != "" {
 		if err := validate.Program(s.Prog); err != nil {
