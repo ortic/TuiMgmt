@@ -3,11 +3,14 @@ package certs
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"math"
 	"net"
 	"os"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -155,6 +158,36 @@ func (m *Manager) List(ctx context.Context) ([]Cert, error) {
 	}
 	return cs, nil
 }
+
+// Installed reads the certificates from /etc/letsencrypt/live, without
+// certbot: `certbot certificates` holds certbot's lock while it runs, and
+// what is asked for often (tuimgmt status) must not make a renewal fail.
+func (m *Manager) Installed() []Cert {
+	names, err := m.F.ReadDir(liveDir)
+	if err != nil {
+		return nil
+	}
+	var out []Cert
+	for _, n := range names {
+		p := path.Join(liveDir, n, "cert.pem")
+		b, err := m.F.ReadFile(p)
+		if err != nil {
+			continue // the README certbot puts there
+		}
+		block, _ := pem.Decode(b)
+		if block == nil {
+			continue
+		}
+		c, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			continue
+		}
+		out = append(out, Cert{Name: n, Domains: c.DNSNames, Expiry: c.NotAfter, Path: p, DNS: m.UsesDNS(n)})
+	}
+	return out
+}
+
+const liveDir = "/etc/letsencrypt/live"
 
 // CheckDNS makes sure every name resolves to an address of this server, so
 // that Let's Encrypt's HTTP check can reach it.

@@ -40,6 +40,13 @@ KINDS = [
     (r"tuimgmt-linux-amd64", "Binary, amd64"),
     (r"tuimgmt-linux-arm64", "Binary, arm64"),
 ]
+# Files that releases before tuimgmt-fleet don't have.
+OPTIONAL = [
+    (r"tuimgmt-fleet-darwin-arm64", "tuimgmt-fleet for your computer, macOS (Apple silicon)"),
+    (r"tuimgmt-fleet-darwin-amd64", "tuimgmt-fleet for your computer, macOS (Intel)"),
+    (r"tuimgmt-fleet-linux-amd64", "tuimgmt-fleet for your computer, Linux amd64"),
+    (r"tuimgmt-fleet-linux-arm64", "tuimgmt-fleet for your computer, Linux arm64"),
+]
 CHECKSUMS = "SHA256SUMS"
 
 
@@ -65,8 +72,10 @@ def classify(assets):
     """[(label, asset)] in the page's order, and the problems found."""
     found, problems = [], []
     used = {CHECKSUMS}
-    for pattern, label in KINDS:
+    for pattern, label in KINDS + OPTIONAL:
         match = [a for a in assets if re.fullmatch(pattern, a["name"])]
+        if not match and (pattern, label) in OPTIONAL:
+            continue
         if len(match) != 1:
             problems.append(f"{len(match)} files match {pattern}")
             continue

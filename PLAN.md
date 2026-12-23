@@ -12,7 +12,7 @@ Most web apps will be **Rust binaries** behind nginx as a **reverse proxy**. PHP
 |---|---|
 | Language | **Go** with [Bubble Tea](https://github.com/charmbracelet/bubbletea), Bubbles and Lip Gloss. One static binary, nothing else to install on the server |
 | How it is started | `ssh -t server sudo tuimgmt`. No daemon and no open port; it uses SSH authentication |
-| Scope | **One server**, the one it runs on. No managing of several servers from one place |
+| Scope | **One server**, the one it runs on. `tuimgmt-fleet` on the admin's computer only lists servers and opens their TUI over SSH (section 31) |
 | Privileges | Runs as root (via sudo) and refuses to start otherwise |
 | Target OS | Debian 12 (bookworm) and Debian 13 (trixie); Ubuntu 24.04 (noble) and 26.04 (resolute), amd64 + arm64. Not Ubuntu 22.04: its nginx 1.18 has no `ssl_reject_handshake` |
 | Database | **MariaDB** from Debian (optional since 2026-12-17; PostgreSQL instead or as well) |
@@ -404,6 +404,16 @@ Move a RunCloud server (Ubuntu, nginx-rc, apache2-rc, php*rc, distro MariaDB/Sup
 - [ ] Containers in the Dashboard / audit (published ports not on 127.0.0.1, containers tuimgmt doesn't know); `docker image prune` in Settings
 - [ ] Streaming a large image from stdin to `docker load` instead of reading it into memory
 - [ ] Rootless Docker per site user
+
+## 31. Several servers: tuimgmt-fleet (2026-12-23)
+
+- [x] `tuimgmt status [--json]` (`internal/status`: the format, shared; certificates read from their files, because certbot's lock would get in the way of a renewal)
+- [x] `cmd/tuimgmt-fleet`, a separate program for the admin's computer (Linux, macOS): list with details, search by site, add with a first try, remove, install, sudo rule for the status, shell, open; CLI `add|rm|list|status|open`
+- [x] `internal/uikit`: colors and text helpers of both programs
+- [x] Tests: `internal/fleet`, `internal/fleetui`, `test/itest-fleet.sh V`
+- [ ] The same command on several servers (update, unban, SSH keys): one after the other, stop at the first failure, nothing destructive
+- [ ] Moving or copying a site to another server (on top of the backups)
+- [ ] Website: a section about it with a screenshot, once it is released
 
 ## Milestones
 

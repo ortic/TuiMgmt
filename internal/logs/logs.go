@@ -17,9 +17,9 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"unicode"
 
 	"tuimgmt/internal/sys"
+	"tuimgmt/internal/uikit"
 )
 
 // Source is one log: a file or a journalctl query.
@@ -276,36 +276,8 @@ func split(b []byte) []string {
 	return lines
 }
 
-// Clean makes a log line safe to print: no escape sequences or other
-// control characters (a log can contain anything a client sent), tabs
-// become spaces.
-func Clean(s string) string {
-	s = strings.TrimSuffix(s, "\r")
-	ok := true
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == unicode.ReplacementChar {
-			ok = false
-			break
-		}
-	}
-	if ok {
-		return s
-	}
-	var b strings.Builder
-	for _, r := range s {
-		switch {
-		case r == '\t':
-			b.WriteString("    ")
-		case r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0):
-			b.WriteRune('·')
-		case r == unicode.ReplacementChar:
-			b.WriteRune('?')
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
+// Clean makes a log line safe to print (see uikit.Clean).
+func Clean(s string) string { return uikit.Clean(s) }
 
 // Journal returns the last n entries of a journalctl query and the cursor
 // to continue from.

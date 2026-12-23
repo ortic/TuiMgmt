@@ -139,7 +139,7 @@ var locks = map[string]bool{
 }
 
 // unlocked commands never take the change lock in main (see changes' comment).
-var unlocked = []string{"setup", "db", "update"}
+var unlocked = []string{"setup", "db", "update", "status"}
 
 func TestEverySubcommandIsClassified(t *testing.T) {
 	d := dispatch(t)

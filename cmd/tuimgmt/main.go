@@ -46,6 +46,7 @@ const overview = `tuimgmt manages this Debian server: start it without arguments
 
   setup      install and configure nginx, Supervisor, certbot, ufw, fail2ban, MariaDB or MySQL (optional)
              (--php, --postgres, --redis)
+  status     the server at a glance: load, disk, sites, apps, problems, updates (--json for scripts and tuimgmt-fleet)
   site       sites: add, list, edit, rm, https, php, limits, nginx, attach a database/Redis
   app        apps (Supervisor): list, start/stop/restart, deploy (from a file or stdin), rollback, queue, edit
   task       scheduled tasks of a site (systemd timers), e.g. the Laravel scheduler
@@ -88,9 +89,9 @@ func run() error {
 		return err
 	}
 	if len(os.Args) > 1 {
-		sub := map[string]func([]string) error{"setup": runSetup, "site": runSite, "app": runApp, "cert": runCert, "fw": runFW, "ban": runBan, "db": runDB, "user": runUser, "sftp": runSFTP, "php": runPHP, "settings": runSettings, "update": runUpdate, "backup": runBackup, "alerts": runAlerts, "task": runTask, "repair": runRepair, "import": runImport, "audit": runAudit, "storage": runStorage}[os.Args[1]]
+		sub := map[string]func([]string) error{"setup": runSetup, "site": runSite, "app": runApp, "cert": runCert, "fw": runFW, "ban": runBan, "db": runDB, "user": runUser, "sftp": runSFTP, "php": runPHP, "settings": runSettings, "update": runUpdate, "backup": runBackup, "alerts": runAlerts, "task": runTask, "repair": runRepair, "import": runImport, "audit": runAudit, "storage": runStorage, "status": runStatus}[os.Args[1]]
 		if sub != nil {
-			if len(os.Args) == 2 && !slices.Contains([]string{"setup", "update", "repair"}, os.Args[1]) {
+			if len(os.Args) == 2 && !slices.Contains([]string{"setup", "update", "repair", "status"}, os.Args[1]) {
 				return sub(nil) // its usage
 			}
 			if !sys.IsRoot() && !slices.Contains(os.Args, "--dry-run") && !slices.Contains(os.Args, "list") {

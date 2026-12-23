@@ -29,7 +29,7 @@ var reads = map[string][]string{
 }
 
 // changes tells whether a command needs the change lock. Not here: setup
-// (takes it itself), db (single statements, dumps) and update.
+// (takes it itself), db (single statements, dumps), update and status (reads).
 func changes(cmd string, args []string) bool {
 	if slices.ContainsFunc(args, func(a string) bool {
 		return slices.Contains([]string{"-h", "-help", "--help", "-dry-run", "--dry-run", "--dry-run=true"}, a)

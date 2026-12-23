@@ -17,7 +17,7 @@ configuration. This guide is for people and AI assistants working on the server.
   the vhost; nginx -t checks them first.
 - Every command runs as root (sudo). Most take --dry-run: run that first; it
   prints what would change and changes nothing.
-- Commands that only read: site list, app list, cert list, fw list, ban list,
+- Commands that only read: status (the server at a glance, --json), site list, app list, cert list, fw list, ban list,
   user list, db list, backup list, storage list, settings list, audit show.
 - Interactive use: sudo tuimgmt (the TUI; over SSH: ssh -t <server> sudo tuimgmt).
   From scripts and assistants, use the commands below.

@@ -22,7 +22,7 @@ More, with what each screen does: [docs/screenshots.md](docs/screenshots.md).
 Needs Go 1.26 or later.
 
 ```
-make build       # bin/tuimgmt (static, linux/amd64 of the build machine)
+make build       # bin/tuimgmt and bin/tuimgmt-fleet for this machine
 make build-all   # bin/tuimgmt-linux-amd64, bin/tuimgmt-linux-arm64
 make test
 make lint
@@ -78,6 +78,28 @@ Host myserver-admin
 ```
 
 Log in as your own user with sudo, not as root: tuimgmt knows you from `SUDO_USER` and won't let you lock yourself out (your SSH port in the firewall, your account, sudo and last SSH key). Only one TUI runs at a time, and changes wait for each other: a command like `tuimgmt site add` waits up to two minutes while another one, or the TUI, changes something. Quitting the TUI while a change runs needs a second `q`. Every change is written to `/var/log/tuimgmt.log` with who made it and from which address.
+
+## Several servers: tuimgmt-fleet
+
+`tuimgmt-fleet` is a second program, for **your own computer** (Linux or macOS). It lists your servers with load, memory, disk, sites, apps, certificates, pending updates and problems, and `enter` opens tuimgmt on one of them; quitting it brings you back to the list. It only uses your `ssh` (config, keys, known hosts): the servers need nothing but tuimgmt, don't know about each other, and no port is opened.
+
+Download `tuimgmt-fleet-<darwin|linux>-<arm64|amd64>` from a release, `chmod +x` it and put it into your PATH as `tuimgmt-fleet`; or `make build` (`bin/tuimgmt-fleet`).
+
+```
+tuimgmt-fleet                                      # the list; a adds a server, ? shows all keys
+tuimgmt-fleet add web1 --name shop --group production   # web1: an alias from ~/.ssh/config, or user@host
+tuimgmt-fleet status [name…] [--json]              # for scripts; exit code 1 when a server needs attention
+tuimgmt-fleet open shop
+tuimgmt-fleet rm shop                              # off the list; nothing changes on the server
+```
+
+- **The list** is `~/.config/tuimgmt/fleet.toml` (`[[server]]` with `ssh`, `name`, `group`). Address, port, user and key stay in `~/.ssh/config`.
+- **SSH** must work without a question: key in the agent, host key known. `s` opens a shell, also to accept a host key once. After a refused login a server isn't asked again until you press `r`, so that its fail2ban doesn't ban you. An entry with `RemoteCommand sudo tuimgmt` (above) works too.
+- **sudo**: the list is refreshed every 2 minutes, so asking for the status must not need a password. When it does, `p` writes this rule to `/etc/sudoers.d/tuimgmt-fleet` on the server (it allows reading the status, nothing else): `anna ALL=(root) NOPASSWD: /usr/local/bin/tuimgmt status --json`. Opening tuimgmt still asks for the password.
+- **`/`** finds a server by its name, its group or one of its sites.
+- **`i`** installs the newest release on a server without tuimgmt and starts its setup.
+
+It reads `tuimgmt status --json`, which you can use for your own monitoring as well; the servers need a tuimgmt that has it (`sudo tuimgmt update`).
 
 ## Releases
 
@@ -433,6 +455,7 @@ test/itest-restic.sh 13          # restic: local and sftp repository, incrementa
 test/itest-storage.sh 13         # /home, MariaDB files and backups moved to another disk (loop-mounted ext4) and back (after itest.sh --php)
 test/itest-pgredis.sh 13         # PostgreSQL and Redis: isolation between sites, backup, attach (after itest.sh)
 test/itest-alerts.sh 13          # alerts to a test webhook: once per problem, resolved, retry (after itest.sh)
+test/itest-fleet.sh 13           # tuimgmt status, tuimgmt-fleet over SSH: sudo rule, errors, the TUI in tmux (after itest.sh)
 test/itest-tasks.sh 13           # scheduled tasks: user, folder, .env, timer, failure → alert (after itest.sh)
 test/itest-auth.sh 13            # password protection and allowed IPs: 401/403/200, acme passes, users, off (after itest.sh)
 test/itest-redirect.sh 13        # redirect sites: path kept/dropped, 301/302, no user, injection refused (after itest.sh)
