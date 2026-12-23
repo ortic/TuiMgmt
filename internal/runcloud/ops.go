@@ -12,6 +12,7 @@ import (
 	"tuimgmt/internal/bootstrap"
 	"tuimgmt/internal/fail2ban"
 	"tuimgmt/internal/mariadb"
+	"tuimgmt/internal/redis"
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/sys"
 	"tuimgmt/internal/validate"
@@ -74,6 +75,7 @@ func (im *Importer) ready() []Planned {
 func (im *Importer) options(staged bool) bootstrap.Options {
 	o := im.Options
 	o.Staged, o.Firewall = staged, true
+	o.RedisShared = true // the apps don't have their own Redis users yet
 	// the server keeps the database server RunCloud installed: never
 	// MariaDB next to a MySQL (or the reverse), whatever the caller chose
 	if fl := mariadb.Detect(im.F); fl != nil {
@@ -529,6 +531,9 @@ func (im *Importer) Cutover(ctx context.Context) (err error) {
 	}
 	if len(bad) > 0 {
 		return fmt.Errorf("sites don't answer: %s", strings.Join(bad, "; "))
+	}
+	if redis.NewManager(im.R, im.F).Shared() {
+		im.log("Redis still lets every app in without an account, as before. Give the apps their own (tuimgmt site attach <domain> redis), then: tuimgmt settings redis shared off")
 	}
 	st.Phase = PhaseCutover
 	return st.Save(im.F)

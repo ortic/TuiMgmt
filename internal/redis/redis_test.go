@@ -11,7 +11,7 @@ import (
 )
 
 func TestACLRoundTrip(t *testing.T) {
-	acl := RenderACL("aa", []User{{Name: "shop", Hash: "bb"}, {Name: "blog", Hash: "cc"}})
+	acl := RenderACL(defaultOff, "aa", []User{{Name: "shop", Hash: "bb"}, {Name: "blog", Hash: "cc"}})
 	if !strings.HasPrefix(acl, "user default off\nuser tuimgmt on #aa ~* &* +@all\nuser blog on #cc resetchannels ~blog:* &blog:* +@all -@dangerous -function -script|flush -script|kill -scan -randomkey -dbsize -pubsub|channels") {
 		t.Errorf("acl:\n%s", acl)
 	}
@@ -34,7 +34,7 @@ func TestSetupDrop(t *testing.T) {
 	os.MkdirAll(filepath.Join(root, "etc/tuimgmt"), 0o700)
 	os.MkdirAll(filepath.Join(root, "etc/redis"), 0o755)
 	os.WriteFile(filepath.Join(root, PassFile), []byte("adminpw\n"), 0o600)
-	os.WriteFile(filepath.Join(root, ACLFile), []byte(RenderACL(hash("adminpw"), nil)), 0o640)
+	os.WriteFile(filepath.Join(root, ACLFile), []byte(RenderACL(defaultOff, hash("adminpw"), nil)), 0o640)
 	pw, err := m.SetupForSite(context.Background(), "shop_ch")
 	if err != nil {
 		t.Fatal(err)
@@ -80,5 +80,71 @@ func TestRefresh(t *testing.T) {
 	}
 	if ch, err := m.Refresh(context.Background()); err != nil || ch {
 		t.Errorf("second refresh: %v %v", ch, err)
+	}
+}
+
+func TestShared(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ conf, line string }{
+		{"port 6379\n# requirepass foobared\n", "user default on nopass ~* &* +@all"},
+		{"requirepass \"s3cret\"\n", "user default on #" + hash("s3cret") + " ~* &* +@all"},
+	} {
+		root := t.TempDir()
+		r := &sys.FakeRunner{}
+		r.Default(sys.Result{})
+		m := NewManager(r, sys.NewRealFiles(root, ""))
+		for p, c := range map[string]string{Binary: "", Conf: tc.conf, PassFile: "adminpw\n"} {
+			os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o755)
+			os.WriteFile(filepath.Join(root, p), []byte(c), 0o600)
+		}
+		first := func() string {
+			b, _ := os.ReadFile(filepath.Join(root, ACLFile))
+			l, _, _ := strings.Cut(string(b), "\n")
+			return l
+		}
+		if err := m.Install(ctx, true); err != nil || first() != tc.line {
+			t.Fatalf("install: %v %q", err, first())
+		}
+		// Whatever writes the file later keeps it.
+		if _, err := m.SetupForSite(ctx, "shop"); err != nil || first() != tc.line {
+			t.Errorf("attach: %v %q", err, first())
+		}
+		if ch, err := m.Refresh(ctx); err != nil || ch || first() != tc.line {
+			t.Errorf("refresh: %v %v %q", ch, err, first())
+		}
+		if err := m.Install(ctx, false); err != nil || first() != tc.line {
+			t.Errorf("install again: %v %q", err, first())
+		}
+		if err := m.SetShared(ctx, false); err != nil || m.Shared() || first() != defaultOff {
+			t.Errorf("off: %v %q", err, first())
+		}
+		if !strings.Contains(strings.Join(r.Calls(), "\n"), "CLIENT KILL USER default") {
+			t.Error("open connections stay")
+		}
+		// Turned off, an import's setup doesn't open it again.
+		if err := m.Install(ctx, true); err != nil || m.Shared() {
+			t.Errorf("reopened: %v", err)
+		}
+		if us, _ := m.Users(); len(us) != 1 {
+			t.Errorf("users %+v", us)
+		}
+		if err := m.SetShared(ctx, true); err != nil || first() != tc.line {
+			t.Errorf("on: %v %q", err, first())
+		}
+	}
+}
+
+func TestInstallTurnsTheDefaultUserOff(t *testing.T) {
+	root := t.TempDir()
+	r := &sys.FakeRunner{}
+	r.Default(sys.Result{})
+	m := NewManager(r, sys.NewRealFiles(root, ""))
+	for _, p := range []string{Binary, Conf} {
+		os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o755)
+		os.WriteFile(filepath.Join(root, p), nil, 0o600)
+	}
+	os.MkdirAll(filepath.Join(root, "etc/tuimgmt"), 0o700)
+	if err := m.Install(context.Background(), false); err != nil || m.Shared() {
+		t.Errorf("%v %v", err, m.Shared())
 	}
 }

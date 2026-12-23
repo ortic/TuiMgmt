@@ -338,7 +338,22 @@ func scanHome(f sys.Files, a *App) {
 	}
 }
 
+// redisKeys are the .env settings of Laravel that can say "redis".
+var redisKeys = []string{"QUEUE_CONNECTION", "QUEUE_DRIVER", "CACHE_STORE", "CACHE_DRIVER", "SESSION_DRIVER", "BROADCAST_CONNECTION", "BROADCAST_DRIVER"}
+
 func scanExtras(f sys.Files, a *App) {
+	var rk []string
+	for _, k := range redisKeys {
+		if a.Env[k] == "redis" {
+			rk = append(rk, k)
+		}
+	}
+	if a.Env["REDIS_URL"] != "" {
+		rk = append(rk, "REDIS_URL")
+	}
+	if len(rk) > 0 {
+		a.Notes = append(a.Notes, "uses Redis ("+strings.Join(rk, ", ")+"): it keeps its access; after the cutover give it its own account with tuimgmt site attach (README: Moving a server off RunCloud)")
+	}
 	files, _ := f.ReadDir(extraDir)
 	for _, n := range files {
 		if strings.HasPrefix(n, a.Name+".") {

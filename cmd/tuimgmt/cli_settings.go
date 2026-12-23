@@ -127,6 +127,7 @@ func runSettings(args []string) error {
   mysql on                    the same with Ubuntu's MySQL instead (Ubuntu only; not next to MariaDB)
   postgres on                 install PostgreSQL (sites get a database with --pg)
   redis on                    install Redis (sites get a user with --redis); again: repair its ACL setup
+  redis shared on|off         let apps in without a site's user (on after a RunCloud import)
   docker on                   install Docker (apps as images: site add --docker <image>); again: repair its set-up`)
 	if len(args) == 0 {
 		return usage
@@ -161,7 +162,11 @@ func runSettings(args []string) error {
 			fmt.Printf("postgres      %s\n", pg.Version(ctx))
 		}
 		if rd := redis.NewManager(r, f); rd.Installed() {
-			fmt.Printf("redis         %s\n", rd.Version(ctx))
+			shared := ""
+			if rd.Shared() {
+				shared = "  (shared: apps get in without a site's user)"
+			}
+			fmt.Printf("redis         %s%s\n", rd.Version(ctx), shared)
 		}
 		if dk := docker.NewManager(r, f); dk.Installed() {
 			fmt.Printf("docker        %s\n", dk.Version(ctx))
@@ -188,6 +193,10 @@ func runSettings(args []string) error {
 		}
 		err = bootstrap.SetAutoUpdates(ctx, e, arg(0) == "on")
 	case "mariadb", "mysql", "postgres", "redis", "docker":
+		if args[0] == "redis" && arg(0) == "shared" && (arg(1) == "on" || arg(1) == "off") {
+			err = bootstrap.SetRedisShared(ctx, e, arg(1) == "on")
+			break
+		}
 		if arg(0) != "on" {
 			return usage
 		}

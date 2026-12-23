@@ -5,6 +5,9 @@
 // whose password is in a root-only file and reaches redis-cli through the
 // environment, never the command line. tuimgmt writes the whole ACL file
 // (password hashes only) and makes Redis load it.
+//
+// On a server moved from RunCloud the default user stays on ("shared")
+// until every app has its own user; its line in the ACL file says so.
 package redis
 
 import (
@@ -122,10 +125,70 @@ func parseACL(s string) []User {
 	return out
 }
 
-// RenderACL is the ACL file: default off, the admin, the site users.
-func RenderACL(adminHash string, users []User) string {
+const defaultOff = "user default off"
+
+// defaultLine is the ACL file's line of the default user: "off", or what
+// lets apps in without a site's user (Shared).
+func (m *Manager) defaultLine() string {
+	b, _ := m.F.ReadFile(ACLFile)
+	for l := range strings.SplitSeq(string(b), "\n") {
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, "user default on ") {
+			return l
+		}
+	}
+	return defaultOff
+}
+
+// sharedLine lets the default user do what it may without an ACL file:
+// everything, with redis.conf's requirepass if it has one (Redis ignores
+// requirepass once there is an ACL file).
+func (m *Manager) sharedLine() string {
+	auth := "nopass"
+	b, _ := m.F.ReadFile(Conf)
+	for l := range strings.SplitSeq(string(b), "\n") {
+		f := strings.Fields(l)
+		if len(f) != 2 || !strings.EqualFold(f[0], "requirepass") {
+			continue
+		}
+		pw := f[1]
+		if len(pw) >= 2 && (pw[0] == '"' || pw[0] == '\'') && pw[len(pw)-1] == pw[0] {
+			pw = pw[1 : len(pw)-1]
+		}
+		if auth = "nopass"; pw != "" {
+			auth = "#" + hash(pw)
+		}
+	}
+	return "user default on " + auth + " ~* &* +@all"
+}
+
+// Shared tells whether apps get in without a site's user.
+func (m *Manager) Shared() bool { return m.defaultLine() != defaultOff }
+
+// SetShared turns the access without a site's user on or off.
+func (m *Manager) SetShared(ctx context.Context, on bool) error {
+	users, err := m.Users()
+	if err != nil {
+		return fmt.Errorf("redis isn't set up by tuimgmt (%w)", err)
+	}
+	if on == m.Shared() {
+		return nil
+	}
+	line := defaultOff
+	if on {
+		line = m.sharedLine()
+	}
+	if _, err := m.writeACL(ctx, line, users, true); err != nil || on {
+		return err
+	}
+	// Turning a user off leaves its open connections as they are.
+	_, err = m.cli(ctx, false, "CLIENT", "KILL", "USER", "default")
+	return err
+}
+
+// RenderACL is the ACL file: the default user's line, the admin, the site users.
+func RenderACL(defaultLine, adminHash string, users []User) string {
 	var b strings.Builder
-	b.WriteString("user default off\n")
+	b.WriteString(defaultLine + "\n")
 	fmt.Fprintf(&b, "user %s on #%s ~* &* +@all\n", Admin, adminHash)
 	slices.SortFunc(users, func(a, b User) int { return strings.Compare(a.Name, b.Name) })
 	for _, u := range users {
@@ -135,17 +198,12 @@ func RenderACL(adminHash string, users []User) string {
 }
 
 // writeACL writes the file (root:redis, 640) and makes Redis load it.
-func (m *Manager) writeACL(ctx context.Context, users []User, load bool) error {
-	_, err := m.writeACLChanged(ctx, users, load)
-	return err
-}
-
-func (m *Manager) writeACLChanged(ctx context.Context, users []User, load bool) (bool, error) {
+func (m *Manager) writeACL(ctx context.Context, defaultLine string, users []User, load bool) (bool, error) {
 	pw, err := m.F.ReadFile(PassFile)
 	if err != nil {
 		return false, err
 	}
-	changed, err := m.F.WriteFile(ACLFile, []byte(RenderACL(hash(strings.TrimSpace(string(pw))), users)), 0o640)
+	changed, err := m.F.WriteFile(ACLFile, []byte(RenderACL(defaultLine, hash(strings.TrimSpace(string(pw))), users)), 0o640)
 	if err != nil {
 		return false, err
 	}
@@ -163,10 +221,10 @@ func (m *Manager) Refresh(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if old, _ := m.F.ReadFile(ACLFile); string(old) == RenderACL(hash(strings.TrimSpace(string(pw))), users) {
+	if old, _ := m.F.ReadFile(ACLFile); string(old) == RenderACL(m.defaultLine(), hash(strings.TrimSpace(string(pw))), users) {
 		return false, nil
 	}
-	return m.writeACLChanged(ctx, users, true)
+	return m.writeACL(ctx, m.defaultLine(), users, true)
 }
 
 func (m *Manager) ownAndLoad(ctx context.Context, load bool) error {
@@ -182,8 +240,14 @@ func (m *Manager) ownAndLoad(ctx context.Context, load bool) error {
 }
 
 // Install installs Redis, turns the passwordless default user off and
-// restarts it with tuimgmt's ACL file. Site users already in it stay.
-func (m *Manager) Install(ctx context.Context) error {
+// restarts it with tuimgmt's ACL file. Site users already in it stay, and
+// so does the default user if it is on (Shared). keepShared leaves it on in
+// a Redis that apps use already and tuimgmt sets up for the first time.
+func (m *Manager) Install(ctx context.Context, keepShared bool) error {
+	def := m.defaultLine()
+	if keepShared && m.Installed() && !m.F.Exists(ACLFile) {
+		def = m.sharedLine()
+	}
 	if !m.Installed() {
 		m.log("$ apt-get install -y redis-server")
 		if _, err := m.R.Exec(ctx, "apt-get", "install", "-y", "-q", "redis-server"); err != nil {
@@ -196,7 +260,7 @@ func (m *Manager) Install(ctx context.Context) error {
 		}
 	}
 	users, _ := m.Users()
-	if err := m.writeACL(ctx, users, false); err != nil {
+	if _, err := m.writeACL(ctx, def, users, false); err != nil {
 		return err
 	}
 	if _, err := m.F.WriteFile(Include, []byte("# written by tuimgmt\naclfile "+ACLFile+"\n"), 0o644); err != nil {
@@ -263,7 +327,8 @@ func (m *Manager) SetupForSite(ctx context.Context, name string) (string, error)
 		return "", fmt.Errorf("a Redis user %s exists already", name)
 	}
 	pw := mariadb.Password()
-	return pw, m.writeACL(ctx, append(users, User{Name: name, Hash: hash(pw)}), true)
+	_, err = m.writeACL(ctx, m.defaultLine(), append(users, User{Name: name, Hash: hash(pw)}), true)
+	return pw, err
 }
 
 // DropForSite removes the user and deletes its keys.
@@ -276,7 +341,7 @@ func (m *Manager) DropForSite(ctx context.Context, name string) error {
 		return err
 	}
 	users = slices.DeleteFunc(users, func(u User) bool { return u.Name == name })
-	if err := m.writeACL(ctx, users, true); err != nil {
+	if _, err := m.writeACL(ctx, m.defaultLine(), users, true); err != nil {
 		return err
 	}
 	m.log("$ redis-cli --scan --pattern '%s:*' | redis-cli unlink", name)

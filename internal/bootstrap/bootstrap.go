@@ -37,13 +37,14 @@ type Options struct {
 	MySQL       bool     // with MariaDB: Ubuntu's MySQL instead (Ubuntu only; a server keeps the one it has)
 	Postgres    bool     // install PostgreSQL (Debian's)
 	Redis       bool     // install Redis (Debian's), with ACL users per site
+	RedisShared bool     // a Redis apps use already keeps letting them in without a site's user (RunCloud import)
 	Firewall    bool
 	AutoUpdates bool
 	Email       string // for Let's Encrypt; may be empty
 	// Staged prepares a server whose web server is still another one's
 	// (a RunCloud import): nginx's configuration without the nginx package
-	// (nginx-common only), nothing started on 80/443, no firewall, MariaDB
-	// or fail2ban changes. A setup without it finishes the job.
+	// (nginx-common only), nothing started on 80/443, no firewall, MariaDB,
+	// Redis or fail2ban changes. A setup without it finishes the job.
 	Staged bool
 }
 
@@ -187,7 +188,7 @@ func Steps(o Options) []Step {
 	if o.Postgres {
 		s = append(s, Step{"Install PostgreSQL", stepPostgres})
 	}
-	if o.Redis {
+	if o.Redis && !o.Staged {
 		s = append(s, Step{"Install Redis", stepRedis})
 	}
 	s = append(s,
@@ -807,7 +808,14 @@ func InstallPostgres(ctx context.Context, e *Env) error {
 func InstallRedis(ctx context.Context, e *Env) error {
 	rd := redis.NewManager(e.Runner, e.Files)
 	rd.Log = e.Log
-	return rd.Install(ctx)
+	return rd.Install(ctx, false)
+}
+
+// SetRedisShared turns Redis's access without a site's user on or off.
+func SetRedisShared(ctx context.Context, e *Env, on bool) error {
+	rd := redis.NewManager(e.Runner, e.Files)
+	rd.Log = e.Log
+	return rd.SetShared(ctx, on)
 }
 
 // InstallDocker installs Docker for container apps (Settings, `tuimgmt
@@ -827,13 +835,13 @@ func stepPostgres(ctx context.Context, e *Env, _ Options) (bool, error) {
 	return true, pg.Install(ctx)
 }
 
-func stepRedis(ctx context.Context, e *Env, _ Options) (bool, error) {
+func stepRedis(ctx context.Context, e *Env, o Options) (bool, error) {
 	rd := redis.NewManager(e.Runner, e.Files)
 	rd.Log = e.Log
 	if rd.Installed() && e.Files.Exists(redis.ACLFile) {
 		return rd.Refresh(ctx) // newer rules from an update of tuimgmt
 	}
-	return true, rd.Install(ctx)
+	return true, rd.Install(ctx, o.RedisShared)
 }
 
 func stepAutoUpdates(ctx context.Context, e *Env, _ Options) (bool, error) {
