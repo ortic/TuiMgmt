@@ -11,7 +11,7 @@ import (
 )
 
 func TestParse(t *testing.T) {
-	if l := ParseJailList("Status\n|- Number of jail:\t3\n`- Jail list:\tnginx-botsearch, nginx-http-auth, sshd\n"); strings.Join(l, ",") != "nginx-botsearch,nginx-http-auth,sshd" {
+	if l := ParseJailList("Status\n|- Number of jail:\t3\n`- Jail list:\ttuimgmt-probes, nginx-http-auth, sshd\n"); strings.Join(l, ",") != "tuimgmt-probes,nginx-http-auth,sshd" {
 		t.Fatal(l)
 	}
 	j := ParseJail("sshd", `Status for the jail: sshd
@@ -100,5 +100,42 @@ func TestNginxJailsReadFiles(t *testing.T) {
 	}
 	if c, ok := ParseConfig(out); !ok || !c.Enabled["nginx-http-auth"] {
 		t.Errorf("not read back: %+v", c)
+	}
+}
+
+func TestProbesJailReplacesBotsearch(t *testing.T) {
+	for _, on := range []string{"true", "false"} {
+		c, ok := ParseConfig("[DEFAULT]\nbantime = 1h\nfindtime = 10m\nmaxretry = 5\n[nginx-botsearch]\nenabled = " + on + "\n")
+		if !ok || c.Enabled[ProbesJail] != (on == "true") {
+			t.Errorf("botsearch %s: %+v", on, c)
+		}
+		if out := string(Render(c)); strings.Contains(out, "botsearch") || !strings.Contains(out, "[tuimgmt-probes]\nenabled = "+on) {
+			t.Errorf("botsearch %s:\n%s", on, out)
+		}
+	}
+	// The jail's own times aren't taken for the general ones.
+	if c, _ := ParseConfig(string(Render(DefaultConfig(nil)))); c.BanTime != "1h" || c.MaxRetry != 5 {
+		t.Errorf("%+v", c)
+	}
+}
+
+func TestApplyWritesFilter(t *testing.T) {
+	root := t.TempDir()
+	f := &sys.FakeRunner{}
+	f.Default(sys.Result{})
+	f.On("fail2ban-client --test", sys.Result{ExitCode: 1, Stderr: "bad"})
+	m := &Manager{R: f, F: sys.NewRealFiles(root, "")}
+	if err := m.Apply(context.Background(), DefaultConfig(nil)); err == nil {
+		t.Fatal("want error")
+	}
+	if _, err := os.Stat(filepath.Join(root, ProbesPath)); !os.IsNotExist(err) {
+		t.Fatal("filter not rolled back", err)
+	}
+	f.On("fail2ban-client --test", sys.Result{})
+	if err := m.Apply(context.Background(), DefaultConfig(nil)); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, ProbesPath)); !strings.Contains(string(b), "failregex") {
+		t.Fatalf("filter: %s", b)
 	}
 }

@@ -78,7 +78,7 @@ Runs when `/etc/tuimgmt/state.json` is missing (or with `--bootstrap`). A wizard
 - [x] MariaDB: like `mysql_secure_installation` (no anonymous users, no test DB, root only via unix_socket), bind to 127.0.0.1
 - [x] Supervisor: enabled, `conf.d` included
 - [x] ufw: allow the SSH port (detected from `sshd -T`), 80 and 443; deny everything else incoming; enable
-- [x] fail2ban: `jail.d/tuimgmt.conf` with `sshd` and `nginx-http-auth`, `nginx-botsearch`; backend systemd
+- [x] fail2ban: `jail.d/tuimgmt.conf` with `sshd`, `nginx-http-auth` and `tuimgmt-probes`; backend systemd
 - [x] certbot: check that the renewal timer is active
 - [x] PHP (if chosen): keeps the default `www` pool (PHP-FPM won't start without a pool); sites get their own pools in M3
 - [x] `systemctl enable --now` for all services
@@ -212,7 +212,8 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Jails with their numbers: banned now, banned in total, failures now, what the jail does
 - [x] Banned IPs per jail (enter); **unban** one, or an IP in all jails; ban an IP by hand (never your own or loopback)
 - [x] Settings: bantime, findtime, maxretry, ignoreip, written to `jail.d/tuimgmt.conf` → `fail2ban-client --test` → reload, rolled back on failure; running the setup again keeps them
-- [x] Turn jails on/off (sshd, nginx-http-auth, nginx-botsearch, nginx-limit-req, recidive)
+- [x] Turn jails on/off (sshd, nginx-http-auth, tuimgmt-probes, nginx-limit-req, recidive)
+- [x] `tuimgmt-probes`: bans who gets 404s for WordPress logins, phpMyAdmin, `.env`, `.git` … (access logs; replaces `nginx-botsearch`, which only reads the error logs)
 - [x] Warns if the IP of the current SSH session is banned (u unbans it) or not in ignoreip
 - [x] Also without the TUI: `tuimgmt ban list|ban|unban|settings`
 - [x] Dashboard: number of banned IPs

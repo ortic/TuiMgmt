@@ -20,13 +20,13 @@ const ConfPath = "/etc/fail2ban/jail.d/tuimgmt.conf"
 const header = "# Managed by tuimgmt. Changes made by hand are overwritten.\n"
 
 // KnownJails can be switched on and off in the settings.
-var KnownJails = []string{"sshd", "nginx-http-auth", "nginx-botsearch", "nginx-limit-req", "recidive"}
+var KnownJails = []string{"sshd", "nginx-http-auth", ProbesJail, "nginx-limit-req", "recidive"}
 
 // JailInfo says what each known jail does.
 var JailInfo = map[string]string{
 	"sshd":            "failed SSH logins",
 	"nginx-http-auth": "failed basic-auth logins on nginx",
-	"nginx-botsearch": "bots probing for admin pages and exploits",
+	ProbesJail:        "bots probing for WordPress & co. (not behind a CDN)",
 	"nginx-limit-req": "clients over an nginx limit_req (needs limit_req in a site)",
 	"recidive":        "bans for a week who is banned again and again",
 }
@@ -45,7 +45,7 @@ func DefaultConfig(sshPorts []int) Config {
 	return Config{
 		BanTime: "1h", FindTime: "10m", MaxRetry: 5,
 		IgnoreIP: []string{"127.0.0.1/8", "::1"},
-		Enabled:  map[string]bool{"sshd": true, "nginx-http-auth": true, "nginx-botsearch": true},
+		Enabled:  map[string]bool{"sshd": true, "nginx-http-auth": true, ProbesJail: true},
 		SSHPorts: sshPorts,
 	}
 }
@@ -113,10 +113,12 @@ func Render(c Config) []byte {
 				ps = []string{"22"}
 			}
 			fmt.Fprintf(&b, "backend = systemd\nport    = %s\n", strings.Join(ps, ","))
-		case "nginx-http-auth", "nginx-botsearch", "nginx-limit-req":
+		case "nginx-http-auth", "nginx-limit-req":
 			// They read the log files; Ubuntu 24.04 sets backend = systemd in
 			// [DEFAULT] (jail.d/defaults-debian.conf), which would ignore them.
 			b.WriteString("backend = auto\n")
+		case ProbesJail:
+			b.WriteString("backend  = auto\nport     = http,https\nfilter   = " + ProbesJail + "\nlogpath  = /var/log/nginx/*access.log\nbantime  = 24h\nfindtime = 10m\nmaxretry = 3\n")
 		case "recidive":
 			b.WriteString("backend  = auto\nlogpath  = /var/log/fail2ban.log\nbantime  = 1w\nfindtime = 1d\n")
 		}
@@ -160,6 +162,13 @@ func ParseConfig(s string) (Config, bool) {
 				}
 			}
 		}
+	}
+	// A file from before ProbesJail: the jail it replaced says whether it's on.
+	if on, ok := c.Enabled[oldProbesJail]; ok {
+		if _, ok := c.Enabled[ProbesJail]; !ok {
+			c.Enabled[ProbesJail] = on
+		}
+		delete(c.Enabled, oldProbesJail)
 	}
 	return c, c.BanTime != "" && c.FindTime != "" && c.MaxRetry > 0
 }
@@ -267,9 +276,12 @@ func (m *Manager) Apply(ctx context.Context, c Config) error {
 		return err
 	}
 	tx := sys.NewTxn(m.F)
-	changed, err := tx.WriteFile(ConfPath, Render(c), 0o644)
-	if err != nil || !changed {
-		return err
+	changed, err := Write(tx, c)
+	if err != nil {
+		return errors.Join(err, tx.Rollback())
+	}
+	if !changed {
+		return nil
 	}
 	if err := m.exec(ctx, "--test"); err != nil {
 		return errors.Join(err, tx.Rollback())

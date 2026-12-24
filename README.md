@@ -310,6 +310,8 @@ The Firewall screen lists the ufw rules and which listening ports the internet r
 
 The Fail2ban screen lists the jails and banned IPs (enter), unbans (u), bans (b), and changes the ban settings and jails (s). It warns when your own address is banned or not on the never-ban list.
 
+The `tuimgmt-probes` jail (on by default) bans bots that look for things you don't have: 3 requests within 10 minutes for `wp-login.php`, `xmlrpc.php`, `/.env`, `/.git/config`, phpMyAdmin and the like that got a **404** block the address on the web ports for 24 hours. A real WordPress site answers its login page with something else, so its visitors aren't counted (they are when a plugin hides the login behind a 404), nor are the probes of apps that answer everything with 200. **Behind a CDN or another proxy** (Cloudflare …) turn it off with `tuimgmt ban settings --jails tuimgmt-probes=off`, unless nginx's `real_ip` is set up: the logs have the proxy's address, and a ban would lock out all its visitors. It replaces fail2ban's `nginx-botsearch`, which never saw these requests; a server set up earlier gets it with the next `tuimgmt setup`.
+
 ```
 tuimgmt fw list | allow|deny|limit|reject --port 8080 [--proto tcp] [--from 10.0.0.0/8] [--comment x] | rm <num> | enable | disable
 tuimgmt ban list | ban <jail> <ip> | unban [--jail j] <ip> | settings [--bantime 1h] [--maxretry 5] [--ignoreip "…"] [--jails recidive=on]

@@ -693,9 +693,9 @@ func stepFail2ban(ctx context.Context, e *Env, _ Options) (bool, error) {
 			c.SSHPorts = e.SSHPorts
 		}
 	}
-	changed, err := tx.WriteFile(fail2banJailPath, fail2ban.Render(c), 0o644)
+	changed, err := fail2ban.Write(tx, c)
 	if err != nil {
-		return false, err
+		return false, errors.Join(err, tx.Rollback())
 	}
 	if !changed {
 		e.log("fail2ban configuration is up to date")

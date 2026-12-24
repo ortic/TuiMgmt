@@ -276,6 +276,11 @@ func (s *fail2banScreen) View(width, height int) string {
 	if s.inJail {
 		j, _ := s.jail()
 		b.WriteString(styleSection.Render("Jail "+j.Name) + styleDim.Render(fmt.Sprintf(" · %d banned now, %d in total", j.CurBanned, j.TotalBanned)) + "\n")
+		note := ""
+		if n := fail2ban.JailNotes[j.Name]; n != "" {
+			note = styleDim.Render(wrap(n, width)) + "\n"
+			b.WriteString(note)
+		}
 		if len(j.Banned) == 0 {
 			b.WriteString("\nNo banned IPs.\n" + result)
 			return b.String()
@@ -284,7 +289,7 @@ func (s *fail2banScreen) View(width, height int) string {
 		for i, ip := range j.Banned {
 			rows[i] = []string{ip}
 		}
-		tableH := max(3, height-2-countLines(result))
+		tableH := max(3, height-2-countLines(note)-countLines(result))
 		b.WriteString(table([]column{{"BANNED IP", 0}}, rows, s.ipCursor, &s.ipOffset, width, min(tableH, len(rows)+1)))
 		b.WriteString("\n" + result)
 		return b.String()

@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -130,6 +131,9 @@ func runBan(args []string) error {
 		}
 		for _, kv := range strings.Split(*jails, ",") {
 			if k, v, ok := strings.Cut(strings.TrimSpace(kv), "="); ok {
+				if !slices.Contains(fail2ban.KnownJails, k) {
+					return fmt.Errorf("unknown jail %q; there are %s", k, strings.Join(fail2ban.KnownJails, ", "))
+				}
 				c.Enabled[k] = v == "on" || v == "true"
 			}
 		}

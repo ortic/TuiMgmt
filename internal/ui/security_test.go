@@ -90,3 +90,22 @@ func TestFail2banScreen(t *testing.T) {
 		t.Fatalf("settings:\n%s", v)
 	}
 }
+
+func TestProbesJailNote(t *testing.T) {
+	f := &sys.FakeRunner{}
+	f.Default(sys.Result{})
+	f.On("fail2ban-client status", sys.Result{Stdout: "`- Jail list:\ttuimgmt-probes\n"})
+	f.On("fail2ban-client status tuimgmt-probes", sys.Result{Stdout: "|- Currently banned:\t30\n`- Banned IP list:\t" + strings.Repeat("198.51.100.4 ", 30) + "\n"})
+	var m tea.Model = New(Deps{Runner: f, Files: sys.NewRealFiles(t.TempDir(), ""), Paths: sys.PathsUnder(t.TempDir())})
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	sc := m.(Model).screens[7]
+	m.(Model).screens[7] = runCmds(t, sc, sc.Init())
+	m, _ = m.Update(press("8"))
+	checkSize(t, m.View(), 80, 24)
+	m, _ = m.Update(press("enter"))
+	v := m.View()
+	checkSize(t, v, 80, 24)
+	if !strings.Contains(v, "CDN") || !strings.Contains(v, "BANNED IP") || !strings.Contains(v, "198.51.100.4") {
+		t.Fatalf("jail view:\n%s", v)
+	}
+}
