@@ -131,7 +131,7 @@ var locks = map[string]bool{
 	"settings list": false, "settings email": true, "settings ports": true, "settings auto-updates": true, "settings upgrade": true,
 	"settings mariadb": true, "settings mysql": true, "settings postgres": true, "settings redis": true, "settings docker": true,
 	"storage list": false, "storage move": true, "storage clean": true,
-	"task list": false, "task log": false, "task run": false, "task add": true, "task rm": true, "task enable": true, "task disable": true,
+	"task list": false, "task log": false, "task run": false, "task add": true, "task rm": true, "task enable": true, "task disable": true, "task adopt": true,
 	"alerts status": false, "alerts check": false, "alerts test": false, "alerts set": true, "alerts off": true, "audit show": false,
 	"backup list": false, "backup run": false, "backup remote": false, "backup restic": false, "backup restore": true, "backup schedule": true,
 	"import runcloud plan": false, "import runcloud check": false, "import runcloud stage": false, "import runcloud cutover": false,

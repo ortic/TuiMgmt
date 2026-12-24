@@ -51,6 +51,7 @@ func TestChangesFromAnOldList(t *testing.T) {
 type fakeTasks struct{ removed string }
 
 func (f *fakeTasks) RemoveSite(_ context.Context, d string) error            { f.removed = d; return nil }
+func (f *fakeTasks) Repair(context.Context) (int, error)                     { return 0, nil }
 func (f *fakeTasks) ChangePHP(context.Context, string, string, string) error { return nil }
 
 func TestDeleteGoesOnWithoutCertbot(t *testing.T) {

@@ -84,6 +84,11 @@ func systemdEscape(s string) string {
 	return r.Replace(s)
 }
 
+// killMode leaves alone what a run started in the background, as cron does:
+// Laravel's runInBackground jobs outlive schedule:run, and systemd would
+// kill them at its end.
+const killMode = "KillMode=process"
+
 func renderService(t Task, exe string) string {
 	meta, _ := json.Marshal(t)
 	return marker + string(meta) + `
@@ -93,6 +98,7 @@ Description=tuimgmt task ` + t.Name + ` of ` + t.Site + `
 
 [Service]
 Type=oneshot
+` + killMode + `
 User=` + t.User + `
 Group=` + t.User + `
 TimeoutStartSec=infinity
@@ -244,6 +250,11 @@ func (m *Manager) Add(ctx context.Context, s sites.Site, t Task) error {
 		return fmt.Errorf("schedule %q isn't a systemd calendar expression (e.g. minutely, hourly, *:0/5, Mon *-*-* 04:00)", t.Schedule)
 	}
 	off := false
+	if strings.Contains(t.Command, laravelRun) && !m.F.Exists(path.Join(m.Dir, t.Unit()+".timer")) {
+		if j, ok := m.laravelCron(s); ok {
+			return fmt.Errorf("cron already runs the Laravel scheduler (%s); move that job here instead: c in the site's tasks, or tuimgmt task adopt %s %s --cron %s", j.Where(), s.Domain, t.Name, j.Where())
+		}
+	}
 	if m.F.Exists(path.Join(m.Dir, t.Unit()+".timer")) { // exits 1 when disabled
 		res, _ := m.R.Query(ctx, "systemctl", "is-enabled", t.Unit()+".timer")
 		off = strings.TrimSpace(res.Stdout) == "disabled"
@@ -272,6 +283,25 @@ func (m *Manager) write(ctx context.Context, t Task) error {
 		return errors.Join(err, tx.Rollback())
 	}
 	return nil
+}
+
+// Repair writes the units of older versions again, which killed what a run
+// left in the background.
+func (m *Manager) Repair(ctx context.Context) (int, error) {
+	ts, err := m.List(ctx, "")
+	n := 0
+	for _, t := range ts {
+		b, err := m.F.ReadFile(path.Join(m.Dir, t.Unit()+".service"))
+		if err != nil || strings.Contains(string(b), "\n"+killMode+"\n") {
+			continue
+		}
+		if err := m.write(ctx, t); err != nil {
+			return n, err
+		}
+		m.log("task %s of %s: background processes may outlive a run", t.Name, t.Site)
+		n++
+	}
+	return n, err
 }
 
 // phpRe finds calls of PHP version v in a command: php8.6, /usr/bin/php8.6.
@@ -315,6 +345,7 @@ func (m *Manager) PHPUsers(ctx context.Context, v string) ([]string, error) {
 // Remove stops and deletes a task.
 func (m *Manager) Remove(ctx context.Context, t Task) error {
 	_ = m.systemctl(ctx, "disable", "--now", "--quiet", t.Unit()+".timer")
+	_ = m.systemctl(ctx, "kill", t.Unit()+".service") // background processes too, which stop leaves
 	_ = m.systemctl(ctx, "stop", "--quiet", t.Unit()+".service")
 	for _, f := range []string{t.Unit() + ".timer", t.Unit() + ".service"} {
 		if _, err := m.F.Remove(path.Join(m.Dir, f)); err != nil {

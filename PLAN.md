@@ -303,6 +303,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Schedules checked with `systemd-analyze calendar`; command escaped for the unit (`%`, `$`, quotes); Laravel scheduler preset
 - [x] Sites `t` (n new, enter change, s run now, l output, e on/off, d delete), `tuimgmt task list|add|rm|run|log|enable|disable`; deleting a site removes its tasks; failed tasks are alerts
 - [x] Tests: unit tests (escaping), `test/itest-tasks.sh` (timer fires, failure → alert, `.env` → /etc/shadow symlink doesn't leak)
+- [x] Cron jobs of the site next to its tasks, `c` / `task adopt` moves one; `KillMode=process`, so `runInBackground` jobs survive (`repair` updates old units)
 
 ## 21. Password protection (after v1 plan)
 

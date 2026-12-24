@@ -5,8 +5,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"text/tabwriter"
 
+	"tuimgmt/internal/logs"
 	"tuimgmt/internal/sites"
 	"tuimgmt/internal/tasks"
 )
@@ -18,6 +21,8 @@ func runTask(args []string) error {
       S: a systemd calendar expression: minutely, hourly, daily, *:0/5 (every 5 min), Mon *-*-* 04:00 …
       the same name again changes the task
   add <domain> scheduler --laravel                php artisan schedule:run every minute (PHP sites)
+  adopt <domain> <name> [--cron FILE:LINE]        makes a cron job of the site (see list) a task; its line
+      becomes a comment (--schedule and --command replace the translated ones)
   rm | run | log | enable | disable <domain> <name>`)
 	if len(args) == 0 {
 		return usage
@@ -28,6 +33,7 @@ func runTask(args []string) error {
 	schedule := fs.String("schedule", "", "add: when it runs")
 	command := fs.String("command", "", "add: what it runs")
 	laravel := fs.Bool("laravel", false, "add: the Laravel scheduler")
+	cronAt := fs.String("cron", "", "adopt: file:line of the cron job")
 	lines := fs.Int("lines", 50, "log: number of lines")
 	pos := parseInterspersed(fs, args[1:])
 	sm, _, _ := managers(false)
@@ -62,7 +68,10 @@ func runTask(args []string) error {
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", t.Site, t.Name, t.Schedule, on, last, res, t.Command)
 		}
-		return w.Flush()
+		if err := w.Flush(); err != nil {
+			return err
+		}
+		return listCron(sm, tm, d)
 	}
 	if len(pos) != 2 {
 		return usage
@@ -84,6 +93,29 @@ func runTask(args []string) error {
 		audit(false, "task add "+s.Domain+" "+t.Name, err)
 		if err == nil {
 			fmt.Printf("task %s of %s runs %s; its output: tuimgmt task log %s %s\n", t.Name, s.Domain, t.Schedule, s.Domain, t.Name)
+		}
+		return err
+	}
+	if args[0] == "adopt" {
+		j, err := pickCron(tm.CronJobs(s), *cronAt)
+		if err != nil {
+			return err
+		}
+		t, err := j.Task(s)
+		if err != nil {
+			return fmt.Errorf("can't move %s: %w", j.Where(), err)
+		}
+		t.Name = pos[1]
+		if *schedule != "" {
+			t.Schedule = *schedule
+		}
+		if *command != "" {
+			t.Command = *command
+		}
+		err = tm.Adopt(ctx, s, j, t)
+		audit(false, "task adopt "+s.Domain+" "+t.Name+" from "+j.Where(), err)
+		if err == nil {
+			fmt.Printf("task %s of %s runs %s: %s\n", t.Name, s.Domain, t.Schedule, t.Command)
 		}
 		return err
 	}
@@ -110,4 +142,44 @@ func runTask(args []string) error {
 	}
 	audit(false, "task "+args[0]+" "+s.Domain+" "+t.Name, err)
 	return err
+}
+
+// listCron prints the sites' cron jobs, which aren't tuimgmt's.
+func listCron(sm *sites.Manager, tm *tasks.Manager, domain string) error {
+	ss, err := sm.List()
+	if err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	n := 0
+	for _, s := range ss {
+		if !s.Managed || domain != "" && s.Domain != domain {
+			continue
+		}
+		for _, j := range tm.CronJobs(s) {
+			if n++; n == 1 {
+				fmt.Fprintln(w, "\nCron jobs, not tuimgmt's (tuimgmt task adopt makes one a task):\nSITE\tWHERE\tUSER\tSCHEDULE\tCOMMAND")
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.Domain, j.Where(), j.User, logs.Clean(j.Spec), logs.Clean(j.Command))
+		}
+	}
+	return w.Flush()
+}
+
+// pickCron finds the job at file:line; without it there must be only one.
+func pickCron(js []tasks.CronJob, at string) (tasks.CronJob, error) {
+	if at == "" && len(js) == 1 {
+		return js[0], nil
+	}
+	if i := slices.IndexFunc(js, func(j tasks.CronJob) bool { return j.Where() == at }); i >= 0 {
+		return js[i], nil
+	}
+	var all []string
+	for _, j := range js {
+		all = append(all, j.Where())
+	}
+	if len(all) == 0 {
+		return tasks.CronJob{}, errors.New("the site has no cron jobs")
+	}
+	return tasks.CronJob{}, errors.New("choose one with --cron: " + strings.Join(all, ", "))
 }

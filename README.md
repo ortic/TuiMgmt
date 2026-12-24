@@ -195,6 +195,10 @@ Supervisor runs `tuimgmt docker-run <program>` as root, which becomes `docker ru
 
 Cron jobs of a site, such as the Laravel scheduler, a cleanup or an import, are systemd timers: `t` on a site in Sites, or `tuimgmt task`. A task runs as the site user in the site's folder, with its `.env` loaded: the same values the app gets, read as the site user, so root never reads the user's files. A new run doesn't start while the previous one is still running. The output goes to the journal (`l` in the view, or `tuimgmt task log`). A failed run shows in the list and, with alerts on, is reported. Changing a task that is off leaves it off. If a PHP site moves to another PHP version, its tasks that call the old one (`php8.6`) follow. Deleting a site removes its tasks.
 
+**Cron jobs that tuimgmt didn't make** (in `/etc/crontab`, `/etc/cron.d` or the site user's crontab) are listed below the site's tasks. `c` on one, or `tuimgmt task adopt`, makes it a task: the schedule and command are translated and shown first, the line in the cron file becomes a comment, and if the task can't be added the line comes back. What can't be translated exactly (another user, `@reboot`, `CRON_TZ`, days of the month together with weekdays, …) is refused with the reason. A second Laravel scheduler next to cron's is refused too.
+
+What a run starts in the background (Laravel's `runInBackground()`) goes on after the run ends, as with cron. Tasks made by v1.6.0 and older kill it: `tuimgmt repair` changes them.
+
 The schedule is a systemd calendar expression: `minutely`, `*:0/5` (every 5 minutes), `hourly`, `daily`, `Mon *-*-* 04:00`, … It is checked with `systemd-analyze calendar` before it is saved.
 
 ```sh
@@ -202,6 +206,7 @@ tuimgmt task add blog.example.com scheduler --laravel          # php artisan sch
 tuimgmt task add shop.example.com cleanup --schedule '*-*-* 03:00' --command './app/shop cleanup --days 30'
 tuimgmt task list                                               # all sites: schedule, last run, result
 tuimgmt task run|log|enable|disable|rm shop.example.com cleanup
+tuimgmt task adopt blog.example.com scheduler --cron /etc/cron.d/blog:4   # a cron job becomes a task
 ```
 
 ## Backups

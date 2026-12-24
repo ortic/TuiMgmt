@@ -29,3 +29,37 @@ func TestTaskLogIsCleaned(t *testing.T) {
 		t.Errorf("view carries the escapes:\n%q", v)
 	}
 }
+
+func TestCronJobsInTheTaskList(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "/etc/cron.d"), 0o755)
+	os.WriteFile(filepath.Join(root, "/etc/cron.d/shop"), []byte("* * * * * shop cd /home/shop/htdocs/shop.ch && php artisan schedule:run\n@reboot shop evil \x1b]0;pwned\x07\n"), 0o644)
+	s := newSitesScreen(Deps{Runner: &sys.FakeRunner{}, Files: sys.NewRealFiles(root, ""), Paths: sys.PathsUnder(root)})
+	s.tk = &siteTasks{site: sites.Site{Domain: "shop.ch", User: "shop", Type: sites.PHP, Managed: true}}
+	s.reloadTasks()
+	v := s.View(100, 30)
+	for _, want := range []string{"* * * * *", "php artisan sched", "/etc/cron.d/shop:1", "c makes it a task"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("no %q in\n%s", want, v)
+		}
+	}
+	if strings.Contains(v, "\x1b]0;") {
+		t.Errorf("view carries the escapes:\n%q", v)
+	}
+	for _, k := range []string{"s", "e", "d", "l"} { // only for tasks
+		if s.tasksKey(k) != nil || s.mode != modeList {
+			t.Errorf("%s did something", k)
+		}
+	}
+	s.tasksKey("down")
+	if s.tasksKey("c"); s.mode != modeList || !s.msgErr {
+		t.Error("@reboot can't be moved")
+	}
+	s.tasksKey("up")
+	if s.tasksKey("c"); s.mode != modeForm || s.form.val("name") != "scheduler" || s.form.val("schedule") != "minutely" {
+		t.Fatalf("no form:\n%s", s.View(100, 30))
+	}
+	if s.submitAdopt() == nil || s.mode != modeBusy {
+		t.Error("not started")
+	}
+}

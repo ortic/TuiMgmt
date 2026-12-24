@@ -113,6 +113,9 @@ func (s *sitesScreen) Keys() []key.Binding {
 		return []key.Binding{kMove, kBackupNow, kRestFiles, kRestDB, kRestTo, kBack}
 	}
 	if s.tk != nil {
+		if _, ok := s.tk.cronJob(); ok {
+			return []key.Binding{kMove, kTaskNew, kTaskCron, kBack}
+		}
 		return []key.Binding{kMove, kTaskNew, kTaskEdit, kTaskRun, kTaskLog, kTaskOnOff, kTaskDel, kBack}
 	}
 	// Most used first (the status bar shows those that fit), and only what
@@ -262,6 +265,9 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 			}
 			if s.tk != nil && strings.HasPrefix(s.form.title, "Delete task ") {
 				return s.submitDeleteTask()
+			}
+			if s.tk != nil && strings.HasPrefix(s.form.title, "Move cron job ") {
+				return s.submitAdopt()
 			}
 			if strings.HasPrefix(s.form.title, "Task for ") {
 				return s.submitTask()

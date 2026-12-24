@@ -65,6 +65,12 @@ func (m *Manager) Repair(ctx context.Context) (int, error) {
 			return n, fmt.Errorf("database grants: %w", err)
 		}
 	}
+	if m.Tasks != nil {
+		k, err := m.Tasks.Repair(ctx)
+		if n += k; err != nil {
+			return n, fmt.Errorf("tasks: %w", err)
+		}
+	}
 	m.watchLogs(ctx)
 	return n, nil
 }

@@ -258,6 +258,7 @@ type Manager struct {
 	// Tasks are the sites' scheduled tasks: they go with the site, and their
 	// commands follow it to another PHP version (nil: none).
 	Tasks interface {
+		Repair(ctx context.Context) (int, error)
 		RemoveSite(ctx context.Context, domain string) error
 		ChangePHP(ctx context.Context, domain, from, to string) error
 	}

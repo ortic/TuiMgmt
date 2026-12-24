@@ -21,16 +21,27 @@ var (
 	kTaskOnOff = key.NewBinding(key.WithKeys("e"), key.WithHelp("e", "on/off"))
 	kTaskLog   = key.NewBinding(key.WithKeys("l"), key.WithHelp("l", "output"))
 	kTaskDel   = key.NewBinding(key.WithKeys("d"), key.WithHelp("d", "delete"))
+	kTaskCron  = key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "make it a task"))
 )
 
 // siteTasks is the scheduled tasks view of one site.
 type siteTasks struct {
 	site           sites.Site
 	list           []tasks.Task
+	cron           []tasks.CronJob // below the tasks in the same table
 	err            error
 	cursor, offset int
 	log            string     // output of the selected task, when shown
 	deleting       tasks.Task // asked about in the form
+	adopting       tasks.CronJob
+}
+
+// cronJob is the selected cron job, if the cursor is on one.
+func (tk *siteTasks) cronJob() (tasks.CronJob, bool) {
+	if i := tk.cursor - len(tk.list); i >= 0 && i < len(tk.cron) {
+		return tk.cron[i], true
+	}
+	return tasks.CronJob{}, false
 }
 
 func (s *sitesScreen) taskManager(log func(string)) *tasks.Manager {
@@ -45,8 +56,39 @@ func (s *sitesScreen) reloadTasks() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	s.tk.list, s.tk.err = s.taskManager(nil).List(ctx, s.tk.site.Domain)
-	s.tk.cursor = max(0, min(s.tk.cursor, len(s.tk.list)-1))
+	m := s.taskManager(nil)
+	s.tk.list, s.tk.err = m.List(ctx, s.tk.site.Domain)
+	s.tk.cron = m.CronJobs(s.tk.site)
+	s.tk.cursor = max(0, min(s.tk.cursor, len(s.tk.list)+len(s.tk.cron)-1))
+}
+
+func (s *sitesScreen) openAdoptForm(j tasks.CronJob) {
+	t, err := j.Task(s.tk.site)
+	if err != nil {
+		s.msg, s.msgErr, s.logs = "can't move "+j.Where()+": "+err.Error(), true, nil
+		return
+	}
+	f := newForm("Move cron job to "+s.tk.site.Domain, "Move")
+	f.intro = "From " + j.Where() + ": " + cleanLines(j.Spec+" "+j.Command) + "\nThe line there becomes a comment. The task runs as " + s.tk.site.User + " in " +
+		s.tk.site.Dir() + " with .env loaded; its output goes to the journal, not to a mail."
+	f.text("name", "Name", t.Name, "letters, digits and -, e.g. cleanup")
+	f.text("schedule", "Schedule", t.Schedule, strings.Join(tasks.Presets, " · "))
+	f.text("command", "Command", cleanLines(t.Command), "")
+	s.form, s.target, s.mode, s.tk.adopting = f, s.tk.site, modeForm, j
+}
+
+func (s *sitesScreen) submitAdopt() tea.Cmd {
+	f, site, j := s.form, s.target, s.tk.adopting
+	t := tasks.Task{Name: f.val("name"), Schedule: f.val("schedule"), Command: f.val("command")}
+	if err := t.Validate(); err != nil {
+		f.err = err.Error()
+		return nil
+	}
+	return s.start("task "+t.Name+" of "+site.Domain+" from cron", func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
+		m := tasks.NewManager(sm.R, sm.F)
+		m.Log = sm.Log
+		return m.Adopt(ctx, site, j, t)
+	})
 }
 
 func (s *sitesScreen) openTaskForm(site sites.Site, t tasks.Task) {
@@ -113,13 +155,19 @@ func (s *sitesScreen) tasksKey(k string) tea.Cmd {
 	case "up", "k":
 		tk.cursor, tk.log = max(0, tk.cursor-1), ""
 	case "down", "j":
-		tk.cursor, tk.log = max(0, min(len(tk.list)-1, tk.cursor+1)), ""
+		tk.cursor, tk.log = max(0, min(len(tk.list)+len(tk.cron)-1, tk.cursor+1)), ""
 	case "r":
 		s.reloadTasks()
 	case "n":
 		s.openTaskForm(tk.site, tasks.Task{Schedule: "hourly"})
+	case "c":
+		if j, ok := tk.cronJob(); ok {
+			s.openAdoptForm(j)
+		}
 	case "enter":
-		if has {
+		if j, ok := tk.cronJob(); ok {
+			s.openAdoptForm(j)
+		} else if has {
 			s.openTaskForm(tk.site, cur)
 		}
 	case "s":
@@ -163,7 +211,7 @@ func (s *sitesScreen) tasksView(width, height int) string {
 	switch {
 	case tk.err != nil:
 		b.WriteString(styleErr.Render(wrap(tk.err.Error(), width)) + "\n")
-	case len(tk.list) == 0:
+	case len(tk.list)+len(tk.cron) == 0:
 		hint := "No tasks. Press " + styleBold.Render("n") + " to add one"
 		if tk.site.Type == sites.PHP {
 			hint += " (the Laravel scheduler is a preset)"
@@ -187,6 +235,9 @@ func (s *sitesScreen) tasksView(width, height int) string {
 			}
 			rows[i] = []string{t.Name, t.Schedule, on, res, t.Command}
 		}
+		for _, j := range tk.cron {
+			rows = append(rows, []string{styleDim.Render("(cron job)"), cleanLines(j.Spec), styleDim.Render("cron"), styleDim.Render("unknown"), cleanLines(j.Command)})
+		}
 		cols := []column{{"NAME", 14}, {"SCHEDULE", 16}, {"ON", 4}, {"LAST RUN", 10}, {"COMMAND", 0}}
 		tableH := max(3, min(len(rows)+1, height/2))
 		b.WriteString(table(cols, rows, tk.cursor, &tk.offset, width, tableH) + "\n")
@@ -197,6 +248,9 @@ func (s *sitesScreen) tasksView(width, height int) string {
 				last = "never"
 			}
 			b.WriteString(styleDim.Render(fit("last "+last+" · next "+t.Next+" · unit "+t.Unit(), width, 1)) + "\n")
+		}
+		if j, ok := tk.cronJob(); ok {
+			b.WriteString(styleDim.Render(fit("not tuimgmt's: "+j.Where()+", as "+j.User+" · c makes it a task", width, 1)) + "\n")
 		}
 		if tk.log != "" {
 			room := max(1, height-tableH-4-countLines(result))

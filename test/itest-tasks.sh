@@ -83,6 +83,32 @@ sleep 2
 x grep -q 'root:' "$S/env.txt" 2>/dev/null && fail "shadow leaked"
 x runuser -u tk -- sh -c "cd $S && rm .env && mv .env.real .env"
 
+echo "=== what a run leaves in the background goes on, until the task is deleted"
+t task add tk.test bg --schedule daily --command '(sleep 4; echo done > bg.txt; sleep 300) > /dev/null 2>&1 &' >/dev/null
+t task run tk.test bg >/dev/null
+sleep 7
+x grep -qx done "$S/bg.txt" || fail "background process killed"
+x sed -i '/^KillMode/d' "$U--bg.service"
+t repair >/dev/null
+x grep -qx 'KillMode=process' "$U--bg.service" || fail "repair left the old unit"
+t task rm tk.test bg >/dev/null
+sleep 1
+x pgrep -u tk -f 'sleep 300' >/dev/null && fail "background process left after the task was deleted"
+
+echo "=== cron jobs: listed, moved"
+printf '%s\n' 'MAILTO=root' "*/5 * * * * tk cd $S && echo 5\\% >> cron.txt" "@reboot tk true" | docker exec -i "$NAME" sh -c 'mkdir -p /etc/cron.d; cat > /etc/cron.d/tk'
+t task list tk.test | grep -q '/etc/cron.d/tk:2 ' || fail "cron job not listed"
+t task adopt tk.test nightly 2>/dev/null && fail "two jobs, none chosen"
+t task adopt tk.test nightly --cron /etc/cron.d/tk:3 2>/dev/null && fail "@reboot moved"
+t task adopt tk.test nightly --cron /etc/cron.d/tk:2 --schedule nonsense 2>/dev/null && fail "bad schedule accepted"
+x grep -q '^\*/5' /etc/cron.d/tk || fail "the cron line didn't come back"
+t task adopt tk.test five --cron /etc/cron.d/tk:2 >/dev/null
+x grep -q '^# moved to the tuimgmt task five of tk.test: \*/5' /etc/cron.d/tk || fail "cron line: $(x cat /etc/cron.d/tk)"
+t task run tk.test five >/dev/null
+sleep 2
+x grep -qx '5%' "$S/cron.txt" || fail "moved job"
+x rm /etc/cron.d/tk
+
 echo "=== change, off, delete with the site"
 t task add tk.test hello --schedule hourly --command 'true' >/dev/null
 [ "$(t task list tk.test | grep -c '^tk.test  *hello ')" = 1 ] || fail "changed task twice"
