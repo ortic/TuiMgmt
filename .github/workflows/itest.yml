@@ -32,7 +32,7 @@ jobs:
         run: |
           make -s build-all
           test/itest.sh ${{ matrix.os }} --mysql
-          for t in db backup restic; do test/itest-$t.sh ${{ matrix.os }}; done
+          for t in mysqlconf db backup restic; do test/itest-$t.sh ${{ matrix.os }}; done
       - name: Logs
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4

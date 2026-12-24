@@ -647,6 +647,13 @@ func stepMariaDB(ctx context.Context, e *Env, o Options) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if fl == mariadb.MySQL {
+		moved, err := ownMySQLConf(ctx, e)
+		if err != nil {
+			return changed, err
+		}
+		changed = changed || moved
+	}
 	verb := "start"
 	if changed {
 		verb = "restart"
@@ -670,6 +677,33 @@ func stepMariaDB(ctx context.Context, e *Env, o Options) (bool, error) {
 	)
 	_, err = e.exec(ctx, fl.Client, "--batch", "-e", strings.Join(stmts, ";\n")+";")
 	return changed, err
+}
+
+const (
+	mysqlCnf   = "/etc/mysql/mysql.cnf"
+	mariadbCnf = "/etc/mysql/mariadb.cnf"
+	myCnfLink  = "/etc/alternatives/my.cnf"
+)
+
+// ownMySQLConf makes MySQL read its own mysql.cnf when my.cnf leads to
+// MariaDB's. The package mariadb-common (a dependency of RunCloud's PHP)
+// takes my.cnf over; mysql.conf.d, with tuimgmt's settings, isn't read then.
+// And once apt removes the package as unused, next to Oracle's mysql-common
+// my.cnf still leads to its file, whose mariadb.conf.d is gone: MySQL doesn't
+// come up at the next start.
+func ownMySQLConf(ctx context.Context, e *Env) (bool, error) {
+	if to, err := e.Files.Readlink(myCnfLink); err != nil || to != mariadbCnf || !e.Files.Exists(mysqlCnf) {
+		return false, nil
+	}
+	if _, err := e.exec(ctx, "runuser", "-u", "mysql", "--", mariadb.MySQL.Server, "--defaults-file="+mysqlCnf, "--validate-config"); err != nil {
+		return false, fmt.Errorf("MySQL reads MariaDB's settings (%s) and doesn't accept its own (%s): %w", mariadbCnf, mysqlCnf, err)
+	}
+	if _, err := e.exec(ctx, "update-alternatives", "--set", "my.cnf", mysqlCnf); err != nil {
+		return false, err
+	}
+	// After failed starts in a row systemd refuses the next one for a while.
+	_, _ = e.exec(ctx, "systemctl", "reset-failed", mariadb.MySQL.Service)
+	return true, nil
 }
 
 func stepSupervisor(ctx context.Context, e *Env, _ Options) (bool, error) {

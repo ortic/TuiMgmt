@@ -273,6 +273,38 @@ func TestMySQLOptions(t *testing.T) {
 	}
 }
 
+// MySQL whose my.cnf leads to MariaDB's file gets its own back, but only when
+// MySQL accepts it; a server that is fine isn't touched or restarted.
+func TestMySQLOwnConf(t *testing.T) {
+	validate := sys.CommandLine("runuser", "-u", "mysql", "--", mariadb.MySQL.Server, "--defaults-file="+mysqlCnf, "--validate-config")
+	set := sys.CommandLine("update-alternatives", "--set", "my.cnf", mysqlCnf)
+	run := func(target string, code int) (string, error) {
+		f := sys.NewRealFiles(t.TempDir(), t.TempDir())
+		f.WriteFile(mariadb.MySQL.Server, nil, 0o755)
+		f.WriteFile(mysqlCnf, nil, 0o644)
+		f.WriteFile(mariadb.MySQL.ConfPath, []byte(mariadb.MySQL.Conf(Header)), 0o644)
+		if _, err := f.Symlink(target, myCnfLink); err != nil {
+			t.Fatal(err)
+		}
+		r := &sys.FakeRunner{}
+		r.Default(sys.Result{})
+		r.On(validate, sys.Result{ExitCode: code})
+		_, err := stepMariaDB(context.Background(), &Env{Runner: r, Files: f}, Options{MariaDB: true, MySQL: true})
+		return strings.Join(r.Calls(), "\n"), err
+	}
+	calls, err := run(mariadbCnf, 0)
+	v, s, re := strings.Index(calls, validate), strings.Index(calls, set), strings.Index(calls, "systemctl reset-failed mysql\nsystemctl restart mysql")
+	if err != nil || v < 0 || s < v || re < s {
+		t.Errorf("validate, set, restart: %v\n%s", err, calls)
+	}
+	if calls, err = run(mariadbCnf, 1); err == nil || strings.Contains(calls, set) || strings.Contains(calls, "systemctl") {
+		t.Errorf("settings MySQL refuses: %v\n%s", err, calls)
+	}
+	if calls, err = run(mysqlCnf, 0); err != nil || strings.Contains(calls, set) || strings.Contains(calls, "restart") {
+		t.Errorf("nothing to do: %v\n%s", err, calls)
+	}
+}
+
 func TestAuditRotateConf(t *testing.T) {
 	c := string(auditRotateConf("/var/log/tuimgmt.log"))
 	for _, want := range []string{Header, "/var/log/tuimgmt.log {", "monthly", "rotate 12", "compress", "create 0600 root root"} {

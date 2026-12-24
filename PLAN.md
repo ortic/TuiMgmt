@@ -373,6 +373,7 @@ Move a RunCloud server (Ubuntu, nginx-rc, apache2-rc, php*rc, distro MariaDB/Sup
 - [x] Tests: unit tests for both; `test/itest.sh 24.04|26.04 --mysql` + `itest-db.sh`, `itest-backup.sh`, `itest-restic.sh`
 - [x] Settings `M` offers MariaDB or MySQL on Ubuntu when no server is installed
 - [x] RunCloud import on a MySQL server: the installed server's client, hashes as hex (`print_identified_with_as_hex`), setup keeps the installed server. Unit tests only
+- [x] Setup (and so the RunCloud cutover): MySQL whose `my.cnf` leads to `mariadb-common`'s file gets its own `mysql.cnf` back; otherwise it doesn't start once apt has removed that package (`test/itest-mysqlconf.sh`)
 - [ ] RunCloud import against a real MySQL 8.0/8.4 (`test/itest-runcloud.sh 24.04` after `itest.sh 24.04 --mysql`: switch its `db()` helper and login check to `mysql`); where RunCloud puts its bind-address file on MySQL (`/etc/mysql/mysql.conf.d/99-server.cnf` is a guess)
 
 ## 27. Release 1.1 (2026-12-21)
