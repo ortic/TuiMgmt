@@ -175,7 +175,7 @@ func TestUnmanagedAndPHP(t *testing.T) {
 	if v := m.PHPVersions(); len(v) != 1 || v[0] != "8.6" {
 		t.Fatalf("php versions %v", v)
 	}
-	if p := string(RenderPool(Site{Domain: "p.ch", User: "p", Type: PHP, PHPVersion: "8.6"})); !strings.Contains(p, "[p-ch]") || !strings.Contains(p, "open_basedir] = /home/p/htdocs/p.ch/:/tmp/") {
+	if p := string(RenderPool(Site{Domain: "p.ch", User: "p", Type: PHP, PHPVersion: "8.6"})); !strings.Contains(p, "[p-ch]") || !strings.Contains(p, "open_basedir] = /home/p/htdocs/p.ch/:/tmp/:/var/lib/php/sessions/\n") {
 		t.Fatalf("pool:\n%s", p)
 	}
 }

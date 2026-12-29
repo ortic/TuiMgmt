@@ -115,6 +115,34 @@ func TestRepairSeparatesPrograms(t *testing.T) {
 	}
 }
 
+func TestRepairRewritesPools(t *testing.T) {
+	m, f, root := testManager(t)
+	ctx := context.Background()
+	if err := m.Create(ctx, Site{Domain: "p.ch", User: "shop", Type: PHP, PHPVersion: "8.6"}, CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(root, "etc/php/8.6/fpm/pool.d/p-ch.conf")
+	want, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// as v1.9.0 wrote it
+	os.WriteFile(p, []byte(strings.Replace(string(want), ":/var/lib/php/sessions/", "", 1)), 0o644)
+	calls := len(f.Calls())
+	if n, err := m.Repair(ctx); err != nil || n != 1 {
+		t.Fatalf("%d %v", n, err)
+	}
+	if b, _ := os.ReadFile(p); string(b) != string(want) {
+		t.Errorf("pool:\n%s", b)
+	}
+	if c := strings.Join(f.Calls()[calls:], "\n"); !strings.Contains(c, "php-fpm8.6 -t") || !strings.Contains(c, "systemctl reload php8.6-fpm") {
+		t.Errorf("not tested and reloaded:\n%s", c)
+	}
+	if n, err := m.Repair(ctx); err != nil || n != 0 {
+		t.Errorf("second run: %d changes, %v", n, err)
+	}
+}
+
 func TestVhostClosesSymlinksAndDotfiles(t *testing.T) {
 	b, err := RenderVhost(Site{Domain: "a.ch", User: "shop", Type: Proxy, Port: 8001, StaticPath: "/static/", HTTPS: true}, VhostEnv{})
 	if err != nil {

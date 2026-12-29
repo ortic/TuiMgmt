@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -44,8 +45,8 @@ func (m *Manager) RewriteAll(ctx context.Context) (int, error) {
 }
 
 // Repair brings the sites of older versions up to date: sites that share a
-// program name get their own, the vhosts are written with the current
-// template, and grants that also match other databases are narrowed. On an
+// program name get their own, the vhosts and PHP pools are written with the
+// current templates, and grants that also match other databases are narrowed. On an
 // up-to-date server it changes nothing.
 func (m *Manager) Repair(ctx context.Context) (int, error) {
 	n, err := m.separatePrograms(ctx)
@@ -55,6 +56,10 @@ func (m *Manager) Repair(ctx context.Context) (int, error) {
 	k, err := m.RewriteAll(ctx)
 	if n += k; err != nil {
 		return n, err
+	}
+	k, err = m.rewritePools(ctx)
+	if n += k; err != nil {
+		return n, fmt.Errorf("PHP pools: %w", err)
 	}
 	if m.DB != nil {
 		gs, err := m.DB.FixGrants(ctx)
@@ -72,6 +77,50 @@ func (m *Manager) Repair(ctx context.Context) (int, error) {
 		}
 	}
 	m.watchLogs(ctx)
+	return n, nil
+}
+
+// rewritePools writes the PHP-FPM pools with the current template, one PHP
+// version after the other. A pool that isn't there stays away.
+func (m *Manager) rewritePools(ctx context.Context) (int, error) {
+	ss, err := m.List()
+	if err != nil {
+		return 0, err
+	}
+	byVersion := map[string][]Site{}
+	for _, s := range ss {
+		if s.Managed && s.Type == PHP {
+			byVersion[s.PHPVersion] = append(byVersion[s.PHPVersion], s)
+		}
+	}
+	n := 0
+	for _, v := range slices.Sorted(maps.Keys(byVersion)) {
+		tx := sys.NewTxn(m.F)
+		var changed []Site
+		for _, s := range byVersion[v] {
+			if _, err := m.F.ReadFile(m.poolPath(s)); err != nil {
+				continue
+			}
+			ch, err := tx.WriteFile(m.poolPath(s), RenderPool(s), 0o644)
+			if err != nil {
+				return n, errors.Join(err, tx.Rollback())
+			}
+			if ch {
+				m.log("rewrote %s", m.poolPath(s))
+				changed = append(changed, s)
+			}
+		}
+		if len(changed) == 0 {
+			continue
+		}
+		if _, err := m.exec(ctx, "php-fpm"+v, "-t"); err != nil {
+			return n, errors.Join(err, tx.Rollback())
+		}
+		if err := m.reloadPool(ctx, changed[0]); err != nil {
+			return n, err
+		}
+		n += len(changed)
+	}
 	return n, nil
 }
 

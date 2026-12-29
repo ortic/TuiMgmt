@@ -70,6 +70,14 @@ if x sh -c 'ls /etc/php/*/fpm/pool.d' >/dev/null 2>&1; then
   t site add --domain php.test --type php
   get php.test / | grep -q 'Hello from php.test' || fail "php: $(get php.test /)"
   x test -S /run/php/php-test.sock || fail "no pool socket"
+  # Concrete CMS checks the session folder itself; a second visit brings the session back.
+  x runuser -u php -- sh -c 'cat > /home/php/htdocs/php.test/public/s.php <<"E"
+<?php error_reporting(E_ALL); ini_set("display_errors", "1");
+$d = ini_get("session.save_path"); if (!is_dir($d)) echo "no session folder ";
+ini_set("session.save_path", $d); session_name("ITEST"); session_start();
+$_SESSION["n"] = ($_SESSION["n"] ?? 0) + 1; echo "visit ", $_SESSION["n"], @scandir($d) ? " LISTED" : "";
+E'
+  for i in 1 2 3; do r=$(x curl -s -c /tmp/jar -b /tmp/jar -H 'Host: php.test' http://127.0.0.1/s.php); [ "$r" = "visit $i" ] || fail "session: $r"; done
   t site rm --user php.test
 fi
 

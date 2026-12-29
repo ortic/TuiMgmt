@@ -346,6 +346,10 @@ func RenderVhost(s Site, env VhostEnv) ([]byte, error) {
 
 func socket(s Site) string { return "/run/php/" + s.ProgramName() + ".sock" }
 
+// The pool may use PHP's session folder: apps such as Concrete CMS look at it
+// themselves and break if open_basedir forbids that (PHP's own sessions work
+// either way). Nobody but root can list it, and each session file is its
+// user's (0600), so the sites stay apart.
 var poolTmpl = template.Must(template.New("pool").Parse(`; Managed by tuimgmt. Changes made by hand are overwritten.
 [{{.Name}}]
 user = {{.S.User}}
@@ -358,7 +362,7 @@ pm = ondemand
 pm.max_children = 10
 pm.process_idle_timeout = 30s
 pm.max_requests = 500
-php_admin_value[open_basedir] = {{.S.Dir}}/:/tmp/
+php_admin_value[open_basedir] = {{.S.Dir}}/:/tmp/:/var/lib/php/sessions/
 php_admin_value[upload_max_filesize] = {{.S.Upload}}M
 php_admin_value[post_max_size] = {{.S.Upload}}M
 {{- if .S.MemoryMB}}

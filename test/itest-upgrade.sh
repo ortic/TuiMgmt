@@ -45,6 +45,7 @@ t site list | grep -q up.a.test || fail "site list"
 t repair
 t repair | grep -qx '0 changes' || fail "the second repair changed something"
 x nginx -t
+x sh -c 'grep -L ":/var/lib/php/sessions/$" $(grep -l /up /etc/php/*/fpm/pool.d/*.conf)' | grep . && fail "a pool without the session folder"
 x sh -c 'grep -l "tuimgmt-app" /etc/supervisor/conf.d/up-a-test*.conf | wc -l' | grep -qx 2 || fail "the two apps still share a program"
 t app deploy up-a-test /root/app >/dev/null 2>&1 || true
 t app deploy up-a-test-2 /root/app >/dev/null 2>&1 || true
