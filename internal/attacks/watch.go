@@ -28,8 +28,16 @@ func (v Verdict) Line(now time.Time) string {
 	return fmt.Sprintf("%s attack from %s: %s\n", now.Format("2006-01-02 15:04:05 -0700"), v.IP, v.Why())
 }
 
-func accessLogs(l *logs.Logs) []string {
+// accessLogs are the access logs of tuimgmt's sites or, on a server without
+// them, the files that match globs (RunCloud: /home/*/logs/nginx/*_access.log).
+func accessLogs(l *logs.Logs, globs []string) []string {
 	var out []string
+	if len(globs) > 0 {
+		for _, g := range globs {
+			out = append(out, glob(l, g)...)
+		}
+		return out
+	}
 	for _, s := range l.Discover("") {
 		if s.Access {
 			out = append(out, s.Path)
@@ -38,18 +46,26 @@ func accessLogs(l *logs.Logs) []string {
 	return out
 }
 
-// Watch follows the access logs and writes the verdicts to out. It starts at
+func glob(l *logs.Logs, pattern string) []string {
+	m, _ := filepath.Glob(filepath.Join(l.Root, pattern))
+	for i, p := range m {
+		m[i] = "/" + strings.TrimPrefix(strings.TrimPrefix(p, l.Root), "/")
+	}
+	return m
+}
+
+// Watch follows the access logs (see accessLogs for globs) and writes the verdicts to out. It starts at
 // their ends, so an address someone unbanned isn't banned again for the past.
 // It ends when exe was replaced: systemd then starts the new one.
-func Watch(ctx context.Context, l *logs.Logs, out io.Writer, exe string) error {
+func Watch(ctx context.Context, l *logs.Logs, globs []string, out io.Writer, exe string) error {
 	d, pos := NewDetector(), map[string]logs.Pos{}
-	for _, p := range accessLogs(l) {
+	for _, p := range accessLogs(l, globs) {
 		if _, at, err := l.Tail(p, 0); err == nil {
 			pos[p] = at
 		}
 	}
 	was, _ := os.Stat(exe)
-	files, next := accessLogs(l), time.Now().Add(discover)
+	files, next := accessLogs(l, globs), time.Now().Add(discover)
 	tick := time.NewTicker(poll)
 	defer tick.Stop()
 	for {
@@ -58,7 +74,7 @@ func Watch(ctx context.Context, l *logs.Logs, out io.Writer, exe string) error {
 			return nil
 		case now := <-tick.C:
 			if now.After(next) {
-				files, next = accessLogs(l), now.Add(discover)
+				files, next = accessLogs(l, globs), now.Add(discover)
 				if is, err := os.Stat(exe); err == nil && was != nil && !os.SameFile(was, is) {
 					return nil
 				}
@@ -91,12 +107,13 @@ type Found struct {
 }
 
 // Replay judges what the logs still hold, the rotated ones too.
-func Replay(l *logs.Logs) (found []Found, addresses int, err error) {
+func Replay(l *logs.Logs, globs []string) (found []Found, addresses int, err error) {
 	var rs []Request
 	served, sites := map[string]int{}, map[string][]string{}
-	for _, p := range accessLogs(l) {
-		site := strings.TrimSuffix(filepath.Base(p), ".access.log")
-		for _, f := range append(l.Rotated(p), p) {
+	for _, p := range accessLogs(l, globs) {
+		site := strings.TrimRight(strings.TrimSuffix(filepath.Base(p), "access.log"), "._")
+		old := append(l.Rotated(p), glob(l, p+"-[0-9]*")...) // logrotate's dateext
+		for _, f := range append(old, p) {
 			if err := each(filepath.Join(l.Root, f), func(line string) {
 				r, ok := Parse(line)
 				if !ok {

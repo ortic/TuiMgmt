@@ -131,7 +131,7 @@ func TestReplayAndWatch(t *testing.T) {
 	put("a.ch.access.log", line("192.0.2.7", t0.Add(time.Minute), "/.git/config", "404", "x"), line("192.0.2.8", t0, "/", "200", "x"))
 	put("b.ch.access.log", line("192.0.2.7", t0.Add(2*time.Minute), "/swagger/", "404", "x"), line("192.0.2.7", t0.Add(3*time.Minute), "/phpmyadmin/", "404", "x"))
 	l := &logs.Logs{Root: root}
-	found, n, err := Replay(l)
+	found, n, err := Replay(l, nil)
 	if err != nil || n != 2 || len(found) != 1 || found[0].IP != "192.0.2.7" || found[0].Served != 1 || strings.Join(found[0].Sites, " ") != "a.ch b.ch" {
 		t.Fatalf("%v %d %+v", err, n, found)
 	}
@@ -143,10 +143,36 @@ func TestReplayAndWatch(t *testing.T) {
 			line("192.0.2.9", t0, "/swagger/", "404", "x"), line("192.0.2.9", t0, "/phpmyadmin/", "404", "x"))
 	})
 	var out bytes.Buffer
-	if err := Watch(ctx, l, &out, "/nowhere"); err != nil {
+	if err := Watch(ctx, l, nil, &out, "/nowhere"); err != nil {
 		t.Fatal(err)
 	}
 	if s := out.String(); strings.Count(s, "\n") != 1 || !strings.Contains(s, " attack from 192.0.2.9: 4 kinds of attack: API descriptions, admin tools, repositories, secrets") {
 		t.Fatalf("watch wrote %q", s)
+	}
+}
+
+func TestLogsElsewhere(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "home/shop/logs/nginx")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for name, path := range map[string]string{"shop_access.log-20261130": "/.env", "shop_access.log": "/.git/config", "shop_error.log": "/swagger/"} {
+		// RunCloud's format has two more fields
+		l := strings.TrimSuffix(line("192.0.2.7", t0, path, "404", "x"), "\n") + ` "-" "https://shop.ch"` + "\n"
+		if name == "shop_access.log" {
+			l += line("192.0.2.7", t0, "/phpmyadmin/", "404", "x") + "\n" + line("192.0.2.7", t0, "/actuator/env", "404", "x") + "\n"
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(l), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	found, n, err := Replay(&logs.Logs{Root: root}, []string{"/home/*/logs/nginx/*_access.log"})
+	if err != nil || n != 1 || len(found) != 1 || strings.Join(found[0].Sites, " ") != "shop" || len(found[0].Kinds) != 4 {
+		t.Fatalf("%+v %d %v", found, n, err)
+	}
+	if found, _, _ := Replay(&logs.Logs{Root: root}, nil); len(found) != 0 {
+		t.Fatalf("found without the glob: %+v", found)
 	}
 }

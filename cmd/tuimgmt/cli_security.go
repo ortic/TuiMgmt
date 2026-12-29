@@ -80,7 +80,7 @@ func runFW(args []string) error {
 // runBan is `tuimgmt ban list|ban|unban|settings`.
 func runBan(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: tuimgmt ban list | attacks | ban <jail> <ip> | unban [--jail J] <ip> | settings [--bantime --findtime --maxretry --ignoreip --jails name=on,name=off]\n  attacks: whom the jail tuimgmt-attacks would have banned, from the access logs there are; bans nobody")
+		return fmt.Errorf("usage: tuimgmt ban list | attacks [--logs GLOB] | ban <jail> <ip> | unban [--jail J] <ip> | settings [--bantime --findtime --maxretry --ignoreip --jails name=on,name=off]\n  attacks: whom the jail tuimgmt-attacks would have banned, from the access logs there are; bans nobody")
 	}
 	ctx, cancel := signalCtx()
 	defer cancel()
@@ -93,6 +93,11 @@ func runBan(args []string) error {
 	maxretry := fs.Int("maxretry", 0, "settings: failures before a ban")
 	ignore := fs.String("ignoreip", "", "settings: never banned, space-separated")
 	jails := fs.String("jails", "", "settings: e.g. recidive=on,nginx-limit-req=off")
+	var logGlobs []string
+	fs.Func("logs", "attacks: access logs elsewhere, e.g. '/home/*/logs/nginx/*_access.log' of RunCloud (may be repeated)", func(g string) error {
+		logGlobs = append(logGlobs, g)
+		return nil
+	})
 	_ = fs.Parse(args[1:])
 	var err error
 	switch args[0] {
@@ -108,7 +113,7 @@ func runBan(args []string) error {
 		}
 		return w.Flush()
 	case "attacks":
-		found, n, err := attacks.Replay(&logs.Logs{})
+		found, n, err := attacks.Replay(&logs.Logs{}, logGlobs)
 		if err != nil {
 			return err
 		}

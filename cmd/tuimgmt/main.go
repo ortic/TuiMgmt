@@ -90,7 +90,7 @@ func run() error {
 	if len(os.Args) > 1 && os.Args[1] == attacks.Command { // without rights, by the service of the jail tuimgmt-attacks
 		ctx, cancel := signalCtx()
 		defer cancel()
-		return attacks.Watch(ctx, &logs.Logs{}, os.Stdout, sys.Executable())
+		return attacks.Watch(ctx, &logs.Logs{}, os.Args[2:], os.Stdout, sys.Executable())
 	}
 	if ok, err := dockerRunMain(); ok { // as root, by the Supervisor programs of container apps
 		return err
