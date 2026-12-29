@@ -255,12 +255,17 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 				if site.Type == sites.PHP {
 					mem, err2 = atoiOrZero(f.val("memory"))
 				}
-				if err1 != nil || err2 != nil {
-					f.err = "numbers in MB, or empty for the default"
+				rate := 0
+				var err3 error
+				if site.HasFiles() {
+					rate, err3 = atoiOrZero(f.val("rate"))
+				}
+				if err1 != nil || err2 != nil || err3 != nil {
+					f.err = "numbers only, or empty for the default"
 					return nil
 				}
 				return s.start("limits of "+site.Domain, func(ctx context.Context, sm *sites.Manager, _ *supervisor.Manager) error {
-					return sm.SetLimits(ctx, site, up, mem)
+					return sm.SetLimits(ctx, site, up, mem, rate)
 				})
 			}
 			if s.tk != nil && strings.HasPrefix(s.form.title, "Delete task ") {
@@ -427,10 +432,14 @@ func (s *sitesScreen) key(msg tea.KeyMsg) tea.Cmd {
 				return nil
 			}
 			f := newForm("Limits of "+site.Domain, "Save")
-			f.intro = "Empty: the default (uploads 64 MB; PHP memory as in php.ini)."
+			f.intro = "Empty: the default (uploads 64 MB; PHP memory as in php.ini; any number of requests)."
 			f.text("upload", "Upload (MB)", zeroEmpty(site.UploadMB), "largest request body nginx (and PHP) accept")
 			if site.Type == sites.PHP {
 				f.text("memory", "PHP memory (MB)", zeroEmpty(site.MemoryMB), "memory_limit of the site's pool")
+			}
+			if site.HasFiles() {
+				f.text("rate", "Requests/second", zeroEmpty(site.Rate), "per address, e.g. 10")
+				f.intro += " Leave requests/second empty behind a CDN, unless nginx's real_ip is set up: its visitors would share one limit."
 			}
 			s.form, s.target, s.mode = f, site, modeForm
 		}
@@ -833,6 +842,9 @@ func (s *sitesScreen) detailView(width int) string {
 	}
 	if site.Redis != "" {
 		b.WriteString(row("Redis", "user "+site.Redis+", keys "+site.Redis+":* (REDIS_URL, REDIS_PREFIX in .env)"))
+	}
+	if site.Rate > 0 {
+		b.WriteString(row("Limit", fmt.Sprintf("%d requests/second from one address", site.Rate)+styleDim.Render(" (m to change)")))
 	}
 	if site.Auth {
 		b.WriteString(row("Password", "on, HTTP basic auth"+styleDim.Render(" (u to change)")))

@@ -9,8 +9,10 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"tuimgmt/internal/attacks"
 	"tuimgmt/internal/fail2ban"
 	"tuimgmt/internal/firewall"
+	"tuimgmt/internal/logs"
 	"tuimgmt/internal/sys"
 )
 
@@ -78,7 +80,7 @@ func runFW(args []string) error {
 // runBan is `tuimgmt ban list|ban|unban|settings`.
 func runBan(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: tuimgmt ban list | ban <jail> <ip> | unban [--jail J] <ip> | settings [--bantime --findtime --maxretry --ignoreip --jails name=on,name=off]")
+		return fmt.Errorf("usage: tuimgmt ban list | attacks | ban <jail> <ip> | unban [--jail J] <ip> | settings [--bantime --findtime --maxretry --ignoreip --jails name=on,name=off]\n  attacks: whom the jail tuimgmt-attacks would have banned, from the access logs there are; bans nobody")
 	}
 	ctx, cancel := signalCtx()
 	defer cancel()
@@ -105,6 +107,28 @@ func runBan(args []string) error {
 			fmt.Fprintf(w, "%s\t%d\t%d\t%s\n", j.Name, j.CurBanned, j.TotalBanned, strings.Join(j.Banned, " "))
 		}
 		return w.Flush()
+	case "attacks":
+		found, n, err := attacks.Replay(&logs.Logs{})
+		if err != nil {
+			return err
+		}
+		c := m.Config(ctx)
+		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		if len(found) > 0 {
+			fmt.Fprintln(w, "FIRST\tADDRESS\tSERVED\tSITES\tWHY")
+		}
+		for _, f := range found {
+			why := f.Why()
+			if c.Ignored(f.IP) {
+				why += " (on the never-ban list)"
+			}
+			fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\n", f.Time.Format("2006-01-02 15:04"), f.IP, f.Served, strings.Join(f.Sites, " "), why)
+		}
+		if err := w.Flush(); err != nil {
+			return err
+		}
+		fmt.Printf("%d of %d addresses in the access logs. SERVED: how many pages and files they got; look twice at an address with many.\n", len(found), n)
+		return nil
 	case "ban":
 		if fs.NArg() != 2 {
 			return fmt.Errorf("usage: tuimgmt ban ban <jail> <ip>")

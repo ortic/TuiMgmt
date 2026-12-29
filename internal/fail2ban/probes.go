@@ -16,6 +16,10 @@ const ProbesPath = "/etc/fail2ban/filter.d/" + ProbesJail + ".conf"
 var JailNotes = map[string]string{
 	ProbesJail: "Counts requests for WordPress logins, phpMyAdmin, .env, .git and the like that got a 404: 3 within 10 minutes ban the address from the web ports for 24 hours. " +
 		"Behind a CDN or another proxy (Cloudflare …) turn it off in the settings, unless nginx's real_ip is set up: the logs have the proxy's address then, and banning that locks out all its visitors.",
+	AttacksJail: "Bans an address for 24 hours that looked for 4 unrelated kinds of holes within an hour, or for 50 missing paths in a minute with 2 kinds among them. " +
+		"/var/log/tuimgmt-attacks.log says why; `tuimgmt ban attacks` shows whom it would have banned so far. Behind a CDN or another proxy leave it off, unless nginx's real_ip is set up.",
+	AgentsJail: "Bans an address for a week from the web ports after one request whose user agent names an AI attack framework (ARTEX, AntiFox, ScopeWeaver). Whoever renames theirs is left to tuimgmt-attacks. " +
+		"Pentests you ordered may use the same tools. Behind a CDN or another proxy leave it off, unless nginx's real_ip is set up.",
 }
 
 // Only a 404 counts: a WordPress site that is really there answers its login
@@ -39,12 +43,26 @@ secrets   = \.env(?:\.[\w.-]+)?|\.git/(?:config|HEAD|index)|\.aws/credentials
 exploits  = eval-stdin\.php|cgi-bin/[^\s"?]*
 `
 
-// Write writes ConfPath and the filter it needs.
+// Write writes ConfPath and the filters it needs.
 func Write(tx *sys.Txn, c Config) (changed bool, err error) {
 	filter, err := tx.WriteFile(ProbesPath, []byte(probesFilter), 0o644)
 	if err != nil {
 		return false, err
 	}
+	agents, err := tx.WriteFile(AgentsPath, []byte(agentsFilter), 0o644)
+	if err != nil {
+		return false, err
+	}
+	attacks, err := tx.WriteFile(AttacksPath, []byte(attacksFilter), 0o644)
+	if err != nil {
+		return false, err
+	}
+	// fail2ban doesn't start with a jail whose log isn't there.
+	if c.Enabled[AttacksJail] && !tx.F.Exists(AttacksLog) {
+		if _, err := tx.WriteFile(AttacksLog, nil, 0o640); err != nil {
+			return false, err
+		}
+	}
 	conf, err := tx.WriteFile(ConfPath, Render(c), 0o644)
-	return filter || conf, err
+	return filter || agents || attacks || conf, err
 }

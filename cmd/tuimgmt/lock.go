@@ -17,7 +17,7 @@ var reads = map[string][]string{
 	"app":      {"list", "deploy"},
 	"cert":     {"list"},
 	"fw":       {"list"},
-	"ban":      {"list"},
+	"ban":      {"list", "attacks"},
 	"user":     {"list", "keys"},
 	"sftp":     {"list", "mount"},
 	"php":      {"list"},

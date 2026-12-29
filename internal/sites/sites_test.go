@@ -248,6 +248,31 @@ func TestLimits(t *testing.T) {
 	}
 }
 
+func TestRate(t *testing.T) {
+	s := Site{Domain: "shop.ch", Aliases: []string{"www.shop.ch"}, User: "shop", Type: Proxy, Port: 8001, HTTPS: true, CertPerName: true}
+	if v, _ := RenderVhost(s, VhostEnv{}); strings.Contains(string(v), "limit_req") {
+		t.Fatalf("a limit nobody set:\n%s", v)
+	}
+	s.Rate = 10
+	b, err := RenderVhost(s, VhostEnv{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := string(b)
+	// One zone for the site, used by the server block of each name.
+	if strings.Count(v, "\nlimit_req_zone $binary_remote_addr zone=tm_shop-ch:10m rate=10r/s;\n") != 1 ||
+		strings.Count(v, "limit_req zone=tm_shop-ch burst=40 nodelay;") != 2 {
+		t.Fatalf("limit:\n%s", v)
+	}
+	s.Rate = -1
+	if s.Validate() == nil {
+		t.Fatal("accepted -1")
+	}
+	if (Site{Domain: "a.ch", Type: Redirect, Target: "https://b.ch", Rate: 5}).Validate() == nil {
+		t.Fatal("accepted a limit for a redirect")
+	}
+}
+
 func TestCanonicalRedirect(t *testing.T) {
 	s := Site{Domain: "shop.ch", Aliases: []string{"www.shop.ch"}, User: "shop", Type: Static, Canonical: "www.shop.ch"}
 	v, err := RenderVhost(s, VhostEnv{})

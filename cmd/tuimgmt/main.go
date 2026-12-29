@@ -18,6 +18,8 @@ import (
 	"github.com/muesli/termenv"
 	"golang.org/x/term"
 
+	"tuimgmt/internal/attacks"
+	"tuimgmt/internal/logs"
 	"tuimgmt/internal/sys"
 	"tuimgmt/internal/tasks"
 	"tuimgmt/internal/ui"
@@ -84,6 +86,11 @@ func run() error {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "env-run" { // as a site user, by the units of tasks
 		return tasks.Exec(os.Args[2:])
+	}
+	if len(os.Args) > 1 && os.Args[1] == attacks.Command { // without rights, by the service of the jail tuimgmt-attacks
+		ctx, cancel := signalCtx()
+		defer cancel()
+		return attacks.Watch(ctx, &logs.Logs{}, os.Stdout, sys.Executable())
 	}
 	if ok, err := dockerRunMain(); ok { // as root, by the Supervisor programs of container apps
 		return err

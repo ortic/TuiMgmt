@@ -139,3 +139,64 @@ func TestApplyWritesFilter(t *testing.T) {
 		t.Fatalf("filter: %s", b)
 	}
 }
+
+func TestAgentsJail(t *testing.T) {
+	c := DefaultConfig(nil)
+	if !strings.Contains(string(Render(c)), "[tuimgmt-agents]\nenabled = false\n") {
+		t.Fatalf("must be off unless chosen:\n%s", Render(c))
+	}
+	c.Enabled[AgentsJail] = true
+	back, ok := ParseConfig(string(Render(c)))
+	if !ok || !back.Enabled[AgentsJail] || back.BanTime != "1h" || back.MaxRetry != 5 {
+		t.Fatalf("%+v", back)
+	}
+	root := t.TempDir()
+	f := &sys.FakeRunner{}
+	f.Default(sys.Result{})
+	if err := (&Manager{R: f, F: sys.NewRealFiles(root, "")}).Apply(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, AgentsPath)); !strings.Contains(string(b), "failregex") {
+		t.Fatalf("filter: %s", b)
+	}
+}
+
+func TestAttacksJail(t *testing.T) {
+	root := t.TempDir()
+	f := &sys.FakeRunner{}
+	f.Default(sys.Result{})
+	m := &Manager{R: f, F: sys.NewRealFiles(root, ""), Exe: "/usr/local/bin/tuimgmt"}
+	ctx := context.Background()
+	c := DefaultConfig([]int{22})
+	if err := m.Apply(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if s := strings.Join(f.Calls(), "\n"); strings.Contains(s, "systemctl") {
+		t.Fatalf("off, but: %s", s)
+	}
+	c.Enabled[AttacksJail] = true
+	if err := m.Apply(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(root, attacksUnit))
+	if !strings.Contains(string(b), "ExecStart=/usr/local/bin/tuimgmt attack-watch\n") || !m.F.Exists(AttacksLog) {
+		t.Fatalf("unit: %s", b)
+	}
+	if s := strings.Join(f.Calls(), "\n"); strings.Index(s, "restart tuimgmt-attacks.service") < strings.Index(s, "fail2ban-client reload") {
+		t.Fatalf("calls:\n%s", s)
+	}
+	if ch, err := m.SyncAttacks(ctx, true); ch || err != nil {
+		t.Fatal("changed again", err)
+	}
+	c.Enabled[AttacksJail] = false
+	if err := m.Apply(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if m.F.Exists(attacksUnit) || !strings.Contains(strings.Join(f.Calls(), "\n"), "systemctl disable --now --quiet tuimgmt-attacks.service") {
+		t.Fatal("service left")
+	}
+	m.Exe = "/home/anna/tuimgmt"
+	if _, err := m.SyncAttacks(ctx, true); err == nil {
+		t.Fatal("a program the service can't read")
+	}
+}

@@ -123,7 +123,7 @@ var locks = map[string]bool{
 	"app rollback": true, "app queue": true, "app edit": true,
 	"cert list": false, "cert renew": true, "cert test": true, "cert rm": true,
 	"fw list": false, "fw allow": true, "fw deny": true, "fw reject": true, "fw limit": true, "fw rm": true, "fw enable": true, "fw disable": true,
-	"ban list": false, "ban ban": true, "ban unban": true, "ban settings": true,
+	"ban list": false, "ban attacks": false, "ban ban": true, "ban unban": true, "ban settings": true,
 	"user list": false, "user keys": false, "user add": true, "user rm": true, "user key-add": true, "user key-rm": true,
 	"user lock": true, "user unlock": true, "user passwd": true, "user shell": true, "user sudo": true, "user groups": true,
 	"sftp list": false, "sftp mount": false, "sftp on": true, "sftp off": true,

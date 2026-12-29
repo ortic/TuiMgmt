@@ -190,13 +190,14 @@ func (m *Manager) Edit(ctx context.Context, old, s Site, skipDNS bool) error {
 	return nil
 }
 
-// SetLimits changes the upload size and PHP memory of a site (0: default).
-func (m *Manager) SetLimits(ctx context.Context, s Site, uploadMB, memoryMB int) error {
+// SetLimits changes the upload size, the PHP memory (0: default) and the
+// requests per second from one address (0: no limit) of a site.
+func (m *Manager) SetLimits(ctx context.Context, s Site, uploadMB, memoryMB, rate int) error {
 	s, err := m.current(s)
 	if err != nil {
 		return err
 	}
-	s.UploadMB, s.MemoryMB = uploadMB, memoryMB
+	s.UploadMB, s.MemoryMB, s.Rate = uploadMB, memoryMB, rate
 	if err := s.validLimits(); err != nil {
 		return err
 	}

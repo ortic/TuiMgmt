@@ -61,6 +61,7 @@ type Site struct {
 	Canonical  string   `json:"canonical,omitempty"` // the other names redirect here (www ↔ non-www)
 	UploadMB   int      `json:"upload_mb,omitempty"` // largest request body; 0: the server's 64
 	MemoryMB   int      `json:"memory_mb,omitempty"` // php: memory_limit; 0: PHP's default
+	Rate       int      `json:"rate,omitempty"`      // requests per second from one address; 0: no limit
 	Auth       bool     `json:"auth,omitempty"`      // password protection (AuthFile)
 	Allow      []string `json:"allow,omitempty"`     // only these addresses (IP or CIDR); with Auth: these without a password
 	Target     string   `json:"target,omitempty"`    // redirect: where to, e.g. https://new.example.com
@@ -147,12 +148,22 @@ func (s Site) Upload() int {
 	return 64
 }
 
+// RateBurst is how many requests over Rate still get through at once, for
+// pages that load many files.
+func (s Site) RateBurst() int { return 4 * s.Rate }
+
 func (s Site) validLimits() error {
 	if s.UploadMB != 0 && (s.UploadMB < 1 || s.UploadMB > 10240) {
 		return errors.New("upload: 1 to 10240 MB")
 	}
 	if s.MemoryMB != 0 && (s.MemoryMB < 32 || s.MemoryMB > 8192) {
 		return errors.New("PHP memory: 32 to 8192 MB")
+	}
+	if s.Rate < 0 || s.Rate > 1000 {
+		return errors.New("requests per second: 1 to 1000")
+	}
+	if s.Rate != 0 && s.Type == Redirect {
+		return errors.New("a redirect has no request limit")
 	}
 	return nil
 }

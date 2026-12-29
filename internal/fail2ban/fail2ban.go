@@ -20,14 +20,16 @@ const ConfPath = "/etc/fail2ban/jail.d/tuimgmt.conf"
 const header = "# Managed by tuimgmt. Changes made by hand are overwritten.\n"
 
 // KnownJails can be switched on and off in the settings.
-var KnownJails = []string{"sshd", "nginx-http-auth", ProbesJail, "nginx-limit-req", "recidive"}
+var KnownJails = []string{"sshd", "nginx-http-auth", ProbesJail, AgentsJail, AttacksJail, "nginx-limit-req", "recidive"}
 
 // JailInfo says what each known jail does.
 var JailInfo = map[string]string{
 	"sshd":            "failed SSH logins",
 	"nginx-http-auth": "failed basic-auth logins on nginx",
 	ProbesJail:        "bots probing for WordPress & co. (not behind a CDN)",
-	"nginx-limit-req": "clients over an nginx limit_req (needs limit_req in a site)",
+	AgentsJail:        "AI attack agents that give their name: ARTEX & co.",
+	AttacksJail:       "attacks, judged by what an address requests",
+	"nginx-limit-req": "clients over a site's request limit (m in Sites)",
 	"recidive":        "bans for a week who is banned again and again",
 }
 
@@ -119,6 +121,10 @@ func Render(c Config) []byte {
 			b.WriteString("backend = auto\n")
 		case ProbesJail:
 			b.WriteString("backend  = auto\nport     = http,https\nfilter   = " + ProbesJail + "\nlogpath  = /var/log/nginx/*access.log\nbantime  = 24h\nfindtime = 10m\nmaxretry = 3\n")
+		case AgentsJail:
+			b.WriteString("backend  = auto\nport     = http,https\nfilter   = " + AgentsJail + "\nlogpath  = /var/log/nginx/*access.log\nbantime  = 1w\nfindtime = 1d\nmaxretry = 1\n")
+		case AttacksJail:
+			b.WriteString("backend  = auto\nport     = http,https\nfilter   = " + AttacksJail + "\nlogpath  = " + AttacksLog + "\nbantime  = 24h\nfindtime = 1h\nmaxretry = 1\n")
 		case "recidive":
 			b.WriteString("backend  = auto\nlogpath  = /var/log/fail2ban.log\nbantime  = 1w\nfindtime = 1d\n")
 		}
@@ -228,6 +234,7 @@ type Manager struct {
 	R   sys.Runner
 	F   sys.Files
 	Log func(string)
+	Exe string // the tuimgmt the service of AttacksJail runs; "": this one
 }
 
 func (m *Manager) exec(ctx context.Context, args ...string) error {
@@ -281,7 +288,8 @@ func (m *Manager) Apply(ctx context.Context, c Config) error {
 		return errors.Join(err, tx.Rollback())
 	}
 	if !changed {
-		return nil
+		_, err := m.SyncAttacks(ctx, c.Enabled[AttacksJail])
+		return err
 	}
 	if err := m.exec(ctx, "--test"); err != nil {
 		return errors.Join(err, tx.Rollback())
@@ -291,7 +299,8 @@ func (m *Manager) Apply(ctx context.Context, c Config) error {
 		_ = m.exec(ctx, "reload")
 		return errors.Join(err, rb)
 	}
-	return nil
+	_, err = m.SyncAttacks(ctx, c.Enabled[AttacksJail])
+	return err
 }
 
 // Unban lifts a ban in one jail, or in all when jail is empty.

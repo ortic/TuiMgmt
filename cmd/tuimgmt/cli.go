@@ -130,7 +130,7 @@ func signalCtx() (context.Context, context.CancelFunc) {
 // runSite is `tuimgmt site list|add|rm|enable|disable`.
 func runSite(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: tuimgmt site list|add|rm|enable|disable|https|nohttps [flags]\n       tuimgmt site php <domain> <version> | limits <domain> [--upload MB] [--memory MB]\n       tuimgmt site edit <domain> [--aliases a,b] [--redirect-to name|none] [--port N] [--static-path P] [--target URL] [--allow ips|none]\n       tuimgmt site nginx <domain> [--set file|-]   the site's own nginx directives\n       tuimgmt site attach <domain> mariadb|mysql|postgres|redis   a database or Redis user for an existing site\n       tuimgmt site auth <domain> [list | add <user> [--password p|-] | rm <user> | off]   password protection")
+		return fmt.Errorf("usage: tuimgmt site list|add|rm|enable|disable|https|nohttps [flags]\n       tuimgmt site php <domain> <version> | limits <domain> [--upload MB] [--memory MB] [--rate N]\n       tuimgmt site edit <domain> [--aliases a,b] [--redirect-to name|none] [--port N] [--static-path P] [--target URL] [--allow ips|none]\n       tuimgmt site nginx <domain> [--set file|-]   the site's own nginx directives\n       tuimgmt site attach <domain> mariadb|mysql|postgres|redis   a database or Redis user for an existing site\n       tuimgmt site auth <domain> [list | add <user> [--password p|-] | rm <user> | off]   password protection")
 	}
 	ctx, cancel := signalCtx()
 	defer cancel()
@@ -342,17 +342,31 @@ func runSite(args []string) error {
 	case "limits":
 		upload := fs.Int("upload", 0, "largest upload in MB (0: the default 64)")
 		memory := fs.Int("memory", 0, "PHP memory_limit in MB (0: PHP's default)")
+		rate := fs.Int("rate", 0, "requests per second from one address, more get a 429 (0: no limit; not behind a CDN without real_ip)")
 		pos := parseInterspersed(fs, args[1:])
+		given := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 		if len(pos) != 1 {
-			return fmt.Errorf("usage: tuimgmt site limits <domain> [--upload MB] [--memory MB]")
+			return fmt.Errorf("usage: tuimgmt site limits <domain> [--upload MB] [--memory MB] [--rate N]\n  what isn't given stays; without any of them all go back to the defaults")
 		}
 		sm, _, d := managers(*dryRun)
 		s, ok := sm.Get(pos[0])
 		if !ok {
 			return fmt.Errorf("no site %s", pos[0])
 		}
-		err := sm.SetLimits(ctx, s, *upload, *memory)
-		audit(*dryRun, fmt.Sprintf("site limits %s upload=%d memory=%d", s.Domain, *upload, *memory), err)
+		if given["upload"] || given["memory"] || given["rate"] {
+			if !given["upload"] {
+				*upload = s.UploadMB
+			}
+			if !given["memory"] {
+				*memory = s.MemoryMB
+			}
+			if !given["rate"] {
+				*rate = s.Rate
+			}
+		}
+		err := sm.SetLimits(ctx, s, *upload, *memory, *rate)
+		audit(*dryRun, fmt.Sprintf("site limits %s upload=%d memory=%d rate=%d", s.Domain, *upload, *memory, *rate), err)
 		printPlanned(d)
 		return err
 	case "php":

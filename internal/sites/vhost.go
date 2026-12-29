@@ -21,6 +21,10 @@ import (
 var vhostTmpl = template.Must(template.New("vhost").Parse(`{{.Header}}# Change the site with tuimgmt, not here: sudo tuimgmt site edit {{.S.Domain}} (how: sudo tuimgmt help guide).
 # Own nginx directives: /etc/nginx/tuimgmt/custom/{{.S.Domain}}/*.conf (kept when this file is rewritten).
 {{.MetaLine}}{{.Meta}}
+{{- if .S.Rate}}
+
+limit_req_zone $binary_remote_addr zone=tm_{{.S.ProgramName}}:10m rate={{.S.Rate}}r/s;
+{{- end}}
 {{- if .TLSNames}}
 {{template "redirect" .}}{{end}}
 {{- range $i, $s := .Servers}}
@@ -94,6 +98,11 @@ server {
 
 {{- if .S.UploadMB}}
     client_max_body_size {{.S.UploadMB}}m;
+{{- end}}
+{{- if .S.Rate}}
+    # Requests per second from one address: tuimgmt site limits {{.S.Domain}} --rate
+    limit_req zone=tm_{{.S.ProgramName}} burst={{.S.RateBurst}} nodelay;
+    limit_req_status 429;
 {{- end}}
     access_log /var/log/nginx/{{.S.Domain}}.access.log;
     error_log  /var/log/nginx/{{.S.Domain}}.error.log;

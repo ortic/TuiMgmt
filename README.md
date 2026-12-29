@@ -312,9 +312,18 @@ The Fail2ban screen lists the jails and banned IPs (enter), unbans (u), bans (b)
 
 The `tuimgmt-probes` jail (on by default) bans bots that look for things you don't have: 3 requests within 10 minutes for `wp-login.php`, `xmlrpc.php`, `/.env`, `/.git/config`, phpMyAdmin and the like that got a **404** block the address on the web ports for 24 hours. A real WordPress site answers its login page with something else, so its visitors aren't counted (they are when a plugin hides the login behind a 404), nor are the probes of apps that answer everything with 200. **Behind a CDN or another proxy** (Cloudflare …) turn it off with `tuimgmt ban settings --jails tuimgmt-probes=off`, unless nginx's `real_ip` is set up: the logs have the proxy's address, and a ban would lock out all its visitors. It replaces fail2ban's `nginx-botsearch`, which never saw these requests; a server set up earlier gets it with the next `tuimgmt setup`.
 
+The `tuimgmt-agents` jail (off by default; `s` on the Fail2ban screen or `tuimgmt ban settings --jails tuimgmt-agents=on`) bans AI attack frameworks such as ARTEX for a week after one request, as long as they name themselves in the user agent. Renaming that takes an attacker a minute, so it only catches the careless; the next jail doesn't care about names, and a request limit per site (`tuimgmt site limits <domain> --rate 10`) slows everybody down. Leave it off while someone tests your sites with such a tool on your behalf. Behind a CDN the same applies as above.
+
+The `tuimgmt-attacks` jail (off by default) judges addresses by **what they request**, on all sites together, and bans for 24 hours:
+
+- requests for 4 unrelated kinds of holes within an hour (secrets like `.env`, repositories, WordPress, database admin tools, debug pages, API descriptions, backups, SQL or script injection, file access …), however slowly, or
+- 50 different missing paths within a minute, with at least 2 of these kinds among them.
+
+Looking for a page that exists doesn't count, nor do missing pages alone, so broken links, crawlers and link checkers aren't banned. Before you turn it on, `sudo tuimgmt ban attacks` shows whom it would have banned, from the access logs the server still has. `/var/log/tuimgmt-attacks.log` (also in Logs) says why an address was banned. A service without any rights (`tuimgmt-attacks.service`) reads the logs; fail2ban does the banning. It can't see what is in a POST body, attacks from many addresses with few requests each, or a login being misused. An address that many people share (a company, a VPN) is banned for all of them, and a hostile web page could make its visitors' browsers send such requests. Put your own address on the never-ban list before you test your sites with a scanner. Behind a CDN leave it off without `real_ip`.
+
 ```
 tuimgmt fw list | allow|deny|limit|reject --port 8080 [--proto tcp] [--from 10.0.0.0/8] [--comment x] | rm <num> | enable | disable
-tuimgmt ban list | ban <jail> <ip> | unban [--jail j] <ip> | settings [--bantime 1h] [--maxretry 5] [--ignoreip "…"] [--jails recidive=on]
+tuimgmt ban list | attacks | ban <jail> <ip> | unban [--jail j] <ip> | settings [--bantime 1h] [--maxretry 5] [--ignoreip "…"] [--jails recidive=on]
 ```
 
 ## MariaDB
@@ -387,7 +396,7 @@ tuimgmt user lock anna
 
 PHP is optional. The **Settings** screen (0) installs it later (`i`: the latest, a chosen version, or `all`; several can be installed side by side, from PHP 8.3 on; the newest is the default for new sites) and removes versions no site uses (`x`). A PHP site moves to another version with `p` in Sites. Settings also has the Let's Encrypt email (`e`), the port range for new apps (`p`), automatic security updates (`a`), installing all updates with live output (`u`) and a reboot when one is needed (`R`).
 
-Each site can get its own limits with `m` in Sites (or `tuimgmt site limits <domain> --upload 300 --memory 256`): the largest upload in MB (nginx and PHP) and, for PHP sites, `memory_limit`.
+Each site can get its own limits with `m` in Sites (or `tuimgmt site limits <domain> --upload 300 --memory 256 --rate 10`): the largest upload in MB (nginx and PHP), for PHP sites `memory_limit`, and the requests per second from one address (off by default; bursts of 4 times as many get through, the rest get a 429). Don't set `--rate` behind a CDN unless nginx's `real_ip` is set up: all its visitors would share one limit. Limits you don't name stay; without any option all go back to the defaults.
 
 ```sh
 tuimgmt php install            # the latest; or: tuimgmt php install 8.3 8.4; or: tuimgmt php install all (8.3 and later)

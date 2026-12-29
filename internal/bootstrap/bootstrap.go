@@ -731,10 +731,13 @@ func stepFail2ban(ctx context.Context, e *Env, _ Options) (bool, error) {
 	if err != nil {
 		return false, errors.Join(err, tx.Rollback())
 	}
+	fm := &fail2ban.Manager{R: e.Runner, F: e.Files, Log: func(s string) { e.log("%s", s) }}
 	if !changed {
 		e.log("fail2ban configuration is up to date")
-		_, err := e.exec(ctx, "systemctl", "enable", "--now", "fail2ban")
-		return false, err
+		if _, err := e.exec(ctx, "systemctl", "enable", "--now", "fail2ban"); err != nil {
+			return false, err
+		}
+		return fm.SyncAttacks(ctx, c.Enabled[fail2ban.AttacksJail])
 	}
 	if _, err := e.exec(ctx, "fail2ban-client", "--test"); err != nil {
 		e.log("fail2ban configuration test failed, restoring the previous one")
@@ -743,7 +746,10 @@ func stepFail2ban(ctx context.Context, e *Env, _ Options) (bool, error) {
 	if _, err := e.exec(ctx, "systemctl", "enable", "fail2ban"); err != nil {
 		return true, err
 	}
-	_, err = e.exec(ctx, "systemctl", "restart", "fail2ban")
+	if _, err = e.exec(ctx, "systemctl", "restart", "fail2ban"); err != nil {
+		return true, err
+	}
+	_, err = fm.SyncAttacks(ctx, c.Enabled[fail2ban.AttacksJail])
 	return true, err
 }
 

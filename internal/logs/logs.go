@@ -104,6 +104,7 @@ func (l *Logs) Discover(auditLog string) []Source {
 		file("Services", strings.TrimSuffix(filepath.Base(p), ".log"), p, false)
 	}
 	file("Services", "fail2ban", "/var/log/fail2ban.log", false)
+	file("Services", "attacks", "/var/log/tuimgmt-attacks.log", false)
 	file("Services", "certbot", "/var/log/letsencrypt/letsencrypt.log", false)
 	if l.exists("/var/log/ufw.log") {
 		file("Security", "Firewall (ufw)", "/var/log/ufw.log", false)

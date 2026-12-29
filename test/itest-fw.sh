@@ -84,6 +84,79 @@ t ban settings --jails tuimgmt-probes=off >/dev/null
 x fail2ban-client status | grep -q tuimgmt-probes && fail "probes jail still running"
 t ban settings --jails tuimgmt-probes=on >/dev/null
 
+echo "=== the agents filter"
+ua() { # user agent -> number of matches
+  printf '192.0.2.50 - - [24/Dec/2026:10:00:00 +0000] "GET / HTTP/1.1" 200 153 "-" "%s"\n' "$1" |
+    docker exec -i "$NAME" sh -c 'cat > /root/agent.log; fail2ban-regex /root/agent.log /etc/fail2ban/filter.d/tuimgmt-agents.conf' |
+    sed -n 's/^Lines: .* \([0-9]*\) matched.*/\1/p'; }
+for a in "artex-pentest/1.0" "ARTEX-worker/1.0" "ArtEx/1.0" "Mozilla/5.0 (ARTEX)" "Mozilla/5.0 ARTeX" "Mozilla/5.0 (compatible; ArtExVerify/1.0)" \
+  "Mozilla/5.0 (X11; Linux x86_64) artex-verify/1.0" "Mozilla/5.0 (artex-recon)" "antifox-enrich/1.0" "scopeweaver" "Mozilla/5.0 (spa-api-recon)" "ReconProbe/1.0" "norma/0.4"; do
+  [ "$(ua "$a")" = 1 ] || fail "not an agent: $a"
+done
+for a in "Mozilla/5.0 (X11; Linux x86_64) Chrome/140" "vartex/1.0" "Artexis/2.0" "Normandy/0.4" "norma/0.45" "-"; do
+  [ "$(ua "$a")" = 0 ] || fail "counts as an agent: $a"
+done
+
+echo "=== an agent is banned after one request"
+x fail2ban-client status | grep -q tuimgmt-agents && fail "the agents jail must be off at first"
+t ban settings --jails tuimgmt-agents=on >/dev/null
+j() { x fail2ban-client status tuimgmt-agents; }
+get probes.test /artex-paint; sleep 3
+j | grep -q 'Currently banned:.0$' || { j; fail "banned for a path"; }
+curl -s -m 5 -o /dev/null -A "artex-pentest/1.0" -H "Host: probes.test" "http://$IP/" || true
+for _ in 1 2 3 4 5 6 7 8 9 10; do j | grep -q 'Currently banned:.1$' && break; sleep 1; done
+j; j | grep -q 'Currently banned:.1$' || fail "agent not banned"
+[ "$(get probes.test /)" = 000 ] || fail "a banned agent still gets in"
+t ban unban "$(j | sed -n 's/.*Banned IP list:.//p')"
+t ban settings --jails tuimgmt-agents=off >/dev/null
+x fail2ban-client status | grep -q tuimgmt-agents && fail "agents jail still running"
+
+echo "=== an attack under a browser's name is banned for what it requests"
+x systemctl is-active -q tuimgmt-attacks && fail "the service must be off at first"
+t ban settings --jails tuimgmt-attacks=on,tuimgmt-probes=off >/dev/null
+sleep 4; x systemctl is-active tuimgmt-attacks || { x journalctl -u tuimgmt-attacks -n 20 --no-pager; fail "service not running"; }
+[ "$(x ps -o user= -C tuimgmt | grep -c root)" = 0 ] || fail "the service runs as root"
+j() { x fail2ban-client status tuimgmt-attacks; }
+b() { curl -s -m 5 -o /dev/null -A "Mozilla/5.0 (X11; Linux x86_64) Chrome/140" -H "Host: probes.test" "http://$IP$1" || true; }
+i=0; while [ $i -lt 150 ]; do b "/img/$i.png"; i=$((i + 1)); done
+b /.env; b /.git/config; b /xmlrpc.php; sleep 6
+# 150 missing images and three kinds within a minute: a sweep, so this IS an attack
+j | grep -q 'Currently banned:.1$' || { j; x cat /var/log/tuimgmt-attacks.log; fail "sweep not banned"; }
+t ban unban "$(j | sed -n 's/.*Banned IP list:.//p')"
+x systemctl restart tuimgmt-attacks; sleep 4
+b /.env; b /.git/config; b /xmlrpc.php; sleep 6
+j | grep -q 'Currently banned:.0$' || { j; fail "banned for three kinds"; }
+b "/?q=1%27%20or%201=1--"
+for _ in 1 2 3 4 5 6 7 8 9 10; do j | grep -q 'Currently banned:.1$' && break; sleep 1; done
+j; x cat /var/log/tuimgmt-attacks.log
+j | grep -q 'Currently banned:.1$' || fail "attack not banned"
+[ "$(get probes.test /)" = 000 ] || fail "the attacker still gets in"
+[ "$(x fail2ban-client get tuimgmt-attacks bantime)" = 86400 ] || fail "bantime of attacks"
+t ban attacks > "/tmp/$NAME.attacks"; cat "/tmp/$NAME.attacks"
+grep -q 'kinds of attack' "/tmp/$NAME.attacks" || fail "ban attacks finds nothing"
+t ban unban "$(j | sed -n 's/.*Banned IP list:.//p')"
+x sh -c 'echo "exec docker-default" > /proc/self/attr/apparmor/exec; exec tuimgmt setup --yes --no-mariadb' > "/tmp/$NAME.setup" 2>&1 || { tail "/tmp/$NAME.setup"; fail "setup"; }
+sed -n '/Configure fail2ban/,/->/p' "/tmp/$NAME.setup" | grep -q -- '-> ok, nothing to change' || fail "setup changed the attacks jail"
+t ban settings --jails tuimgmt-attacks=off >/dev/null
+x systemctl is-active -q tuimgmt-attacks && fail "service still running"
+x test -e /etc/systemd/system/tuimgmt-attacks.service && fail "unit left"
+
+echo "=== requests per second"
+many() { seq 60 | xargs -P20 -I{} curl -s -m 5 -o /dev/null -w '%{http_code}\n' -H "Host: probes.test" "http://$IP/wp-login.php" | grep -c 429 || true; }
+[ "$(get probes.test /wp-login.php)" = 200 ] || fail "the test's address is banned"
+[ "$(many)" = 0 ] || fail "limited without a limit"
+t site limits probes.test --upload 20
+t site limits probes.test --rate 2; sleep 1
+n=$(many); echo "$n of 60 got a 429"
+[ "$n" -ge 30 ] || fail "not limited"
+x grep -q 'client_max_body_size 20m' /etc/nginx/sites-available/probes.test.conf || fail "--rate dropped the upload limit"
+sleep 5; [ "$(get probes.test /wp-login.php)" = 200 ] || fail "still limited"
+if t site limits probes.test --rate 5000; then fail "accepted 5000"; fi
+t site limits probes.test --rate 0; sleep 1
+[ "$(many)" = 0 ] || fail "still a limit"
+# Only now: it reads the last 10 minutes and bans the test's address for its probes.
+t ban settings --jails tuimgmt-probes=on >/dev/null
+
 echo "=== fail2ban settings"
 t ban settings --bantime 2h --maxretry 3 --ignoreip "127.0.0.1/8 ::1 10.0.0.0/8" --jails recidive=on
 [ "$(x fail2ban-client get sshd maxretry)" = 3 ] || fail "maxretry: $(x fail2ban-client get sshd maxretry)"

@@ -31,7 +31,7 @@ func TestChangesFromAnOldList(t *testing.T) {
 	}
 	ns = stale
 	ns.Aliases = []string{"www.shop.ch"}
-	for what, err := range map[string]error{"edit": m.Edit(ctx, stale, ns, true), "limits": m.SetLimits(ctx, stale, 10, 0), "https off": m.DisableHTTPS(ctx, stale, false)} {
+	for what, err := range map[string]error{"edit": m.Edit(ctx, stale, ns, true), "limits": m.SetLimits(ctx, stale, 10, 0, 0), "https off": m.DisableHTTPS(ctx, stale, false)} {
 		if err != nil {
 			t.Errorf("%s: %v", what, err)
 		}
@@ -43,7 +43,7 @@ func TestChangesFromAnOldList(t *testing.T) {
 	if err := m.Delete(ctx, stale, DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.SetLimits(ctx, stale, 10, 0); err == nil {
+	if err := m.SetLimits(ctx, stale, 10, 0, 0); err == nil {
 		t.Error("changed a deleted site")
 	}
 }
