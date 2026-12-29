@@ -317,7 +317,10 @@ The `tuimgmt-agents` jail (off by default; `s` on the Fail2ban screen or `tuimgm
 The `tuimgmt-attacks` jail (off by default) judges addresses by **what they request**, on all sites together, and bans for 24 hours:
 
 - requests for 4 unrelated kinds of holes within an hour (secrets like `.env`, repositories, WordPress, database admin tools, debug pages, API descriptions, backups, SQL or script injection, file access …), however slowly, or
-- 50 different missing paths within a minute, with at least 2 of these kinds among them.
+- 50 different missing paths within a minute, with at least 2 of these kinds among them, or
+- 20 different requests of these kinds within 10 minutes, even if all are of one kind (WordPress scanners; SQL injection tools, also when they put it in the user agent or the referer), or
+- 30 different missing PHP files within a minute, with at least one of these kinds among them: a search for back doors others left, or
+- 40 forms within a minute that the site refused for their token (status 419, Laravel's CSRF check): tools that guess passwords or try injections on a login form.
 
 Looking for a page that exists doesn't count, nor do missing pages alone, so broken links, crawlers and link checkers aren't banned. Before you turn it on, `sudo tuimgmt ban attacks` shows whom it would have banned, from the access logs the server still has. On a server that tuimgmt doesn't manage, tell it where they are: `tuimgmt ban attacks --logs '/home/*/logs/nginx/*_access.log'` (RunCloud); `tuimgmt attack-watch '<the same>'` follows them and prints whom to ban, for a service and jail made by hand. `/var/log/tuimgmt-attacks.log` (also in Logs) says why an address was banned. A service without any rights (`tuimgmt-attacks.service`) reads the logs; fail2ban does the banning. It can't see what is in a POST body, attacks from many addresses with few requests each, or a login being misused. An address that many people share (a company, a VPN) is banned for all of them, and a hostile web page could make its visitors' browsers send such requests. Put your own address on the never-ban list before you test your sites with a scanner. Behind a CDN leave it off without `real_ip`.
 

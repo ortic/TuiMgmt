@@ -176,3 +176,72 @@ func TestLogsElsewhere(t *testing.T) {
 		t.Fatalf("found without the glob: %+v", found)
 	}
 }
+
+func TestRefusedForms(t *testing.T) {
+	forms := strings.Fields(strings.Repeat("/login ", 200))
+	v := run(t, 500*time.Millisecond, "419", forms...)
+	if len(v) != 1 || v[0].Why() != "40 refused forms in a minute" {
+		t.Fatalf("flood: %+v", v)
+	}
+	// An expired tab that posts every two seconds, all day.
+	if v := run(t, 2*time.Second, "419", forms...); len(v) != 0 {
+		t.Fatalf("expired tab: %+v", v)
+	}
+}
+
+func TestOneKindOften(t *testing.T) {
+	if v := run(t, 20*time.Second, "404", many(25, "/wp-content/plugins/x%d/index.php")...); len(v) != 1 || v[0].Why() != "20 attack requests in 10 minutes: WordPress" {
+		t.Fatalf("WordPress: %+v", v)
+	}
+	if v := run(t, time.Minute, "404", many(60, "/wp-content/plugins/x%d/index.php")...); len(v) != 0 {
+		t.Fatalf("slowly: %+v", v)
+	}
+}
+
+func TestBackDoors(t *testing.T) {
+	shells := many(40, "/x%d.php")
+	if v := run(t, 500*time.Millisecond, "404", append([]string{"/wp-content/admin.php"}, shells...)...); len(v) != 1 || v[0].Why() != "30 missing PHP files in a minute, 1 kind of attack: WordPress" {
+		t.Fatalf("%+v", v)
+	}
+	// A crawler on a site that was once made with PHP.
+	if v := run(t, 500*time.Millisecond, "404", shells...); len(v) != 0 {
+		t.Fatalf("crawler: %+v", v)
+	}
+}
+
+func TestHeaders(t *testing.T) {
+	send := func(agent, referer string) int {
+		d, n := NewDetector(), 0
+		for i := range 60 {
+			q := strings.NewReplacer("#", fmt.Sprint(1000+i))
+			r, ok := Parse(fmt.Sprintf(`192.0.2.7 - - [%s] "POST /login%d HTTP/1.1" 200 5 "%s" "%s"`, t0.Add(time.Duration(i)*time.Second).Format(timeFmt), i, q.Replace(referer), q.Replace(agent)))
+			if !ok {
+				t.Fatal("not parsed")
+			}
+			if _, ok := d.Add(r); ok {
+				n++
+			}
+		}
+		return n
+	}
+	const ref = "https://x.ch/login"
+	for _, p := range []string{
+		"') AND #=DBMS_UTILITY.SQLID_TO_SQLHASH((CHR(113)",
+		"',(SELECT (CASE WHEN (#=#) THEN (SELECT # FROM PG_SLEEP(15)) ELSE 1/(SELECT 0) END))-- x",
+		"';DECLARE @x# NVARCHAR(4000);SET @x=(SELECT 1)",
+	} {
+		if send("Mozilla/5.0"+p, ref) != 1 || send("Mozilla/5.0", ref+p) != 1 {
+			t.Errorf("not found: %s", p)
+		}
+	}
+	for _, a := range [][2]string{
+		{"Mozilla/5.0 (Linux; U; Android 4.4.2; id; SM-#) AppleWebKit/534.30", ref},
+		{"Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/#", "https://x.ch/?q=the+case+when+#+and+#"},
+		// one odd search, and the page's 60 files after it
+		{"Mozilla/5.0", "https://x.ch/?q=%27%20or%201=1"},
+	} {
+		if send(a[0], a[1]) != 0 {
+			t.Errorf("a visitor was taken for an attacker: %v", a)
+		}
+	}
+}

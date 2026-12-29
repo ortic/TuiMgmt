@@ -26,6 +26,19 @@ const (
 	SweepPaths  = 50
 	SweepWindow = time.Minute
 	SweepKinds  = 2
+	// SignCount different requests within SignWindow that look for holes,
+	// even of one kind: WordPress scanners, SQL injection tools.
+	SignCount  = 20
+	SignWindow = 10 * time.Minute
+	// ScriptCount different PHP files that aren't there, within SweepWindow
+	// and with a kind of attack among the requests: a search for back doors
+	// others left (/a.php, /class.php …).
+	ScriptCount = 30
+	// FormCount forms within FormWindow that the site refused for their
+	// token (Laravel's 419): password guessing, injection tools. A tab left
+	// open that posts every few seconds stays below.
+	FormCount  = 40
+	FormWindow = time.Minute
 
 	quiet   = 10 * time.Minute // between two verdicts on an address
 	maxIPs  = 50000            // addresses remembered at once
@@ -34,15 +47,16 @@ const (
 
 // Request is one line of an access log (combined format).
 type Request struct {
-	IP     string
-	Time   time.Time
-	Path   string // with the query, as sent
-	Status string
-	Agent  string
+	IP      string
+	Time    time.Time
+	Path    string // with the query, as sent
+	Status  string
+	Agent   string
+	Referer string
 }
 
 // The user name may hold spaces; nginx escapes quotes in the rest.
-var reLine = regexp.MustCompile(`^(\S+) - .*? \[(\d\d/[A-Z][a-z]{2}/\d{4}:\d\d:\d\d:\d\d [+-]\d{4})\] "(?:[A-Z]+ )?((?:[^"\\ ]|\\.)*)(?:[^"\\]|\\.)*" (\d{3}) \S+ "(?:[^"\\]|\\.)*" "((?:[^"\\]|\\.)*)"`)
+var reLine = regexp.MustCompile(`^(\S+) - .*? \[(\d\d/[A-Z][a-z]{2}/\d{4}:\d\d:\d\d:\d\d [+-]\d{4})\] "(?:[A-Z]+ )?((?:[^"\\ ]|\\.)*)(?:[^"\\]|\\.)*" (\d{3}) \S+ "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)"`)
 
 // Parse reads a line; ok is false for other formats and for this server's
 // own requests.
@@ -56,7 +70,7 @@ func Parse(line string) (r Request, ok bool) {
 	if err != nil || ip == nil || ip.IsLoopback() {
 		return r, false
 	}
-	return Request{IP: ip.String(), Time: t, Path: m[3], Status: m[4], Agent: m[5]}, true
+	return Request{IP: ip.String(), Time: t, Path: m[3], Status: m[4], Referer: m[5], Agent: m[6]}, true
 }
 
 type kind struct {
@@ -84,11 +98,15 @@ var missing = []kind{
 // payloads give an attack away whatever the server answers.
 var payloads = []kind{
 	{"file access", regexp.MustCompile(`(?:\.\.[/\\]){2,}|/etc/(?:passwd|shadow)\b|win\.ini\b|php://(?:filter|input)|/proc/self/`)},
-	{"SQL injection", regexp.MustCompile(`\bunion\s+(?:all\s+)?select\b|['"]\s*(?:or|and)\s+['"]?\d+['"]?\s*=\s*['"]?\d|\b(?:pg_)?sleep\(\d|\bbenchmark\(\d|\binformation_schema\b|\bwaitfor\s+delay\b|\bextractvalue\(`)},
+	{"SQL injection", regexp.MustCompile(`\bunion\s+(?:all\s+)?select\b|['"]\s*(?:or|and)\s+['"]?\d+['"]?\s*=\s*['"]?\d|\b(?:pg_)?sleep\(\d|\bbenchmark\(\d|\binformation_schema\b|\bwaitfor\s+delay\b|\bextractvalue\(|\bcase\s+when\s*\(?\s*\d+\s*=\s*\d|\bdbms_\w+\.\w|\band\s+\d+\s*=\s*(?:\d|\(select\b|dbms_)|;\s*declare\s+@\w`)},
 	{"script injection", regexp.MustCompile(`<script\b|<svg[^>]*onload|<img[^>]*onerror|javascript:alert`)},
 	{"code injection", regexp.MustCompile(`\$\{jndi:|\{\{\s*\d+\s*\*\s*\d+\s*\}\}|\$\{\s*\d+\s*\*\s*\d+\s*\}|[;|` + "`" + `&]\s*(?:id|whoami|uname -a|cat /\S+)\s*(?:$|[;|` + "`" + `&])|\$\((?:id|whoami|curl|wget)\b|/bin/(?:ba)?sh\b|invokefunction|allow_url_include`)},
 	{"internal addresses", regexp.MustCompile(`=(?:https?|gopher|dict|file)://(?:169\.254\.169\.254|metadata\.google|/)`)},
 }
+
+// inHeaders are the payloads looked for in the user agent and the referer too.
+// Not code injection: old Android browsers send "; id;", Indonesian.
+var inHeaders = []string{"file access", "SQL injection", "script injection"}
 
 // suspicious is what every payload has some of: most requests have none, and
 // need no closer look.
@@ -98,7 +116,12 @@ var scanner = regexp.MustCompile(`sqlmap|nuclei|ffuf|fuzz faster|dalfox|nikto|go
 
 // Kinds are the kinds of attack a request belongs to.
 func (r Request) Kinds() []string {
-	var out []string
+	kinds, _ := r.judge()
+	return kinds
+}
+
+// judge also returns what gave the request away: its path or a header.
+func (r Request) judge() (out []string, sign string) {
 	p := decode(r.Path)
 	path, _, _ := strings.Cut(p, "?")
 	if refused(r.Status) {
@@ -115,10 +138,38 @@ func (r Request) Kinds() []string {
 			}
 		}
 	}
+	if len(out) > 0 {
+		sign = path
+		if suspicious.MatchString(p) {
+			sign = p
+		}
+	}
+	for _, h := range []string{r.Agent, r.Referer} {
+		h = decode(h)
+		if !suspicious.MatchString(h) {
+			continue
+		}
+		for _, k := range payloads {
+			if slices.Contains(inHeaders, k.name) && k.re.MatchString(h) {
+				if !slices.Contains(out, k.name) {
+					out = append(out, k.name)
+				}
+				sign = h
+			}
+		}
+	}
 	if scanner.MatchString(strings.ToLower(r.Agent)) {
 		out = append(out, "scanners")
 	}
-	return out
+	return out, sign
+}
+
+// refusedForm: Laravel's answer to a form without a valid token.
+func (r Request) refusedForm() bool { return r.Status == "419" }
+
+// counts tells whether the request says anything about its address.
+func (r Request) counts() bool {
+	return refused(r.Status) || r.refusedForm() || len(r.Kinds()) > 0
 }
 
 // refused: not there, or nginx didn't want to answer.
@@ -148,24 +199,49 @@ type fail struct {
 }
 
 type addr struct {
-	last  time.Time
-	quiet time.Time // no verdict before
-	kinds map[string]time.Time
-	fails []fail
+	last    time.Time
+	quiet   time.Time // no verdict before
+	kinds   map[string]time.Time
+	fails   []fail // failed paths
+	signs   []fail // what gave requests away
+	scripts []fail // failed PHP files
+	forms   []time.Time
+}
+
+// remember adds s to what was seen within the window, once, and at most n.
+func remember(l []fail, at time.Time, s string, window time.Duration, n int) []fail {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(s))
+	l = slices.DeleteFunc(l, func(f fail) bool { return at.Sub(f.at) > window || f.path == h.Sum64() })
+	l = append(l, fail{at, h.Sum64()})
+	if len(l) > n {
+		l = l[1:]
+	}
+	return l
 }
 
 // Verdict is an address that attacks, and why.
 type Verdict struct {
-	IP    string
-	Time  time.Time
-	Paths int // different failed paths, when it was a sweep
-	Kinds []string
+	IP      string
+	Time    time.Time
+	Paths   int // different failed paths, when it was a sweep
+	Signs   int // different attack requests, when it was their number
+	Scripts int // different missing PHP files, when it was their number
+	Forms   int // refused forms, when it was their number
+	Kinds   []string
 }
 
 // Why is for people; it holds nothing the attacker wrote.
 func (v Verdict) Why() string {
-	s := fmt.Sprintf("%d kinds of attack: %s", len(v.Kinds), strings.Join(v.Kinds, ", "))
-	if v.Paths > 0 {
+	s := fmt.Sprintf("%d %s of attack: %s", len(v.Kinds), map[bool]string{true: "kind", false: "kinds"}[len(v.Kinds) == 1], strings.Join(v.Kinds, ", "))
+	switch {
+	case v.Forms > 0:
+		return fmt.Sprintf("%d refused forms in a minute", v.Forms)
+	case v.Scripts > 0:
+		return fmt.Sprintf("%d missing PHP files in a minute, %s", v.Scripts, s)
+	case v.Signs > 0:
+		return fmt.Sprintf("%d attack requests in 10 minutes: %s", v.Signs, strings.Join(v.Kinds, ", "))
+	case v.Paths > 0:
 		s = fmt.Sprintf("%d missing paths in a minute, ", v.Paths) + s
 	}
 	return s
@@ -178,8 +254,9 @@ func NewDetector() *Detector { return &Detector{ips: map[string]*addr{}} }
 
 // Add takes the next request; ok tells that it gave the address away.
 func (d *Detector) Add(r Request) (v Verdict, ok bool) {
-	kinds, failed := r.Kinds(), refused(r.Status)
-	if len(kinds) == 0 && !failed {
+	kinds, sign := r.judge()
+	failed, form := refused(r.Status), r.refusedForm()
+	if len(kinds) == 0 && !failed && !form {
 		return v, false
 	}
 	a := d.ips[r.IP]
@@ -196,13 +273,17 @@ func (d *Detector) Add(r Request) (v Verdict, ok bool) {
 	}
 	if failed {
 		path, _, _ := strings.Cut(r.Path, "?")
-		h := fnv.New64a()
-		_, _ = h.Write([]byte(path))
-		a.fails = slices.DeleteFunc(a.fails, func(f fail) bool { return r.Time.Sub(f.at) > SweepWindow || f.path == h.Sum64() })
-		a.fails = append(a.fails, fail{r.Time, h.Sum64()})
-		if len(a.fails) > 4*SweepPaths {
-			a.fails = a.fails[1:]
+		a.fails = remember(a.fails, r.Time, path, SweepWindow, 4*SweepPaths)
+		if strings.HasSuffix(strings.ToLower(path), ".php") {
+			a.scripts = remember(a.scripts, r.Time, path, SweepWindow, ScriptCount)
 		}
+	}
+	if sign != "" {
+		a.signs = remember(a.signs, r.Time, sign, SignWindow, SignCount)
+	}
+	if form {
+		a.forms = slices.DeleteFunc(a.forms, func(t time.Time) bool { return r.Time.Sub(t) > FormWindow })
+		a.forms = append(a.forms, r.Time)
 	}
 	for k, t := range a.kinds {
 		if r.Time.Sub(t) > MixWindow {
@@ -210,7 +291,16 @@ func (d *Detector) Add(r Request) (v Verdict, ok bool) {
 		}
 	}
 	sweep := failed && len(a.fails) >= SweepPaths && len(a.kinds) >= SweepKinds
-	if !sweep && len(a.kinds) < MixKinds || r.Time.Before(a.quiet) {
+	scripts := failed && len(a.scripts) >= ScriptCount && len(a.kinds) > 0
+	mix := len(a.kinds) >= MixKinds
+	signs := sign != "" && len(a.signs) >= SignCount
+	forms := form && len(a.forms) >= FormCount
+	if !sweep && !mix && !signs && !scripts && !forms {
+		return v, false
+	}
+	if r.Time.Before(a.quiet) {
+		// Not judged, so don't let it grow either.
+		a.forms = nil
 		return v, false
 	}
 	v = Verdict{IP: r.IP, Time: r.Time}
@@ -218,8 +308,16 @@ func (d *Detector) Add(r Request) (v Verdict, ok bool) {
 		v.Kinds = append(v.Kinds, k)
 	}
 	slices.Sort(v.Kinds)
-	if sweep {
+	switch {
+	case sweep:
 		v.Paths = len(a.fails)
+	case mix:
+	case scripts:
+		v.Scripts = len(a.scripts)
+	case signs:
+		v.Signs = len(a.signs)
+	case forms:
+		v.Forms = len(a.forms)
 	}
 	*a = addr{last: r.Time, quiet: r.Time.Add(quiet), kinds: map[string]time.Time{}}
 	return v, true

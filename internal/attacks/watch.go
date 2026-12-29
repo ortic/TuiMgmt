@@ -124,7 +124,7 @@ func Replay(l *logs.Logs, globs []string) (found []Found, addresses int, err err
 					n = 1
 				}
 				served[r.IP] += n
-				if refused(r.Status) || len(r.Kinds()) > 0 {
+				if r.counts() {
 					rs = append(rs, r)
 					if !slices.Contains(sites[r.IP], site) {
 						sites[r.IP] = append(sites[r.IP], site)

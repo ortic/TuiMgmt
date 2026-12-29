@@ -215,7 +215,7 @@ An app is a Supervisor program, usually the Rust binary of a site.
 - [x] Turn jails on/off (sshd, nginx-http-auth, tuimgmt-probes, tuimgmt-agents, tuimgmt-attacks, nginx-limit-req, recidive)
 - [x] `tuimgmt-probes`: bans who gets 404s for WordPress logins, phpMyAdmin, `.env`, `.git` … (access logs; replaces `nginx-botsearch`, which only reads the error logs)
 - [x] `tuimgmt-agents` (off by default): bans AI attack frameworks (ARTEX …) that name themselves in the user agent, after one request, for a week
-- [x] `tuimgmt-attacks` (off by default): bans for what an address requests (`internal/attacks`): 4 kinds of attack in an hour, or 50 missing paths in a minute with 2 kinds; `tuimgmt ban attacks` replays the logs without banning
+- [x] `tuimgmt-attacks` (off by default): bans for what an address requests (`internal/attacks`): 4 kinds of attack in an hour, 50 missing paths in a minute with 2 kinds, 20 different attack requests of one kind in 10 minutes (also SQL injection in the user agent or referer), 30 missing PHP files in a minute with 1 kind, or 40 forms refused with a 419 in a minute; `tuimgmt ban attacks` replays the logs without banning
 - [x] Warns if the IP of the current SSH session is banned (u unbans it) or not in ignoreip
 - [x] Also without the TUI: `tuimgmt ban list|ban|unban|settings`
 - [x] Dashboard: number of banned IPs

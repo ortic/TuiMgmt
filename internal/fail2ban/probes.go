@@ -16,7 +16,7 @@ const ProbesPath = "/etc/fail2ban/filter.d/" + ProbesJail + ".conf"
 var JailNotes = map[string]string{
 	ProbesJail: "Counts requests for WordPress logins, phpMyAdmin, .env, .git and the like that got a 404: 3 within 10 minutes ban the address from the web ports for 24 hours. " +
 		"Behind a CDN or another proxy (Cloudflare …) turn it off in the settings, unless nginx's real_ip is set up: the logs have the proxy's address then, and banning that locks out all its visitors.",
-	AttacksJail: "Bans an address for 24 hours that looked for 4 unrelated kinds of holes within an hour, or for 50 missing paths in a minute with 2 kinds among them. " +
+	AttacksJail: "Bans an address for 24 hours that looked for 4 unrelated kinds of holes within an hour, or for 50 missing paths in a minute with 2 kinds among them, 20 different attack requests of any kind in 10 minutes, 30 missing PHP files in a minute with one kind, or 40 forms in a minute that the site refused for their token (Laravel's 419: password guessing, SQL injection tools). " +
 		"/var/log/tuimgmt-attacks.log says why; `tuimgmt ban attacks` shows whom it would have banned so far. Behind a CDN or another proxy leave it off, unless nginx's real_ip is set up.",
 	AgentsJail: "Bans an address for a week from the web ports after one request whose user agent names an AI attack framework (ARTEX, AntiFox, ScopeWeaver). Whoever renames theirs is left to tuimgmt-attacks. " +
 		"Pentests you ordered may use the same tools. Behind a CDN or another proxy leave it off, unless nginx's real_ip is set up.",
