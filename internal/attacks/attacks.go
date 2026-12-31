@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -39,6 +40,10 @@ const (
 	// open that posts every few seconds stays below.
 	FormCount  = 40
 	FormWindow = time.Minute
+	// FakeCount different backups or WordPress folders within SignWindow that
+	// all got the same page: apps that answer every path with their start page
+	// and a 200 hide what isn't there, but nobody has 20 backups of one size.
+	FakeCount = 20
 
 	quiet   = 10 * time.Minute // between two verdicts on an address
 	maxIPs  = 50000            // addresses remembered at once
@@ -51,12 +56,13 @@ type Request struct {
 	Time    time.Time
 	Path    string // with the query, as sent
 	Status  string
+	Size    int // of the answer's body
 	Agent   string
 	Referer string
 }
 
 // The user name may hold spaces; nginx escapes quotes in the rest.
-var reLine = regexp.MustCompile(`^(\S+) - .*? \[(\d\d/[A-Z][a-z]{2}/\d{4}:\d\d:\d\d:\d\d [+-]\d{4})\] "(?:[A-Z]+ )?((?:[^"\\ ]|\\.)*)(?:[^"\\]|\\.)*" (\d{3}) \S+ "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)"`)
+var reLine = regexp.MustCompile(`^(\S+) - .*? \[(\d\d/[A-Z][a-z]{2}/\d{4}:\d\d:\d\d:\d\d [+-]\d{4})\] "(?:[A-Z]+ )?((?:[^"\\ ]|\\.)*)(?:[^"\\]|\\.)*" (\d{3}) (\S+) "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)"`)
 
 // Parse reads a line; ok is false for other formats and for this server's
 // own requests.
@@ -70,7 +76,8 @@ func Parse(line string) (r Request, ok bool) {
 	if err != nil || ip == nil || ip.IsLoopback() {
 		return r, false
 	}
-	return Request{IP: ip.String(), Time: t, Path: m[3], Status: m[4], Referer: m[5], Agent: m[6]}, true
+	size, _ := strconv.Atoi(m[5]) // "-" is 0
+	return Request{IP: ip.String(), Time: t, Path: m[3], Status: m[4], Size: size, Referer: m[6], Agent: m[7]}, true
 }
 
 type kind struct {
@@ -86,21 +93,28 @@ var missing = []kind{
 	{"secrets", regexp.MustCompile(`/\.env\b|/\.aws/|/\.ssh/|/id_(?:rsa|ed25519)\b|/\.ht(?:passwd|access)\b|/\.npmrc\b|/\.docker/|/credentials(?:\.json)?$|/secrets\.(?:json|ya?ml)$|/appsettings\.json$`)},
 	{"repositories", regexp.MustCompile(`/\.(?:git|svn|hg|bzr)(?:/|$)`)},
 	{"assistant files", regexp.MustCompile(`/\.(?:claude|cursor|vscode|mcp)(?:/|\.json$)|/\.mcp\.json$`)},
-	{"WordPress", regexp.MustCompile(`/wp-(?:login|config|cron|signup)\.php|/wp-admin(?:/|$)|/wp-(?:includes|content)/(?:.*\.php)?$|/xmlrpc\.php|/wlwmanifest\.xml`)},
+	{"WordPress", regexp.MustCompile(`/wp-(?:login|config|cron|signup)\.php|/wp-admin(?:/|$)|/wp-(?:includes|content)/(?:.*\.php)?$|/wp-(?:includes|content/(?:plugins|themes))/(?:[\w-]+/)*$|/xmlrpc\.php|/wlwmanifest\.xml`)},
 	{"admin tools", regexp.MustCompile(`/(?:phpmyadmin|mysqladmin|myadmin|pma)(?:/|$)|/adminer[\w.-]*\.php|/manager/html|/solr/|/jenkins(?:/|$)|/server-status$`)},
 	{"debug pages", regexp.MustCompile(`/actuator(?:/|$)|/_ignition/|/_profiler|/telescope(?:/|$)|/phpinfo(?:\.php|$)|/debug/(?:default|pprof|vars)|/elmah\.axd|/trace\.axd|/heapdump$`)},
 	{"API descriptions", regexp.MustCompile(`/swagger|/openapi\.(?:json|ya?ml)$|/api-docs|/graphi?ql(?:/|$)`)},
 	{"backups", regexp.MustCompile(`/[^/]*(?:backup|dump|database|db|www|site|htdocs|public_html)[^/]*\.(?:sql|zip|rar|7z|tar|t?gz|bak)(?:\.gz)?$|\.(?:php|env|config|conf|ini)\.(?:bak|old|save|swp|orig)$|\.php~$`)},
 	{"device holes", regexp.MustCompile(`/cgi-bin/|eval-stdin\.php|/boaform/|/hnap1|/setup\.cgi|/goform/|/vendor/phpunit/|/owa/auth|/remote/login`)},
+	{"dev servers", regexp.MustCompile(`/@fs/|/@vite/env|/@id/`)},
 	{"probe markers", regexp.MustCompile(`zzz[-_]nonexistent|notexist-xyz|artex[-_](?:write_probe|control_marker|probe-)|artx_persist_ok`)},
 }
 
+// faked are paths that count although they were answered, see FakeCount.
+var faked = regexp.MustCompile(`/[^/]+\.(?:sql|bak|zip|rar|7z|tar|t?gz)(?:\.\w+)?$|/wp-(?:includes|content/(?:plugins|themes))/(?:[\w-]+/)*$`)
+
+// Nightly dumps differ in their numbers only.
+var digits = regexp.MustCompile(`\d+`)
+
 // payloads give an attack away whatever the server answers.
 var payloads = []kind{
-	{"file access", regexp.MustCompile(`(?:\.\.[/\\]){2,}|/etc/(?:passwd|shadow)\b|win\.ini\b|php://(?:filter|input)|/proc/self/`)},
+	{"file access", regexp.MustCompile(`(?:\.\.[/\\]){2,}|/etc/(?:passwd|shadow)\b|win\.ini\b|php://(?:filter|input)|/proc/self/|/@fs/(?:proc|etc)/|__vite-browser-external:\W`)},
 	{"SQL injection", regexp.MustCompile(`\bunion\s+(?:all\s+)?select\b|['"]\s*(?:or|and)\s+['"]?\d+['"]?\s*=\s*['"]?\d|\b(?:pg_)?sleep\(\d|\bbenchmark\(\d|\binformation_schema\b|\bwaitfor\s+delay\b|\bextractvalue\(|\bcase\s+when\s*\(?\s*\d+\s*=\s*\d|\bdbms_\w+\.\w|\band\s+\d+\s*=\s*(?:\d|\(select\b|dbms_)|;\s*declare\s+@\w`)},
 	{"script injection", regexp.MustCompile(`<script\b|<svg[^>]*onload|<img[^>]*onerror|javascript:alert`)},
-	{"code injection", regexp.MustCompile(`\$\{jndi:|\{\{\s*\d+\s*\*\s*\d+\s*\}\}|\$\{\s*\d+\s*\*\s*\d+\s*\}|[;|` + "`" + `&]\s*(?:id|whoami|uname -a|cat /\S+)\s*(?:$|[;|` + "`" + `&])|\$\((?:id|whoami|curl|wget)\b|/bin/(?:ba)?sh\b|invokefunction|allow_url_include`)},
+	{"code injection", regexp.MustCompile(`\$\{jndi:|\{\{\s*\d+\s*\*\s*\d+\s*\}\}|\$\{\s*\d+\s*\*\s*\d+\s*\}|[;|` + "`" + `&]\s*(?:id|whoami|uname -a|cat /\S+)\s*(?:$|[;|` + "`" + `&])|\$\((?:id|whoami|curl|wget)\b|/bin/(?:ba)?sh\b|invokefunction|allow_url_include|\x{2028}\s*(?:#if|end sub|shared sub)\b`)},
 	{"internal addresses", regexp.MustCompile(`=(?:https?|gopher|dict|file)://(?:169\.254\.169\.254|metadata\.google|/)`)},
 }
 
@@ -167,9 +181,22 @@ func (r Request) judge() (out []string, sign string) {
 // refusedForm: Laravel's answer to a form without a valid token.
 func (r Request) refusedForm() bool { return r.Status == "419" }
 
+// fake returns what was looked for when the answer may be an app's page for
+// everything ("" when it isn't). Without a size there is nothing to compare.
+func (r Request) fake() string {
+	if r.Status != "200" || r.Size == 0 {
+		return ""
+	}
+	path, _, _ := strings.Cut(decode(r.Path), "?")
+	if !faked.MatchString(path) {
+		return ""
+	}
+	return digits.ReplaceAllString(path, "0")
+}
+
 // counts tells whether the request says anything about its address.
 func (r Request) counts() bool {
-	return refused(r.Status) || r.refusedForm() || len(r.Kinds()) > 0
+	return refused(r.Status) || r.refusedForm() || r.fake() != "" || len(r.Kinds()) > 0
 }
 
 // refused: not there, or nginx didn't want to answer.
@@ -196,6 +223,7 @@ func decode(s string) string {
 type fail struct {
 	at   time.Time
 	path uint64
+	size int // of the answer, for fakes
 }
 
 type addr struct {
@@ -206,6 +234,7 @@ type addr struct {
 	signs   []fail // what gave requests away
 	scripts []fail // failed PHP files
 	forms   []time.Time
+	fakes   []fail // answered, but maybe with the page for everything
 }
 
 // remember adds s to what was seen within the window, once, and at most n.
@@ -213,11 +242,23 @@ func remember(l []fail, at time.Time, s string, window time.Duration, n int) []f
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(s))
 	l = slices.DeleteFunc(l, func(f fail) bool { return at.Sub(f.at) > window || f.path == h.Sum64() })
-	l = append(l, fail{at, h.Sum64()})
+	l = append(l, fail{at: at, path: h.Sum64()})
 	if len(l) > n {
 		l = l[1:]
 	}
 	return l
+}
+
+// alike counts the answers as large as the last one, give or take 2 %: the
+// page holds a token or two, and packs a little better or worse.
+func alike(l []fail) (n int) {
+	last := l[len(l)-1].size
+	for _, f := range l {
+		if d := f.size - last; 50*max(d, -d) <= last {
+			n++
+		}
+	}
+	return n
 }
 
 // Verdict is an address that attacks, and why.
@@ -228,6 +269,7 @@ type Verdict struct {
 	Signs   int // different attack requests, when it was their number
 	Scripts int // different missing PHP files, when it was their number
 	Forms   int // refused forms, when it was their number
+	Fakes   int // backups and folders that got the same page, when it was their number
 	Kinds   []string
 }
 
@@ -235,6 +277,8 @@ type Verdict struct {
 func (v Verdict) Why() string {
 	s := fmt.Sprintf("%d %s of attack: %s", len(v.Kinds), map[bool]string{true: "kind", false: "kinds"}[len(v.Kinds) == 1], strings.Join(v.Kinds, ", "))
 	switch {
+	case v.Fakes > 0:
+		return fmt.Sprintf("%d backups or WordPress folders in 10 minutes, all answered with the same page", v.Fakes)
 	case v.Forms > 0:
 		return fmt.Sprintf("%d refused forms in a minute", v.Forms)
 	case v.Scripts > 0:
@@ -255,8 +299,8 @@ func NewDetector() *Detector { return &Detector{ips: map[string]*addr{}} }
 // Add takes the next request; ok tells that it gave the address away.
 func (d *Detector) Add(r Request) (v Verdict, ok bool) {
 	kinds, sign := r.judge()
-	failed, form := refused(r.Status), r.refusedForm()
-	if len(kinds) == 0 && !failed && !form {
+	failed, form, fake := refused(r.Status), r.refusedForm(), r.fake()
+	if len(kinds) == 0 && !failed && !form && fake == "" {
 		return v, false
 	}
 	a := d.ips[r.IP]
@@ -285,6 +329,11 @@ func (d *Detector) Add(r Request) (v Verdict, ok bool) {
 		a.forms = slices.DeleteFunc(a.forms, func(t time.Time) bool { return r.Time.Sub(t) > FormWindow })
 		a.forms = append(a.forms, r.Time)
 	}
+	if fake != "" {
+		// Room for a page that is sent packed and unpacked in turn.
+		a.fakes = remember(a.fakes, r.Time, fake, SignWindow, 4*FakeCount)
+		a.fakes[len(a.fakes)-1].size = r.Size
+	}
 	for k, t := range a.kinds {
 		if r.Time.Sub(t) > MixWindow {
 			delete(a.kinds, k)
@@ -295,7 +344,8 @@ func (d *Detector) Add(r Request) (v Verdict, ok bool) {
 	mix := len(a.kinds) >= MixKinds
 	signs := sign != "" && len(a.signs) >= SignCount
 	forms := form && len(a.forms) >= FormCount
-	if !sweep && !mix && !signs && !scripts && !forms {
+	fakes := fake != "" && len(a.fakes) >= FakeCount && alike(a.fakes) >= FakeCount
+	if !sweep && !mix && !signs && !scripts && !forms && !fakes {
 		return v, false
 	}
 	if r.Time.Before(a.quiet) {
@@ -318,6 +368,8 @@ func (d *Detector) Add(r Request) (v Verdict, ok bool) {
 		v.Signs = len(a.signs)
 	case forms:
 		v.Forms = len(a.forms)
+	case fakes:
+		v.Fakes = alike(a.fakes)
 	}
 	*a = addr{last: r.Time, quiet: r.Time.Add(quiet), kinds: map[string]time.Time{}}
 	return v, true

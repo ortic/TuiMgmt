@@ -85,6 +85,11 @@ func TestNoAttacks(t *testing.T) {
 		"a link checker":            {"404", append(many(200, "/old/%d"), "/wp-login.php")},
 		"WordPress without images":  {"404", append(many(200, "/wp-content/uploads/%d.jpg"), "/graphql")},
 		"these pages exist":         {"200", []string{"/wp-login.php", "/graphql", "/swagger/", "/phpmyadmin/", "/actuator/health", "/backup.sql"}},
+		"downloads":                 {"200", many(60, "/files/tool-%d.zip")},
+		"a site built wrongly":      {"404", strings.Fields(strings.Repeat("/@vite/client /js/main.dist.js ", 100))},
+		"an old WordPress":          {"404", many(60, "/wp-content/uploads/2020/%d/")},
+		"a dev server":              {"200", append(many(60, "/@fs/home/me/app/src/%d.ts"), "/@vite/client", "/@vite/env.mjs", "/@id/__vite-browser-external:fs", "/@id/__x00__x")},
+		"ASP.NET sessions":          {"404", many(60, "/(X(1)S(abc%d))/default.aspx")},
 		"Outlook":                   {"404", []string{"/autodiscover/autodiscover.xml", "/.well-known/autoconfig/mail/config-v1.1.xml", "/favicon.ico"}},
 		"a login that comes back":   {"302", []string{"/login?next=http://localhost:3000/", "/oauth?redirect_uri=http://127.0.0.1/cb"}},
 		"words that look like code": {"200", []string{"/search?q=union+of+workers", "/search?q=select+a+plan", "/search?q=it's+1", "/search?q=script+for+a+play"}},
@@ -195,6 +200,69 @@ func TestOneKindOften(t *testing.T) {
 	}
 	if v := run(t, time.Minute, "404", many(60, "/wp-content/plugins/x%d/index.php")...); len(v) != 0 {
 		t.Fatalf("slowly: %+v", v)
+	}
+}
+
+// An app that answers every path with its start page and a 200.
+func TestSamePage(t *testing.T) {
+	names := func(n int, format string) (out []string) {
+		for i := range n {
+			out = append(out, fmt.Sprintf(format, string(rune('a'+i%26))+string(rune('a'+i/26))))
+		}
+		return out
+	}
+	send := func(size func(i int) int, paths ...string) string {
+		d := NewDetector()
+		for i, p := range paths {
+			r, ok := Parse(strings.Replace(line("192.0.2.7", t0.Add(time.Duration(i)*time.Second), p, "200", "x"), " 153 ", fmt.Sprintf(" %d ", size(i)), 1))
+			if !ok {
+				t.Fatal("not parsed")
+			}
+			if v, ok := d.Add(r); ok {
+				return v.Why()
+			}
+		}
+		return ""
+	}
+	page := func(i int) int { return 28108 + i%4*20 }
+	const why = "20 backups or WordPress folders in 10 minutes, all answered with the same page"
+	for _, f := range []string{"/%s.zip", "/%s.sql", "/%s.sql.gz", "/%s.tar.gz", "/wp-includes/%s/", "/wp-content/plugins/%s/"} {
+		if s := send(page, names(30, f)...); s != why {
+			t.Errorf("%s: %q", f, s)
+		}
+	}
+	// Sent packed and unpacked in turn.
+	if s := send(func(i int) int { return []int{28108, 2590}[i%2] }, names(50, "/%s.sql")...); s != why {
+		t.Errorf("packed: %q", s)
+	}
+	for what, s := range map[string]string{
+		"few":            send(page, names(19, "/%s.zip")...),
+		"real archives":  send(func(i int) int { return 5000 + i*400 }, names(60, "/%s.zip")...),
+		"nightly dumps":  send(page, many(60, "/dumps/shop-2026-%d.sql.gz")...),
+		"one, often":     send(page, strings.Fields(strings.Repeat("/setup.zip ", 60))...),
+		"only asked for": send(func(int) int { return 0 }, names(60, "/%s.zip")...),
+		"normal pages":   send(page, names(60, "/%s")...),
+		"WordPress":      send(page, names(60, "/wp-admin/%s.php")...),
+		"its files":      send(page, names(60, "/wp-content/uploads/%s.jpg")...),
+	} {
+		if s != "" {
+			t.Errorf("%s: %s", what, s)
+		}
+	}
+}
+
+func TestNewPayloads(t *testing.T) {
+	for p, want := range map[string]string{
+		"/admin/@fs/proc/self/environ?raw??":                                                         "file access",
+		"/@id/__vite-browser-external:%60);%7D%7D;import.meta.glob('./*')":                           "file access",
+		"/(X(A))/oroE:%E2%80%9D,1)%E2%80%A8%23If%20P=0%E2%80%A8End%20Sub%E2%80%A8Shared%20Sub%20New": "code injection",
+	} {
+		if k := (Request{Path: p, Status: "200"}).Kinds(); len(k) != 1 || k[0] != want {
+			t.Errorf("%s: %v", p, k)
+		}
+	}
+	if v := run(t, time.Second, "404", many(25, "/(X(A))/%d:%%E2%%80%%9D,1)%%E2%%80%%A8%%23If%%20P=0")...); len(v) != 1 {
+		t.Errorf("ASP.NET: %+v", v)
 	}
 }
 

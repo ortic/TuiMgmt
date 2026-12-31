@@ -51,11 +51,14 @@ hits() { # log line's request and status -> number of matches
     sed -n 's/^Lines: .* \([0-9]*\) matched.*/\1/p'; }
 for r in "GET /wp-login.php" "POST //blog/wp-login.php" "POST /xmlrpc.php" "GET /wp-admin/" "GET /wp-admin/setup-config.php?step=1" \
   "GET //site/wp-includes/wlwmanifest.xml" "GET /.env" "GET /api/.env.production" "GET /.git/config" "GET /phpMyAdmin/index.php" \
-  "GET /wp-config.php.bak" "GET /vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php" "GET /cgi-bin/luci"; do
+  "GET /wp-config.php.bak" "GET /vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php" "GET /cgi-bin/luci" \
+  "GET /@fs/proc/self/environ?raw??" "GET /app/@id/__vite-browser-external:x" "GET /backup.zip" "GET /db/users.sql.gz" "GET /site-2026.tar.gz" "GET /index.php.bak" \
+  "GET /.svn/wc.db" "GET /.hg/store/requires" "GET /.htpasswd" "GET /.git-credentials" "GET /.aws/config"; do
   [ "$(hits "$r" 404)" = 1 ] || fail "not a probe: $r"
 done
 [ "$(hits "GET /wp-login.php" 200)" = 0 ] || fail "a working login counts"
-for r in "GET /" "GET /favicon.ico" "GET /about?next=/wp-login.php" "GET /wp-admin/css/a.css.map" "GET /wp-content/a.png" "GET /spma/x" "GET /.well-known/x" "GET /environment"; do
+for r in "GET /" "GET /favicon.ico" "GET /about?next=/wp-login.php" "GET /wp-admin/css/a.css.map" "GET /wp-content/a.png" "GET /spma/x" "GET /.well-known/x" "GET /environment" \
+  "GET /@vite/client" "GET /js/main.dist.js" "GET /img/logo.old.png" "GET /downloads/my-backup-tool.zip" "GET /setup.zip" "GET /docs/backup.html"; do
   [ "$(hits "$r" 404)" = 0 ] || fail "counts as a probe: $r"
 done
 
@@ -140,6 +143,18 @@ sed -n '/Configure fail2ban/,/->/p' "/tmp/$NAME.setup" | grep -q -- '-> ok, noth
 t ban settings --jails tuimgmt-attacks=off >/dev/null
 x systemctl is-active -q tuimgmt-attacks && fail "service still running"
 x test -e /etc/systemd/system/tuimgmt-attacks.service && fail "unit left"
+
+echo "=== a search for backups on a site that answers everything with its start page"
+x sh -c 'd=$(ls -d /home/*/htdocs/probes.test/public); for i in a b c d e f g h i j k l m n o p q r s t u v; do echo "the same page" > "$d/$i.sql"; done'
+t ban settings --jails tuimgmt-attacks=on >/dev/null; sleep 4
+for i in a b c d e f g h i j k l m n o p q r s; do b "/$i.sql"; done; sleep 6
+j | grep -q 'Currently banned:.0$' || { j; fail "banned for 19 backups"; }
+b /t.sql
+for _ in 1 2 3 4 5 6 7 8 9 10; do j | grep -q 'Currently banned:.1$' && break; sleep 1; done
+x tail -1 /var/log/tuimgmt-attacks.log | grep -q 'the same page' || { x cat /var/log/tuimgmt-attacks.log; fail "backups not found"; }
+j | grep -q 'Currently banned:.1$' || { j; fail "search for backups not banned"; }
+t ban unban "$(j | sed -n 's/.*Banned IP list:.//p')"
+t ban settings --jails tuimgmt-attacks=off >/dev/null
 
 echo "=== requests per second"
 many() { seq 60 | xargs -P20 -I{} curl -s -m 5 -o /dev/null -w '%{http_code}\n' -H "Host: probes.test" "http://$IP/wp-login.php" | grep -c 429 || true; }
